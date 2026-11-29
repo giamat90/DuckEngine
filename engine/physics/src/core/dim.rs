@@ -174,6 +174,19 @@ pub trait Dim: Sized {
         spin
     }
 
+    /// The orientation of the principal axes of inertia of a body at orientation `rot` whose
+    /// principal axes are turned by `frame` from the body frame (card 8-72). The default is `rot`:
+    /// a dimension with one axis of rotation has nothing to turn.
+    fn principal_rotation(rot: Self::Rot, _frame: Self::Rot) -> Self::Rot {
+        rot
+    }
+
+    /// True when `frame` is the default (identity) frame, which the state hash leaves out. The
+    /// default is true: a dimension that ignores the frame never writes it.
+    fn is_default_frame(_frame: Self::Rot) -> bool {
+        true
+    }
+
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid
     /// orientation (normalised) without calling `sin`, `cos` or `atan2`.
     fn advance_rotation(rot: Self::Rot, angular_velocity: Self::Ang, dt: f32) -> Self::Rot;

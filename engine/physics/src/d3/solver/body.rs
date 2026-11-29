@@ -58,8 +58,10 @@ impl SolverBody {
 
     pub(super) fn new(body: &Body<D3>, terms: StepTerms) -> Self {
         let inv_mass = body.inverse_mass();
-        let rotation = body.rotation();
-        let turned = rotation.to_mat3();
+        // The inertia is diagonal on the principal axes, which are the body axes turned by the
+        // frame of the body (the identity unless the description set one, card 8-72).
+        let principal = body.principal_rotation();
+        let turned = principal.to_mat3();
         let inv_inertia = turned * Mat3::from_scale(body.inverse_inertia()) * turned.transpose();
         Self {
             velocity: body.linear_velocity(),
@@ -67,8 +69,8 @@ impl SolverBody {
             inv_mass,
             inv_inertia,
             accel: terms.gravity + body.force() * inv_mass,
-            spin_accel: D3::apply_inverse_inertia(rotation, body.inverse_inertia(), body.torque()),
-            start: rotation,
+            spin_accel: D3::apply_inverse_inertia(principal, body.inverse_inertia(), body.torque()),
+            start: principal,
             principal: if terms.gyroscopic {
                 body.inverse_inertia()
             } else {
@@ -222,6 +224,92 @@ mod tests {
         assert!(body.is_static());
         body.inv_mass = 0.5;
         assert!(!body.is_static());
+    }
+
+    /// A solver body of a box with `half` extents, turned by `turn`, with the principal axes of its
+    /// inertia turned by `frame`, spinning at `spin` under `torque` (card 8-72).
+    fn framed_body(
+        half: Vec3,
+        frame: Quat,
+        turn: Quat,
+        torque: Vec3,
+    ) -> Result<SolverBody, crate::core::PhysicsError> {
+        let mut world = World::new(WorldConfig {
+            max_bodies: 2,
+            gravity: Vec3::ZERO,
+            max_pairs: 4,
+            broadphase_margin: crate::d3::DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 4,
+            max_joints: 0,
+            speculative_margin: crate::d3::DEFAULT_SPECULATIVE_MARGIN,
+            solver: crate::d3::SolverConfig::DEFAULT,
+            sleep: crate::d3::SleepConfig::DISABLED,
+        })?;
+        let mut desc = BodyDesc::new(
+            BodyKind::Dynamic,
+            Vec3::ZERO,
+            Shape3::Box { half_extents: half },
+        );
+        desc.rotation = turn;
+        desc.inertia_frame = frame;
+        desc.angular_velocity = Vec3::new(1.0, 4.0, 0.5);
+        let handle = world.create_body(&desc)?;
+        world.apply_torque(handle, torque)?;
+        Ok(SolverBody::new(
+            world.body(handle)?,
+            StepTerms {
+                gravity: Vec3::ZERO,
+                h: 0.01,
+                gyroscopic: true,
+            },
+        ))
+    }
+
+    /// Asserts that `framed` is solved as `old` is: the same world inverse inertia, the same torque
+    /// acceleration and, after one velocity step with the gyroscopic term, the same spin.
+    fn assert_same_tensor(mut old: SolverBody, mut framed: SolverBody) {
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(near(framed.inv_inertia * axis, old.inv_inertia * axis));
+        }
+        assert!(near(framed.spin_accel, old.spin_accel));
+        old.integrate_velocity(0.01);
+        framed.integrate_velocity(0.01);
+        assert!(
+            near(framed.spin, old.spin),
+            "{:?} {:?}",
+            framed.spin,
+            old.spin
+        );
+    }
+
+    #[test]
+    fn a_body_with_an_inertia_frame_is_solved_with_the_tensor_of_the_same_body_written_the_old_way()
+    -> Result<(), crate::core::PhysicsError> {
+        let quarter = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2)
+            .ok_or(crate::core::PhysicsError::NotFinite)?;
+        // A third of a turn about (1, 1, 1) is not its own inverse, so a frame applied the wrong
+        // way round shows; it sends x to y, y to z and z to x, so the extents go round once.
+        let third =
+            Quat::from_axis_angle(Vec3::new(1.0, 1.0, 1.0), 2.0 * std::f32::consts::FRAC_PI_3)
+                .ok_or(crate::core::PhysicsError::NotFinite)?;
+        let turn = Quat::from_axis_angle(Vec3::new(1.0, 2.0, 0.5), 0.7)
+            .ok_or(crate::core::PhysicsError::NotFinite)?;
+        let torque = Vec3::new(3.0, -1.0, 2.0);
+        // Each case: the box written the old way, the box that has the same tensor with the frame.
+        let cases = [
+            (
+                Vec3::new(0.5, 1.0, 0.25),
+                Vec3::new(1.0, 0.5, 0.25),
+                quarter,
+            ),
+            (Vec3::new(0.25, 0.5, 1.0), Vec3::new(0.5, 1.0, 0.25), third),
+        ];
+        for (half_old, half_framed, frame) in cases {
+            let old = framed_body(half_old, Quat::IDENTITY, turn, torque)?;
+            let framed = framed_body(half_framed, frame, turn, torque)?;
+            assert_same_tensor(old, framed);
+        }
+        Ok(())
     }
 
     #[test]
