@@ -1,5 +1,6 @@
 //! The 3D joints of v0 (card 8-7): a ball-and-socket joint, a hinge (with optional angle limits)
-//! and a distance joint (a rod, or a rope between two lengths).
+//! and a distance joint (a rod, or a rope between two lengths). Card 8-20 adds a motor to the
+//! hinge and a spring to the distance joint.
 //!
 //! Anchors and axes are given in the frame of each body, relative to its centre of mass (the
 //! position of the body), so a joint can be described without knowing where the bodies are. The
@@ -48,8 +49,15 @@
 //!   still not seen: the bound catches the blow-up, not a body that is merely wrong.
 //! - A body that turns faster than a step can follow can pass through a limit (no continuous check).
 //!
-//! What v0 leaves out on purpose (card 8-20 and later): a hinge motor and spring, a spring on the
-//! distance joint, joint breaking, joint reaction forces, and prismatic, cone-twist and weld joints.
+//! A hinge motor turns the second body about the hinge axis toward a target speed with a bounded
+//! torque (as in 2D); it works together with the limits, which win. A spring on a distance joint
+//! pulls the two anchors toward the rest length like a damped spring of the given stiffness
+//! (`hertz`, the frequency the joint would oscillate at, whatever the masses) and damping ratio;
+//! stops (`limits`) may be added around the rest length. A spring of no stiffness is a rope: give
+//! the limits and no spring.
+//!
+//! What v0 leaves out on purpose (later cards): a hinge spring, a distance motor, joint breaking,
+//! joint reaction forces, and prismatic, cone-twist and weld joints.
 
 use crate::core::{JointShape, PhysicsError, Quantity};
 use base::math::Vec3;
@@ -70,6 +78,17 @@ pub struct AngleLimits {
     pub lower: f32,
     /// The largest joint angle, up to pi.
     pub upper: f32,
+}
+
+/// A motor that turns a hinge toward a speed with a bounded torque.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motor {
+    /// The most torque, in newton metres, the motor may apply, zero or more.
+    pub max_torque: f32,
+    /// The target relative angular speed of the second body against the first, about the hinge
+    /// axis, in radians per second (positive turns the second body counter-clockwise about the
+    /// first axis, the direction in which the joint angle grows).
+    pub speed: f32,
 }
 
 /// A ball-and-socket joint: one point of each body is held together; the bodies turn freely about
@@ -107,6 +126,8 @@ pub struct HingeJoint3 {
     pub reference_angle: f32,
     /// The angle range, or `None` for a hinge that turns freely.
     pub limits: Option<AngleLimits>,
+    /// The motor, or `None`.
+    pub motor: Option<Motor>,
 }
 
 impl HingeJoint3 {
@@ -121,6 +142,7 @@ impl HingeJoint3 {
             axis_b,
             reference_angle: 0.0,
             limits: None,
+            motor: None,
         }
     }
 }
@@ -134,7 +156,17 @@ pub struct LengthLimits {
     pub max: f32,
 }
 
-/// A rod between two points, or a rope between two lengths.
+/// A spring along a distance joint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    /// Stiffness in hertz, above zero: the frequency at which the joint oscillates, whatever the
+    /// masses of the bodies. No stiffness is a rope, which is made with `limits` and no spring.
+    pub hertz: f32,
+    /// Damping ratio, zero or more (one is critical damping).
+    pub damping_ratio: f32,
+}
+
+/// A rod between two points, or a rope between two lengths, or a spring.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DistanceJoint3 {
     /// The first end in the frame of the first body, relative to its centre.
@@ -143,9 +175,11 @@ pub struct DistanceJoint3 {
     pub anchor_b: Vec3,
     /// The rest length in metres, above zero. Without limits the rod holds exactly this length.
     pub length: f32,
-    /// The stops. With limits the joint has no force of its own: the ends are free between `min`
-    /// and `max` and only the stops act (a rope, a strut). They surround the rest length
-    /// (`min <= length <= max`).
+    /// The spring. `None` makes the rod rigid (or a rope, with `limits`).
+    pub spring: Option<Spring>,
+    /// The stops. Without a spring the joint has no force of its own: the ends are free between
+    /// `min` and `max` and only the stops act (a rope, a strut). With a spring the stops come on
+    /// top of it. They surround the rest length (`min <= length <= max`).
     pub limits: Option<LengthLimits>,
 }
 
@@ -157,6 +191,7 @@ impl DistanceJoint3 {
             anchor_a,
             anchor_b,
             length,
+            spring: None,
             limits: None,
         }
     }
@@ -223,6 +258,10 @@ impl HingeJoint3 {
                     && limits.lower <= limits.upper,
             )?;
         }
+        if let Some(motor) = self.motor {
+            finite(&[], &[motor.max_torque, motor.speed])?;
+            require(motor.max_torque >= 0.0)?;
+        }
         Ok(())
     }
 }
@@ -232,6 +271,10 @@ impl DistanceJoint3 {
         finite(&[self.anchor_a, self.anchor_b], &[self.length])?;
         require(self.length > 0.0)?;
         reasonable(&[self.anchor_a, self.anchor_b], &[self.length])?;
+        if let Some(spring) = self.spring {
+            finite(&[], &[spring.hertz, spring.damping_ratio])?;
+            require(spring.hertz > 0.0 && spring.damping_ratio >= 0.0)?;
+        }
         if let Some(limits) = self.limits {
             finite(&[], &[limits.min, limits.max])?;
             reasonable(&[], &[limits.min, limits.max])?;
@@ -501,5 +544,92 @@ mod tests {
         assert!(all_refused(&joints, PhysicsError::InvalidJoint));
         let big = Vec3::new(0.0, 9.0e5, 0.0);
         assert_eq!(Joint3::Ball(BallJoint3::new(big, -big)).validate(), Ok(()));
+    }
+
+    fn motor(max_torque: f32, speed: f32) -> Motor {
+        Motor { max_torque, speed }
+    }
+
+    fn spring(hertz: f32, damping_ratio: f32) -> Spring {
+        Spring {
+            hertz,
+            damping_ratio,
+        }
+    }
+
+    #[test]
+    fn a_hinge_motor_needs_a_torque_of_zero_or_more_and_finite_numbers() {
+        let with = |motor: Motor| {
+            Joint3::Hinge(HingeJoint3 {
+                motor: Some(motor),
+                ..hinge()
+            })
+        };
+        for good in [motor(0.0, 1.0), motor(5.0, -3.0), motor(5.0, 0.0)] {
+            assert_eq!(with(good).validate(), Ok(()));
+        }
+        assert_eq!(
+            with(motor(-1.0, 1.0)).validate(),
+            Err(PhysicsError::InvalidJoint)
+        );
+        assert_eq!(
+            with(motor(NOT_A_NUMBER, 1.0)).validate(),
+            Err(PhysicsError::NotFinite)
+        );
+        assert_eq!(
+            with(motor(1.0, NOT_A_NUMBER)).validate(),
+            Err(PhysicsError::NotFinite)
+        );
+        assert_eq!(
+            with(motor(1.0, f32::INFINITY)).validate(),
+            Err(PhysicsError::NotFinite)
+        );
+    }
+
+    #[test]
+    fn a_hinge_motor_may_come_with_limits() {
+        let joint = HingeJoint3 {
+            motor: Some(motor(2.0, 1.0)),
+            limits: Some(range(-0.5, 0.5)),
+            ..hinge()
+        };
+        assert_eq!(Joint3::Hinge(joint).validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_spring_needs_a_stiffness_above_zero_and_a_damping_of_zero_or_more() {
+        let with = |spring: Spring| {
+            Joint3::Distance(DistanceJoint3 {
+                spring: Some(spring),
+                ..rod()
+            })
+        };
+        for good in [spring(3.0, 0.0), spring(0.1, 0.5), spring(30.0, 4.0)] {
+            assert_eq!(with(good).validate(), Ok(()));
+        }
+        // A spring of no stiffness is a rope: that is what the limits are for.
+        for bad in [spring(0.0, 0.5), spring(-1.0, 0.5), spring(1.0, -0.1)] {
+            assert_eq!(with(bad).validate(), Err(PhysicsError::InvalidJoint));
+        }
+        for bad in [
+            spring(NOT_A_NUMBER, 0.5),
+            spring(1.0, NOT_A_NUMBER),
+            spring(f32::INFINITY, 0.5),
+        ] {
+            assert_eq!(with(bad).validate(), Err(PhysicsError::NotFinite));
+        }
+    }
+
+    #[test]
+    fn a_spring_may_come_with_stops_around_the_rest_length() {
+        let with = |min, max| {
+            Joint3::Distance(DistanceJoint3 {
+                spring: Some(spring(2.0, 0.3)),
+                ..rope(min, max)
+            })
+        };
+        assert_eq!(with(1.0, 3.0).validate(), Ok(()));
+        assert_eq!(with(2.5, 3.0).validate(), Err(PhysicsError::InvalidJoint));
+        assert_eq!(with(1.0, 1.5).validate(), Err(PhysicsError::InvalidJoint));
     }
 }

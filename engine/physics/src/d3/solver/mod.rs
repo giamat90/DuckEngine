@@ -514,6 +514,7 @@ impl Solver3 {
             handle: entry.handle,
             slots: (a, b),
             bodies: [first, second],
+            h: context.terms.h,
         };
         let mut joint = match entry.shape {
             Joint3::Ball(shape) => JointConstraint::ball(&setup, &shape),

@@ -25,7 +25,7 @@ use super::body::SolverBody;
 use super::constraint::{Ends, tangents_of};
 use crate::core::soft::{JointSweep, Softness, inverse_or_zero, one_sided};
 use crate::core::{Body, HashBits, JointHandle, Quantity, StateHasher};
-use crate::d3::{AngleLimits, BallJoint3, D3, DistanceJoint3, HingeJoint3, LengthLimits};
+use crate::d3::{AngleLimits, BallJoint3, D3, DistanceJoint3, HingeJoint3, LengthLimits, Motor};
 use base::dmath;
 use base::math::{Mat3, Vec3};
 
@@ -49,8 +49,10 @@ pub(super) struct JointImpulses {
     pub point: Vec3,
     /// Hinge: the angular impulse that keeps the axes parallel, as a world vector.
     pub align: Vec3,
-    /// Rod: along the axis.
+    /// Rod: along the axis (rigid, or the spring).
     pub rod: f32,
+    /// Hinge: the motor's angular impulse about the first axis.
+    pub motor: f32,
     /// The lower limit (angle or length).
     pub lower: f32,
     /// The upper limit.
@@ -62,6 +64,7 @@ impl JointImpulses {
         point: Vec3::ZERO,
         align: Vec3::ZERO,
         rod: 0.0,
+        motor: 0.0,
         lower: 0.0,
         upper: 0.0,
     };
@@ -69,7 +72,7 @@ impl JointImpulses {
     pub(super) fn is_finite(&self) -> bool {
         self.point.is_finite()
             && self.align.is_finite()
-            && [self.rod, self.lower, self.upper]
+            && [self.rod, self.motor, self.lower, self.upper]
                 .iter()
                 .all(Quantity::is_finite)
     }
@@ -77,8 +80,13 @@ impl JointImpulses {
     pub(super) fn write_bits(&self, hasher: &mut StateHasher) {
         self.point.write_bits(hasher);
         self.align.write_bits(hasher);
+        // The state hash of a world with joints that have no motor is stored in the golden files:
+        // a motor impulse of zero writes nothing, so that hash does not move.
         for value in [self.rod, self.lower, self.upper] {
             hasher.write_f32(value);
+        }
+        if self.motor != 0.0 {
+            hasher.write_f32(self.motor);
         }
     }
 }
@@ -107,14 +115,25 @@ struct HingeTerms {
     reference_a: Vec3,
     reference_b: Vec3,
     limits: Option<AngleLimits>,
+    motor: Option<Motor>,
+}
+
+/// How a rod holds its length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RodMode {
+    /// Held at the rest length by the joint softness.
+    Rigid,
+    /// Pulled toward the rest length by a spring of this softness (in both passes).
+    Spring(Softness),
+    /// No force of its own: only the limits act (a rope or a strut).
+    Slack,
 }
 
 /// What a rod needs besides its anchors.
 #[derive(Clone, Copy, Debug)]
 struct RodTerms {
     length: f32,
-    /// True for a rope: no force of its own, only the limits act.
-    slack: bool,
+    mode: RodMode,
     limits: Option<LengthLimits>,
 }
 
@@ -132,6 +151,8 @@ pub(super) struct JointSetup<'a> {
     pub slots: (usize, usize),
     /// The two bodies as they are at the start of the step.
     pub bodies: [&'a Body<D3>; 2],
+    /// The sub-step length (a spring's softness depends on it).
+    pub h: f32,
 }
 
 /// A prepared joint.
@@ -207,15 +228,23 @@ impl JointConstraint {
             reference_a: first.rotation().rotate(reference_a),
             reference_b: second.rotation().rotate(reference_b),
             limits: joint.limits,
+            motor: joint.motor,
         };
         Self::with_kind(setup, (joint.anchor_a, joint.anchor_b), Kind::Hinge(terms))
     }
 
     /// A rod or a rope.
     pub(super) fn rod(setup: &JointSetup, joint: &DistanceJoint3) -> Self {
+        let mode = match (joint.spring, joint.limits) {
+            (Some(spring), _) => {
+                RodMode::Spring(Softness::new(spring.hertz, spring.damping_ratio, setup.h))
+            }
+            (None, Some(_)) => RodMode::Slack,
+            (None, None) => RodMode::Rigid,
+        };
         let terms = RodTerms {
             length: joint.length,
-            slack: joint.limits.is_some(),
+            mode,
             limits: joint.limits,
         };
         Self::with_kind(setup, (joint.anchor_a, joint.anchor_b), Kind::Rod(terms))
@@ -258,7 +287,7 @@ impl JointConstraint {
             Kind::Hinge(terms) => {
                 let axis = ends.a.turn.rotate(terms.axis_a);
                 let held = Held::new(ends, arms, axis);
-                let amount = i.lower - i.upper;
+                let amount = i.motor + i.lower - i.upper;
                 push_spin(ends, i.align + axis * amount);
                 push_at(ends, arms, i.point + held.reaction(amount));
             }
@@ -274,10 +303,52 @@ impl JointConstraint {
         match self.kind {
             Kind::Ball => self.solve_point(ends, sweep),
             Kind::Hinge(terms) => {
+                self.solve_motor(&terms, ends, sweep);
                 self.solve_limits(&terms, ends, sweep);
                 self.solve_hinge_rows(&terms, ends, sweep);
             }
             Kind::Rod(terms) => self.solve_rod(&terms, ends, sweep),
+        }
+    }
+
+    /// The motor of a hinge: turns the second body about the first body's axis toward the target
+    /// speed, with an impulse that never exceeds the torque times the sub-step (the sum over the
+    /// passes is bounded, not each one). It turns the body about the hinge point, as the limits
+    /// do, so the anchors stay together.
+    fn solve_motor(&mut self, terms: &HingeTerms, ends: &mut Ends, sweep: &JointSweep) {
+        let Some(motor) = terms.motor else {
+            return;
+        };
+        let axis = ends.a.turn.rotate(terms.axis_a);
+        let arms = self.arms(ends);
+        let held = Held::new(ends, arms, axis);
+        let speed = axis.dot(ends.b.spin - ends.a.spin) - Self::driven_speed(terms, motor, ends);
+        let most = sweep.h * motor.max_torque;
+        let wanted = self.impulses.motor - held.mass(ends) * speed;
+        let total = wanted.max(-most).min(most);
+        turn_held(ends, arms, &held, total - self.impulses.motor);
+        self.impulses.motor = total;
+    }
+
+    /// The speed the motor aims at: its own, except that a hinge at or past a stop does not
+    /// push further into it (a strong motor would otherwise beat the soft stop and carry the
+    /// hinge away: the limits win).
+    fn driven_speed(terms: &HingeTerms, motor: Motor, ends: &Ends) -> f32 {
+        let Some(limits) = terms.limits else {
+            return motor.speed;
+        };
+        let axis = ends.a.turn.rotate(terms.axis_a);
+        let angle = hinge_angle(
+            axis,
+            ends.a.turn.rotate(terms.reference_a),
+            ends.b.turn.rotate(terms.reference_b),
+        );
+        let into_upper = angle >= limits.upper && motor.speed > 0.0;
+        let into_lower = angle <= limits.lower && motor.speed < 0.0;
+        if into_upper || into_lower {
+            0.0
+        } else {
+            motor.speed
         }
     }
 
@@ -397,11 +468,17 @@ impl JointConstraint {
         }
         let mass = rod_mass(ends, arms, axis);
         let stretch = length - terms.length;
-        let (bias, mass_scale, impulse_scale) = if terms.slack {
-            (0.0, 0.0, 0.0)
-        } else {
-            let (rate, mass_scale, impulse_scale) = soft_terms(sweep);
-            (rate * stretch, mass_scale, impulse_scale)
+        let (bias, mass_scale, impulse_scale) = match terms.mode {
+            RodMode::Slack => (0.0, 0.0, 0.0),
+            RodMode::Rigid => {
+                let (rate, mass_scale, impulse_scale) = soft_terms(sweep);
+                (rate * stretch, mass_scale, impulse_scale)
+            }
+            RodMode::Spring(soft) => (
+                soft.bias_rate * stretch,
+                soft.mass_scale,
+                soft.impulse_scale,
+            ),
         };
         let speed = closing_rate(ends, arms, axis);
         let impulse = -mass_scale * mass * (speed + bias) - impulse_scale * self.impulses.rod;
@@ -765,7 +842,7 @@ fn visit(bodies: &mut [SolverBody], joint: &mut JointConstraint, pass: JointPass
 mod tests {
     use super::*;
     use crate::core::PhysicsError;
-    use crate::d3::{BodyDesc, BodyKind, Shape3, World, WorldConfig};
+    use crate::d3::{BodyDesc, BodyKind, Motor, Shape3, Spring, World, WorldConfig};
     use base::math::Quat;
     use base::pool::Handle;
     use std::f32::consts::FRAC_PI_2;
@@ -838,6 +915,7 @@ mod tests {
             reference_a: Vec3::X,
             reference_b: Vec3::X,
             limits: None,
+            motor: None,
         })
     }
 
@@ -1221,7 +1299,7 @@ mod tests {
         let rope_push = |length: f32| {
             let terms = RodTerms {
                 length: 2.0,
-                slack: true,
+                mode: RodMode::Slack,
                 limits: Some(LengthLimits { min: 1.0, max: 3.0 }),
             };
             let mut joint = joint_of(Kind::Rod(terms), length, (Vec3::ZERO, Vec3::ZERO));
@@ -1234,7 +1312,7 @@ mod tests {
         let short_push = |length: f32| {
             let terms = RodTerms {
                 length: 2.0,
-                slack: true,
+                mode: RodMode::Slack,
                 limits: Some(LengthLimits { min: 1.0, max: 3.0 }),
             };
             let mut joint = joint_of(Kind::Rod(terms), length, (Vec3::ZERO, Vec3::ZERO));
@@ -1288,7 +1366,7 @@ mod tests {
     fn a_rod_takes_back_a_part_of_the_impulse_it_carries() {
         let terms = RodTerms {
             length: 2.0,
-            slack: false,
+            mode: RodMode::Rigid,
             limits: None,
         };
         let mut joint = joint_of(Kind::Rod(terms), 2.0, (Vec3::ZERO, Vec3::ZERO));
@@ -1406,6 +1484,7 @@ mod tests {
             handle: handle(0),
             slots: (0, 1),
             bodies: [world.body(first)?, world.body(second)?],
+            h: H,
         };
         match JointConstraint::hinge(&setup, hinge).kind {
             Kind::Hinge(terms) => Ok(terms),
@@ -1437,7 +1516,7 @@ mod tests {
     fn a_rod_holds_its_length_and_ignores_the_speed_across_it() {
         let terms = RodTerms {
             length: 2.0,
-            slack: false,
+            mode: RodMode::Rigid,
             limits: None,
         };
         let mut joint = joint_of(Kind::Rod(terms), 2.0, (Vec3::ZERO, Vec3::ZERO));
@@ -1456,7 +1535,7 @@ mod tests {
     fn a_rod_that_is_too_long_pulls_with_the_bias() {
         let terms = RodTerms {
             length: 2.0,
-            slack: false,
+            mode: RodMode::Rigid,
             limits: None,
         };
         let mut joint = joint_of(Kind::Rod(terms), 2.5, (Vec3::ZERO, Vec3::ZERO));
@@ -1473,7 +1552,7 @@ mod tests {
     fn anchors_on_top_of_each_other_give_a_rod_no_direction_and_no_impulse() {
         let terms = RodTerms {
             length: 2.0,
-            slack: false,
+            mode: RodMode::Rigid,
             limits: None,
         };
         let mut joint = joint_of(Kind::Rod(terms), 0.0, (Vec3::ZERO, Vec3::ZERO));
@@ -1488,7 +1567,7 @@ mod tests {
     fn a_rope_does_nothing_between_its_lengths_and_stops_a_body_at_the_longest() {
         let terms = RodTerms {
             length: 2.0,
-            slack: true,
+            mode: RodMode::Slack,
             limits: Some(LengthLimits { min: 1.0, max: 3.0 }),
         };
         let mut moving = body(1.0, 0.0);
@@ -1539,7 +1618,7 @@ mod tests {
 
         let terms = RodTerms {
             length: 2.0,
-            slack: false,
+            mode: RodMode::Rigid,
             limits: None,
         };
         let mut rod = joint_of(Kind::Rod(terms), 2.0, (Vec3::ZERO, Vec3::ZERO));
@@ -1665,10 +1744,11 @@ mod tests {
             hasher.finish()
         };
         let base = hash(JointImpulses::NONE);
-        let fields: [fn(&mut JointImpulses); 5] = [
+        let fields: [fn(&mut JointImpulses); 6] = [
             |i| i.point = Vec3::X,
             |i| i.align = Vec3::Y,
             |i| i.rod = 1.0,
+            |i| i.motor = 1.0,
             |i| i.lower = 1.0,
             |i| i.upper = 1.0,
         ];
@@ -1726,6 +1806,7 @@ mod tests {
             handle: handle(0),
             slots: (0, 1),
             bodies,
+            h: H,
         };
         let joint = HingeJoint3 {
             reference_angle: 0.5,
@@ -1742,17 +1823,352 @@ mod tests {
         let angle = hinge_angle(terms.axis_a, terms.reference_a, terms.reference_b);
         assert!((angle + 0.5).abs() < 1e-5, "{angle}");
         let rod = JointConstraint::rod(&setup, &DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, 2.0));
-        assert!(matches!(rod.kind, Kind::Rod(RodTerms { slack: false, .. })));
+        assert!(matches!(
+            rod.kind,
+            Kind::Rod(RodTerms {
+                mode: RodMode::Rigid,
+                ..
+            })
+        ));
         let rope = DistanceJoint3 {
             limits: Some(LengthLimits { min: 1.0, max: 3.0 }),
             ..DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, 2.0)
         };
         assert!(matches!(
             JointConstraint::rod(&setup, &rope).kind,
-            Kind::Rod(RodTerms { slack: true, .. })
+            Kind::Rod(RodTerms {
+                mode: RodMode::Slack,
+                ..
+            })
         ));
         let ball = JointConstraint::ball(&setup, &BallJoint3::new(Vec3::ZERO, Vec3::ZERO));
         assert!(matches!(ball.kind, Kind::Ball));
+        Ok(())
+    }
+
+    /// A hinge about z between a body that cannot move and one that can turn, with the motor given.
+    fn motorised(motor: Option<Motor>) -> JointConstraint {
+        let mut terms = match hinge_about_z() {
+            Kind::Hinge(terms) => terms,
+            other => panic!("not a hinge: {other:?}"),
+        };
+        terms.motor = motor;
+        joint_of(Kind::Hinge(terms), 0.0, (Vec3::ZERO, Vec3::ZERO))
+    }
+
+    fn motor(max_torque: f32, speed: f32) -> Motor {
+        Motor { max_torque, speed }
+    }
+
+    #[test]
+    fn a_motor_turns_the_second_body_toward_its_speed() {
+        // Inertia 1 (inverse 1), no arm: the reduced mass of the angle is 1, so one pass reaches the
+        // target. The most it may apply in a sub-step is h x torque = 1000 / 240 = 4.17.
+        let mut joint = motorised(Some(motor(1000.0, 3.0)));
+        let [first, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, 3.0)),
+            "{:?}",
+            second.spin
+        );
+        assert_eq!(first.spin, Vec3::ZERO);
+        assert!(
+            (joint.impulses.motor - 3.0).abs() < 1e-6,
+            "{:?}",
+            joint.impulses
+        );
+        // The other way round with a negative speed.
+        let mut joint = motorised(Some(motor(1000.0, -2.0)));
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, -2.0)),
+            "{:?}",
+            second.spin
+        );
+    }
+
+    #[test]
+    fn a_motor_applies_at_most_its_torque_over_the_sub_step() {
+        // 240 N m over 1/240 s is an impulse of 1: the body reaches 1 rad/s, not 3, and the
+        // accumulated impulse is held at the same bound.
+        let mut joint = motorised(Some(motor(240.0, 3.0)));
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, 1.0)),
+            "{:?}",
+            second.spin
+        );
+        assert!((joint.impulses.motor - 1.0).abs() < 1e-6);
+        let mut joint = motorised(Some(motor(240.0, -3.0)));
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, -1.0)),
+            "{:?}",
+            second.spin
+        );
+        assert!((joint.impulses.motor + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_motor_reads_the_relative_spin_of_both_bodies_and_the_impulse_it_has_already() {
+        // The first body turns at 2, the second at 0: the relative spin is -2 and the target 0, so
+        // the motor wants +1 on the second and -1 on the first (the reduced mass is 1/2): both end at 1.
+        let mut joint = motorised(Some(motor(1000.0, 0.0)));
+        let mut turning = body(1.0, 1.0);
+        turning.spin = Vec3::new(0.0, 0.0, 2.0);
+        let [first, second] = solved_pair(&mut joint, turning, body(1.0, 1.0), false);
+        assert!(
+            near(first.spin, Vec3::new(0.0, 0.0, 1.0)),
+            "{:?}",
+            first.spin
+        );
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, 1.0)),
+            "{:?}",
+            second.spin
+        );
+        // Both at 1 rad/s: nothing to do. A second pass adds nothing to the impulse.
+        let before = joint.impulses.motor;
+        let [first, second] = solved_pair(&mut joint, first, second, false);
+        assert!(near(first.spin, second.spin));
+        assert!((joint.impulses.motor - before).abs() < 1e-6);
+        // The target counts against the impulse already given: one at 1 and a target 3 with the
+        // body at 1 rad/s asks for 1 + 0.5 x 2 = 2.
+        let mut joint = motorised(Some(motor(1000.0, 3.0)));
+        joint.impulses.motor = 1.0;
+        let mut turning = body(0.0, 0.0);
+        turning.spin = Vec3::ZERO;
+        let mut second = body(1.0, 1.0);
+        second.spin = Vec3::new(0.0, 0.0, 1.0);
+        let [_, second] = solved_pair(&mut joint, turning, second, false);
+        assert!(
+            (joint.impulses.motor - 3.0).abs() < 1e-6,
+            "{:?}",
+            joint.impulses
+        );
+        assert!(
+            near(second.spin, Vec3::new(0.0, 0.0, 3.0)),
+            "{:?}",
+            second.spin
+        );
+    }
+
+    #[test]
+    fn a_motor_between_bodies_that_cannot_turn_applies_nothing() {
+        let mut joint = motorised(Some(motor(1000.0, 3.0)));
+        let [first, second] = solved_pair(&mut joint, body(1.0, 0.0), body(1.0, 0.0), false);
+        assert_eq!((first.spin, second.spin), (Vec3::ZERO, Vec3::ZERO));
+        assert_eq!(joint.impulses.motor, 0.0);
+    }
+
+    #[test]
+    fn a_motor_does_not_push_a_hinge_that_is_at_a_stop_further_into_it() {
+        let at = |angle: f32, speed: f32| {
+            let mut terms = match hinge_about_z() {
+                Kind::Hinge(terms) => terms,
+                other => panic!("not a hinge: {other:?}"),
+            };
+            terms.limits = Some(AngleLimits {
+                lower: -0.5,
+                upper: 0.5,
+            });
+            terms.motor = Some(motor(1000.0, speed));
+            terms.reference_b = Vec3::new(dmath::sin_cos(angle).1, dmath::sin_cos(angle).0, 0.0);
+            let mut joint = joint_of(Kind::Hinge(terms), 0.0, (Vec3::ZERO, Vec3::ZERO));
+            let mut moving = body(1.0, 1.0);
+            moving.spin = Vec3::ZERO;
+            let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), moving, false);
+            joint.impulses.motor.abs() + second.spin.z.abs() * 0.0
+        };
+        // Inside the range the motor works; at or past a stop it only holds still.
+        assert!(at(0.0, 3.0) > 2.9);
+        assert!(at(0.6, 3.0) < 1e-6);
+        assert!(at(-0.6, -3.0) < 1e-6);
+        // Pushing away from the stop is allowed.
+        assert!(at(0.6, -3.0) > 2.9);
+        assert!(at(-0.6, 3.0) > 2.9);
+    }
+
+    #[test]
+    fn a_motor_that_is_not_there_applies_nothing() {
+        let mut joint = motorised(None);
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        assert_eq!(second.spin, Vec3::ZERO);
+        assert_eq!(joint.impulses.motor, 0.0);
+    }
+
+    #[test]
+    fn a_motor_about_an_arm_turns_the_body_about_the_hinge_and_keeps_the_anchors_together() {
+        // The second body hangs 1 m from the hinge point (its anchor is minus x of its centre). A
+        // motor that turned it about its own centre would pull the anchors apart; it turns the body
+        // about the hinge, so the anchor stays still.
+        // The inertia about the hinge point is 2 (1 and the mass 1 at 1 m), so the impulse that
+        // reaches 3 rad/s is 6: the torque is high enough for it (10 000 N m is 41.7 in a sub-step).
+        let mut joint = motorised(Some(motor(10_000.0, 3.0)));
+        joint.centres = Vec3::new(1.0, 0.0, 0.0);
+        joint.anchor_b = Vec3::new(-1.0, 0.0, 0.0);
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 1.0), false);
+        let arm = Vec3::new(-1.0, 0.0, 0.0);
+        assert!(
+            near(second.velocity_at(arm), Vec3::ZERO),
+            "{:?}",
+            second.velocity_at(arm)
+        );
+        assert!((second.spin.z - 3.0).abs() < 1e-4, "{:?}", second.spin);
+    }
+
+    #[test]
+    fn the_warm_start_applies_the_motor_impulse_as_a_torque_about_the_axis() {
+        let mut joint = motorised(Some(motor(10.0, 1.0)));
+        joint.impulses.motor = 2.0;
+        let (mut a, mut b) = (body(0.0, 1.0), body(0.0, 2.0));
+        joint.warm_start(&mut Ends {
+            a: &mut a,
+            b: &mut b,
+        });
+        assert!(near(b.spin, Vec3::new(0.0, 0.0, 4.0)), "{:?}", b.spin);
+        assert!(near(a.spin, Vec3::new(0.0, 0.0, -2.0)), "{:?}", a.spin);
+    }
+
+    #[test]
+    fn a_motor_impulse_is_part_of_the_state_only_when_it_is_not_zero() {
+        let hash = |impulses: JointImpulses| {
+            let mut hasher = StateHasher::new();
+            impulses.write_bits(&mut hasher);
+            hasher.finish()
+        };
+        // A joint without a motor hashes as it did before the motor existed (the stored golden hash
+        // of the 3D scenes with joints depends on it).
+        let mut old = StateHasher::new();
+        Vec3::ZERO.write_bits(&mut old);
+        Vec3::ZERO.write_bits(&mut old);
+        for value in [0.0_f32; 3] {
+            old.write_f32(value);
+        }
+        assert_eq!(hash(JointImpulses::NONE), old.finish());
+        let mut moving = JointImpulses::NONE;
+        moving.motor = 0.5;
+        assert_ne!(hash(moving), hash(JointImpulses::NONE));
+        assert!(moving.is_finite());
+        moving.motor = f32::NAN;
+        assert!(!moving.is_finite());
+    }
+
+    /// A spring of its own numbers (not the rigid ones of the sweep), on a rod of rest length 2.
+    fn springy(limits: Option<LengthLimits>, spring: Softness, distance: f32) -> JointConstraint {
+        let terms = RodTerms {
+            length: 2.0,
+            mode: RodMode::Spring(spring),
+            limits,
+        };
+        joint_of(Kind::Rod(terms), distance, (Vec3::ZERO, Vec3::ZERO))
+    }
+
+    const SOFT: Softness = Softness {
+        bias_rate: 4.0,
+        mass_scale: 0.5,
+        impulse_scale: 0.25,
+    };
+
+    #[test]
+    fn a_spring_pulls_a_stretched_rod_back_with_its_own_softness_in_both_passes() {
+        // Stretch 0.5 x bias rate 4 = 2, mass scale 0.5, mass 1: the speed is -1 along the axis,
+        // where a rigid rod (bias rate 10) would give -2.5. The relax pass has the same bias.
+        for use_bias in [true, false] {
+            let mut joint = springy(None, SOFT, 2.5);
+            let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 0.0), use_bias);
+            assert!(
+                near(second.velocity, Vec3::new(-1.0, 0.0, 0.0)),
+                "{:?}",
+                second.velocity
+            );
+            assert!((joint.impulses.rod + 1.0).abs() < 1e-6);
+        }
+        // Compressed by 0.5: pushed out.
+        let mut joint = springy(None, SOFT, 1.5);
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 0.0), false);
+        assert!(
+            near(second.velocity, Vec3::new(1.0, 0.0, 0.0)),
+            "{:?}",
+            second.velocity
+        );
+    }
+
+    #[test]
+    fn a_spring_gives_back_a_part_of_the_impulse_it_carries() {
+        let mut joint = springy(None, SOFT, 2.0);
+        joint.impulses.rod = 4.0;
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), body(1.0, 0.0), false);
+        // At rest length, at rest: only the impulse scale acts, 0.25 x 4 = 1 given back.
+        assert!(
+            near(second.velocity, Vec3::new(-1.0, 0.0, 0.0)),
+            "{:?}",
+            second.velocity
+        );
+        assert!((joint.impulses.rod - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stops_act_on_top_of_a_spring() {
+        let none = Softness {
+            bias_rate: 0.0,
+            mass_scale: 0.0,
+            impulse_scale: 0.0,
+        };
+        let stops = Some(LengthLimits { min: 1.0, max: 3.0 });
+        let mut moving = body(1.0, 0.0);
+        moving.velocity = Vec3::new(1.0, 0.0, 0.0);
+        // At the longest length, going on: the stop takes the speed (the spring has no force).
+        let mut joint = springy(stops, none, 3.0);
+        let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), moving, false);
+        assert!(near(second.velocity, Vec3::ZERO), "{:?}", second.velocity);
+        assert!((joint.impulses.upper - 1.0).abs() < 1e-6 && joint.impulses.rod == 0.0);
+    }
+
+    #[test]
+    fn a_spring_and_a_motor_are_prepared_from_the_joint_description() -> Result<(), PhysicsError> {
+        let mut world = World::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 4,
+            broadphase_margin: crate::d3::DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 4,
+            max_joints: 0,
+            speculative_margin: crate::d3::DEFAULT_SPECULATIVE_MARGIN,
+            solver: crate::d3::SolverConfig::DEFAULT,
+            sleep: crate::d3::SleepConfig::DISABLED,
+        })?;
+        let first = world_body(&mut world, Vec3::ZERO)?;
+        let second = world_body(&mut world, Vec3::new(2.0, 0.0, 0.0))?;
+        let setup = JointSetup {
+            handle: handle(0),
+            slots: (0, 1),
+            bodies: [world.body(first)?, world.body(second)?],
+            h: H,
+        };
+        let spring = Spring {
+            hertz: 3.0,
+            damping_ratio: 0.5,
+        };
+        let rod = DistanceJoint3 {
+            spring: Some(spring),
+            ..DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, 2.0)
+        };
+        let Kind::Rod(terms) = JointConstraint::rod(&setup, &rod).kind else {
+            panic!("not a rod");
+        };
+        assert_eq!(terms.mode, RodMode::Spring(Softness::new(3.0, 0.5, H)));
+        let hinge = HingeJoint3 {
+            motor: Some(Motor {
+                max_torque: 7.0,
+                speed: -2.0,
+            }),
+            ..HingeJoint3::new(Vec3::ZERO, Vec3::ZERO, Vec3::Z, Vec3::Z)
+        };
+        let Kind::Hinge(terms) = JointConstraint::hinge(&setup, &hinge).kind else {
+            panic!("not a hinge");
+        };
+        assert_eq!(terms.motor, hinge.motor);
         Ok(())
     }
 }
