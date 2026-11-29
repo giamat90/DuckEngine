@@ -53,3 +53,62 @@ fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failur
     }
     Ok(())
 }
+
+/// Drops one piece a frame until the box is full. The frame of the first piece makes the tables
+/// and reserves the room, so it is the warm-up of the world; every frame after it is measured.
+fn drop_until_full(
+    sandbox: &mut app_sandbox3d::sandbox::Sandbox,
+    first: bool,
+) -> Result<usize, Failure> {
+    use app_sandbox3d::controls::Piece;
+    let mut measured = 0;
+    for n in 0..app_sandbox3d::sandbox::MAX_PIECES {
+        let kind = [Piece::Sphere, Piece::Box, Piece::Capsule][n % 3];
+        let requests = Requests {
+            drop: Some(kind),
+            reset: first && n == 0,
+            ..Requests::default()
+        };
+        let (frame, counts) =
+            count_allocations(|| sandbox.frame(requests, STEP_TICKS, &mut NoDraw));
+        frame?;
+        if n > 0 {
+            assert_eq!(counts.calls(), 0, "the frame of piece {n} allocated");
+            measured += 1;
+        }
+    }
+    Ok(measured)
+}
+
+#[test]
+fn frames_that_drop_a_piece_make_no_allocator_call_up_to_a_full_box() -> Result<(), Failure> {
+    let mut sandbox = sandbox(24)?;
+    let mut draw = Recorder::default();
+    for _ in 0..200 {
+        sandbox.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    }
+    // A reset first, so the box holds no piece and the drops fill it from the start.
+    let measured = drop_until_full(&mut sandbox, true)?;
+    assert!(measured >= 100, "too few measured frames: {measured}");
+    assert_eq!(sandbox.pieces(), app_sandbox3d::sandbox::MAX_PIECES);
+    Ok(())
+}
+
+#[test]
+fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates() -> Result<(), Failure> {
+    let mut sandbox = sandbox(24)?;
+    let mut allocating = Vec::new();
+    // From the first frame of a new box through the whole stream (a piece every 20 steps).
+    for frame_no in 0..1200 {
+        let (frame, counts) =
+            count_allocations(|| sandbox.frame(Requests::default(), STEP_TICKS, &mut NoDraw));
+        frame?;
+        if counts.calls() > 0 {
+            allocating.push(frame_no);
+        }
+    }
+    // The first frame makes the tables and the room: it is the warm-up of the box.
+    assert_eq!(allocating, vec![0]);
+    assert!(sandbox.pieces() >= 40, "the stream did not run");
+    Ok(())
+}

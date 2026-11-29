@@ -42,6 +42,18 @@ impl Archetype {
         self.entities.len()
     }
 
+    /// Makes room for `additional` more rows in the entity list and in every column, so that
+    /// pushing that many rows makes no allocator call.
+    pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), EcsError> {
+        self.entities
+            .try_reserve(additional)
+            .map_err(|_| EcsError::OutOfMemory)?;
+        for column in &mut self.columns {
+            column.reserve(additional)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn has(&self, id: ComponentId) -> bool {
         self.column_index(id).is_some()
     }
@@ -234,5 +246,24 @@ mod tests {
         assert_eq!(table.add_edge(ComponentId(2)), None);
         assert_eq!(table.remove_edge(ComponentId(1)), Some(4));
         assert_eq!(table.remove_edge(ComponentId(3)), None);
+    }
+
+    #[test]
+    fn reserve_makes_room_in_the_entities_and_in_every_column() {
+        let mut table = table_with_one_row();
+        assert_eq!(table.reserve(50), Ok(()));
+        assert!(table.entities.capacity() >= 51);
+        let capacity = table.column::<u32>(ComponentId(0)).map_or(0, Vec::capacity);
+        assert!(capacity >= 51);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.column::<u32>(ComponentId(0)), Some(&vec![7]));
+    }
+
+    #[test]
+    fn reserve_of_more_than_can_be_addressed_is_an_error_and_keeps_the_rows() {
+        let mut table = table_with_one_row();
+        assert_eq!(table.reserve(usize::MAX), Err(EcsError::OutOfMemory));
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.column::<u32>(ComponentId(0)), Some(&vec![7]));
     }
 }

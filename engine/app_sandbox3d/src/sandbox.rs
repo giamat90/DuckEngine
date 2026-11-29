@@ -137,6 +137,8 @@ pub struct Sandbox {
     steps: u64,
     streamed: u32,
     pieces: usize,
+    /// Whether the room of a full box has been reserved in this world.
+    room_made: bool,
 }
 
 impl Sandbox {
@@ -169,6 +171,7 @@ impl Sandbox {
             steps: 0,
             streamed: 0,
             pieces: 0,
+            room_made: false,
         };
         sandbox.populate()?;
         Ok(sandbox)
@@ -210,7 +213,21 @@ impl Sandbox {
         self.steps = 0;
         self.streamed = 0;
         self.pieces = 0;
+        self.room_made = false;
         self.populate()
+    }
+
+    /// Reserves the room of a full box, once per box, after the first update that has a piece in
+    /// it: that update inserts the world transform, so by now every table a piece lives in exists
+    /// and a reserve covers it. From then on a frame that spawns makes no allocator call (card 8-28).
+    fn make_room(&mut self) -> Result<(), Error> {
+        if self.room_made || self.pieces == 0 {
+            return Ok(());
+        }
+        self.world.reserve(MAX_PIECES)?;
+        self.updater.reserve_roots(scenery().len() + MAX_PIECES)?;
+        self.room_made = true;
+        Ok(())
     }
 
     /// Drops a piece of `kind` at `at`; false when the box is full.
@@ -289,6 +306,7 @@ impl Sandbox {
             }
             Phase::SceneUpdate => {
                 self.updater.update(&mut self.world)?;
+                self.make_room()?;
             }
             Phase::SyncRender => {
                 report.extracted = extract_meshes(&mut self.world, &mut self.scene)?.extracted;
