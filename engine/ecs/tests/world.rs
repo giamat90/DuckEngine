@@ -294,3 +294,43 @@ fn values_with_drop_glue_are_dropped_once() {
     drop(world);
     assert_eq!(DROPS.load(Ordering::SeqCst), 4);
 }
+
+#[test]
+fn a_reserve_changes_nothing_a_caller_can_see() {
+    let mut world = World::new();
+    let mut made = Vec::new();
+    for i in 0..5_u8 {
+        let entity = spawn(&mut world);
+        put(&mut world, entity, Velocity(f32::from(i)));
+        if i % 2 == 0 {
+            put(&mut world, entity, Position { x: 1.0, y: 2.0 });
+        }
+        made.push(entity);
+    }
+    let before: Vec<Entity> = world.entities().collect();
+    let tables = world.archetype_count();
+    assert_eq!(world.reserve(100), Ok(()));
+    assert_eq!(world.entities().collect::<Vec<_>>(), before);
+    assert_eq!(world.archetype_count(), tables);
+    assert_eq!(world.len(), made.len());
+    assert_eq!(world.get::<Velocity>(made[3]), Some(&Velocity(3.0)));
+    // Entities issued after the reserve follow the same order as without it.
+    let next = spawn(&mut world);
+    assert_eq!(next.index(), 5);
+}
+
+#[test]
+fn a_reserve_of_nothing_is_accepted() {
+    let mut world = World::new();
+    assert_eq!(world.reserve(0), Ok(()));
+}
+
+#[test]
+fn a_reserve_past_the_32_bit_entity_limit_is_refused_and_changes_nothing() {
+    let mut world = World::new();
+    let entity = spawn(&mut world);
+    put(&mut world, entity, Velocity(1.0));
+    assert_eq!(world.reserve(usize::MAX), Err(EcsError::TooManyEntities));
+    assert_eq!(world.len(), 1);
+    assert_eq!(world.get::<Velocity>(entity), Some(&Velocity(1.0)));
+}

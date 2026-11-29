@@ -73,6 +73,27 @@ impl World {
         Ok(id)
     }
 
+    /// Makes room for `additional` more entities, in the entity table and in every archetype
+    /// table that exists now (its rows and every column), so that a frame that spawns and
+    /// despawns that many entities makes no allocator call. The tables a frame first reaches are
+    /// not covered: create them in a warm-up (or by spawning one entity of each kind) before the
+    /// reserve. Nothing a caller can see changes: not the entities, the tables or the order.
+    ///
+    /// The room is reserved in each table, so the memory is `additional` rows of every table:
+    /// choose `additional` as the most one frame can spawn.
+    ///
+    /// # Errors
+    /// [`EcsError::TooManyEntities`] when the entities would no longer fit 32-bit slot indices (the
+    /// world is unchanged); [`EcsError::OutOfMemory`] when the allocator refuses (the capacity
+    /// reserved before the refusal stays, nothing else changed).
+    pub fn reserve(&mut self, additional: usize) -> Result<(), EcsError> {
+        self.entities.reserve(additional)?;
+        for table in &mut self.archetypes {
+            table.reserve(additional)?;
+        }
+        Ok(())
+    }
+
     /// Spawns an entity with no component.
     ///
     /// # Errors

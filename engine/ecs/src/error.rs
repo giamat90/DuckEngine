@@ -15,6 +15,9 @@ pub enum EcsError {
     TooManyEntities,
     /// More component types, or archetypes, than a 32-bit index can name.
     TooManyComponents,
+    /// The allocator could not give the room a reserve asked for (or the size cannot be named).
+    /// The world is as it was, apart from capacity that was already reserved.
+    OutOfMemory,
     /// A column did not hold the type its component id says, or a row was out of range: an internal inconsistency, reported
     /// instead of panicking.
     StorageMismatch,
@@ -33,6 +36,7 @@ impl fmt::Display for EcsError {
             Self::MissingComponent => "the entity does not have that component",
             Self::TooManyEntities => "too many entities for a 32-bit slot index",
             Self::TooManyComponents => "too many component types or archetypes",
+            Self::OutOfMemory => "the storage could not reserve the room asked for",
             Self::StorageMismatch => "the storage is inconsistent (wrong column type or row)",
             Self::ConflictingAccess => "the query names a component twice or reads and writes it",
             Self::Jobs(_) => "the scheduler refused the parallel call",
@@ -54,6 +58,7 @@ mod tests {
             EcsError::MissingComponent,
             EcsError::TooManyEntities,
             EcsError::TooManyComponents,
+            EcsError::OutOfMemory,
             EcsError::StorageMismatch,
             EcsError::ConflictingAccess,
             EcsError::Jobs(jobs::error::JobError::InvalidGrain),

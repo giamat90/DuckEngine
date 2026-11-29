@@ -31,3 +31,68 @@ fn updating_a_warm_3d_scene_does_not_allocate() -> Result<(), SceneError> {
     assert_eq!(counts.allocations, 0);
     Ok(())
 }
+
+const FIRST: usize = 8;
+const BATCH: usize = 64;
+
+/// A world with `FIRST` roots that has been updated once, so its tables exist.
+fn warm_world(updater: &mut TransformUpdater3D) -> Result<World, SceneError> {
+    let mut world = World::new();
+    for i in 0..FIRST {
+        let entity = world.spawn()?;
+        world.insert(
+            entity,
+            Transform3D::from_position(Vec3::new(
+                f32::from(u8::try_from(i).unwrap_or(0)),
+                0.0,
+                0.0,
+            )),
+        )?;
+    }
+    updater.update(&mut world)?;
+    Ok(world)
+}
+
+/// A frame that adds `BATCH` roots and updates: the first update of an entity inserts its world
+/// transform, so the entity changes table.
+fn spawning_frame(
+    world: &mut World,
+    updater: &mut TransformUpdater3D,
+) -> Result<usize, SceneError> {
+    for _ in 0..BATCH {
+        let entity = world.spawn()?;
+        world.insert(entity, Transform3D::from_position(Vec3::new(0.0, 1.0, 0.0)))?;
+    }
+    Ok(updater.update(world)?.updated)
+}
+
+#[test]
+fn a_frame_that_adds_roots_allocates_without_reserves() -> Result<(), SceneError> {
+    let mut updater = TransformUpdater3D::new();
+    let mut world = warm_world(&mut updater)?;
+    let (touched, counts) = count_allocations(|| spawning_frame(&mut world, &mut updater));
+    assert_eq!(touched?, FIRST + BATCH);
+    assert!(counts.calls() > 0);
+    Ok(())
+}
+
+#[test]
+fn a_frame_that_adds_roots_does_not_allocate_after_the_reserves() -> Result<(), SceneError> {
+    let mut updater = TransformUpdater3D::new();
+    let mut world = warm_world(&mut updater)?;
+    world.reserve(BATCH)?;
+    updater.reserve_roots(FIRST + BATCH)?;
+    let (touched, counts) = count_allocations(|| spawning_frame(&mut world, &mut updater));
+    assert_eq!(touched?, FIRST + BATCH);
+    assert_eq!(counts.calls(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_reserve_of_roots_that_cannot_be_named_is_an_error() {
+    let mut updater = TransformUpdater3D::new();
+    assert_eq!(
+        updater.reserve_roots(usize::MAX),
+        Err(SceneError::Ecs(ecs::EcsError::OutOfMemory))
+    );
+}
