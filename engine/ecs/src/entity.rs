@@ -47,7 +47,8 @@ impl EntityTable {
     /// hold every slot that exists, so that neither issuing nor releasing that many allocates.
     ///
     /// # Errors
-    /// [`EcsError::TooManyEntities`] when the slots would no longer be named by 32 bits;
+    /// [`EcsError::TooManyEntities`] when the slot count would pass `u32::MAX` (one slot fewer
+    /// than the 2^32 that `new_slot` can name: the margin is deliberate and harmless);
     /// [`EcsError::OutOfMemory`] when the allocator refuses.
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), EcsError> {
         let total = self

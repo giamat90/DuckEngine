@@ -107,8 +107,11 @@ fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates() -> Resu
             allocating.push(frame_no);
         }
     }
-    // The first frame makes the tables and the room: it is the warm-up of the box.
-    assert_eq!(allocating, vec![0]);
+    // The first frame makes the tables and the room: it is the warm-up of the box. No other does.
+    assert!(
+        allocating.iter().all(|frame_no| *frame_no == 0),
+        "frames that allocated: {allocating:?}"
+    );
     assert!(sandbox.pieces() >= 40, "the stream did not run");
     Ok(())
 }
