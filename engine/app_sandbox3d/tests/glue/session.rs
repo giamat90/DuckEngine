@@ -1,33 +1,12 @@
 //! The whole sample on the Null device: the golden command stream, the controls, a resize, and
 //! the renderer's refusals.
 
-use crate::common::{Failure, STEP_TICKS, VIEW, fingerprint, null_session};
+use crate::common::{Failure, STEP_TICKS, VIEW, fingerprint, key, null_session, scancode};
 use app_sandbox3d::renderer::{LIT_GLSL, LIT_SPIRV, Renderer};
 use assets::dshd::Program;
-use platform::window::{Action, Event, WindowId};
 use render::desc::SurfaceDesc;
 use render::device::IRenderDevice;
 use render::null::NullDevice;
-
-fn window() -> WindowId {
-    WindowId::from_raw(0, 0)
-}
-
-fn key(code: u32) -> Event {
-    Event::Key {
-        window: window(),
-        scancode: code,
-        action: Action::Press,
-        mods: 0,
-    }
-}
-
-/// The scancode of `wanted` on this machine.
-fn scancode(wanted: input::KeyCode) -> u32 {
-    (0..=0x1FF)
-        .find(|code| input::KeyMap::host().key(*code) == Some(wanted))
-        .unwrap_or(u32::MAX)
-}
 
 /// The fingerprint of the command stream after the given frame of the session with seed 24 (one
 /// physics step per frame, no input). A change here means the picture changed: look at it before
