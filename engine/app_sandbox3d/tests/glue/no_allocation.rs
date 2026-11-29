@@ -130,8 +130,7 @@ fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates_with_the_
             allocating.push(frame_no);
         }
     }
-    // The session makes its own scratch while it first draws: those frames are its warm-up. A
-    // frame past the first few that allocates is a finding.
+    // Frame 0 builds the tables and the room of the box; a later frame that allocates is a finding.
     assert!(
         allocating.iter().all(|frame_no| *frame_no < WARM_UP_FRAMES),
         "frames that allocated: {allocating:?}"
@@ -140,17 +139,26 @@ fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates_with_the_
     Ok(())
 }
 
-/// Frames that were allowed to allocate in a session: its first frames.
+/// The frames that may allocate in a box: frame 0 only.
 const WARM_UP_FRAMES: u32 = 1;
 
 /// Drops one piece a frame (the space key, a new kind every frame) through the renderer session
-/// until the box is full, and counts the allocator calls of each frame after the first.
+/// until the box is full, and counts the allocator calls of each frame after the first. The last
+/// frames (the stream also adds pieces) are rejected drops, which prove nothing; the kind of each
+/// piece is not checked here (the sandbox-level drop test and `frame.rs` do that).
 #[test]
 fn frames_that_drop_a_piece_make_no_allocator_call_with_the_renderer() -> Result<(), Failure> {
     use input::KeyCode;
     use platform::window::Action;
     let (mut device, mut session) = crate::common::null_session(24)?;
     let keys = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3];
+    for code in keys.into_iter().chain([KeyCode::Space, KeyCode::R]) {
+        assert_ne!(
+            crate::common::scancode(code),
+            u32::MAX,
+            "{code:?} has no scancode"
+        );
+    }
     let mut allocating = Vec::new();
     session.apply(&crate::common::key(crate::common::scancode(KeyCode::R)));
     for n in 0..app_sandbox3d::sandbox::MAX_PIECES {
@@ -171,6 +179,9 @@ fn frames_that_drop_a_piece_make_no_allocator_call_with_the_renderer() -> Result
         allocating.is_empty(),
         "frames that allocated: {allocating:?}"
     );
-    assert!(session.sandbox().pieces() >= 100, "the box did not fill");
+    assert_eq!(
+        session.sandbox().pieces(),
+        app_sandbox3d::sandbox::MAX_PIECES
+    );
     Ok(())
 }
