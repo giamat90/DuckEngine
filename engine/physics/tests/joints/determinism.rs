@@ -193,6 +193,8 @@ fn a_scene_with_joints_hashes_the_same_in_every_run() -> Result<(), PhysicsError
 
 /// The hash after the last step of each scene, measured on Windows and on Linux (WSL) with the
 /// feature `cross-platform-determinism` off and on; the four values were equal in all four runs.
+/// The pin of "every joint" was taken again in card 8-129 (a motor at a stop aims at zero, so the
+/// scene's motorised hinge moves differently): Windows and Linux (WSL) with the feature on.
 /// The pin of the scene "every joint" (limits, so it reads angles with `atan2`) is checked only with
 /// the feature on, because only then is the angle function promised equal on every platform; the
 /// other three scenes are checked in every build.
@@ -201,7 +203,7 @@ const PINS: [u64; 4] = [
     0xf287_23c7_08dd_05fd,
     0x81be_1713_8228_246b,
     0xcefa_7f28_27cf_42d3,
-    0x9113_0d63_eeba_7c18,
+    0x3237_eff4_d9cd_57b7,
 ];
 
 #[test]

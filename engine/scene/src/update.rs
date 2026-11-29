@@ -106,6 +106,16 @@ impl TransformUpdater {
     pub fn update(&mut self, world: &mut World) -> Result<UpdateReport, SceneError> {
         run::<Flat>(world, &mut self.roots)
     }
+
+    /// Makes room for `roots` roots (entities with no live parent), so that an update that finds
+    /// that many makes no allocator call. Never shrinks. Use it with `World::reserve` before a
+    /// frame that spawns.
+    ///
+    /// # Errors
+    /// [`SceneError::Ecs`] with [`ecs::EcsError::OutOfMemory`] when the room cannot be had.
+    pub fn reserve_roots(&mut self, roots: usize) -> Result<(), SceneError> {
+        reserve_roots(&mut self.roots, roots)
+    }
 }
 
 /// The same update for 3D: recomputes the [`WorldTransform3D`] of every entity that has a
@@ -132,6 +142,23 @@ impl TransformUpdater3D {
     pub fn update(&mut self, world: &mut World) -> Result<UpdateReport, SceneError> {
         run::<Solid>(world, &mut self.roots)
     }
+
+    /// Makes room for `roots` roots (entities with no live parent), so that an update that finds
+    /// that many makes no allocator call. Never shrinks. Use it with `World::reserve` before a
+    /// frame that spawns.
+    ///
+    /// # Errors
+    /// [`SceneError::Ecs`] with [`ecs::EcsError::OutOfMemory`] when the room cannot be had.
+    pub fn reserve_roots(&mut self, roots: usize) -> Result<(), SceneError> {
+        reserve_roots(&mut self.roots, roots)
+    }
+}
+
+/// Makes the capacity of `roots` at least `wanted`, without moving what is in it.
+fn reserve_roots(roots: &mut Vec<Entity>, wanted: usize) -> Result<(), SceneError> {
+    roots
+        .try_reserve(wanted.saturating_sub(roots.len()))
+        .map_err(|_| SceneError::Ecs(ecs::EcsError::OutOfMemory))
 }
 
 fn run<S: Space>(world: &mut World, roots: &mut Vec<Entity>) -> Result<UpdateReport, SceneError> {

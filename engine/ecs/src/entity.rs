@@ -43,6 +43,28 @@ impl EntityTable {
         self.live
     }
 
+    /// Makes room for `additional` more entities: slots, and the free list that must be able to
+    /// hold every slot that exists, so that neither issuing nor releasing that many allocates.
+    ///
+    /// # Errors
+    /// [`EcsError::TooManyEntities`] when the slot count would pass `u32::MAX` (one slot fewer
+    /// than the 2^32 that `new_slot` can name: the margin is deliberate and harmless);
+    /// [`EcsError::OutOfMemory`] when the allocator refuses.
+    pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), EcsError> {
+        let total = self
+            .slots
+            .len()
+            .checked_add(additional)
+            .filter(|total| u32::try_from(*total).is_ok())
+            .ok_or(EcsError::TooManyEntities)?;
+        self.slots
+            .try_reserve(additional)
+            .map_err(|_| EcsError::OutOfMemory)?;
+        self.free
+            .try_reserve(total.saturating_sub(self.free.len()))
+            .map_err(|_| EcsError::OutOfMemory)
+    }
+
     /// Issues an entity stored at `location`.
     pub(crate) fn allocate(&mut self, location: Location) -> Result<Entity, EcsError> {
         let index = match self.free.pop() {
@@ -243,5 +265,29 @@ mod tests {
         let next = issue(&mut table);
         assert_ne!(next.index(), last.index());
         assert!(!table.is_alive(last));
+    }
+
+    #[test]
+    fn reserve_makes_room_for_slots_and_for_freeing_every_slot() {
+        let mut table = EntityTable::new();
+        let kept = issue(&mut table);
+        assert_eq!(table.reserve(10), Ok(()));
+        assert!(table.slots.capacity() >= 11);
+        // Releasing pushes on the free list: it must hold every slot that can exist.
+        assert!(table.free.capacity() >= 11);
+        assert!(table.is_alive(kept));
+        assert_eq!(table.len(), 1);
+    }
+
+    #[test]
+    fn reserve_past_the_32_bit_slot_limit_is_refused() {
+        let mut table = EntityTable::new();
+        issue(&mut table);
+        assert_eq!(table.reserve(usize::MAX), Err(EcsError::TooManyEntities));
+        assert_eq!(
+            table.reserve(u32::MAX as usize),
+            Err(EcsError::TooManyEntities)
+        );
+        assert_eq!(table.len(), 1);
     }
 }

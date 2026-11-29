@@ -3,6 +3,7 @@
 use app_sandbox3d::Error;
 use app_sandbox3d::controls::Requests;
 use app_sandbox3d::sandbox::{Draw, FrameReport, Sandbox};
+use platform::window::{Action, Event, WindowId};
 use render::ids::TextureId;
 use render::mesh_scene::{MeshInstance, MeshScene};
 
@@ -87,6 +88,30 @@ pub(crate) fn null_session(seed: u64) -> Result<(NullDevice, Session), Failure> 
     let program = Program::parse(app_sandbox3d::renderer::LIT_GLSL)?;
     let session = Session::new(&mut device, &program, surface, VIEW, seed)?;
     Ok((device, session))
+}
+
+pub(crate) fn window() -> WindowId {
+    WindowId::from_raw(0, 0)
+}
+
+pub(crate) fn key(code: u32) -> Event {
+    key_action(code, Action::Press)
+}
+
+pub(crate) fn key_action(code: u32, action: Action) -> Event {
+    Event::Key {
+        window: window(),
+        scancode: code,
+        action,
+        mods: 0,
+    }
+}
+
+/// The scancode of `wanted` on this machine.
+pub(crate) fn scancode(wanted: input::KeyCode) -> u32 {
+    (0..=0x1FF)
+        .find(|code| input::KeyMap::host().key(*code) == Some(wanted))
+        .unwrap_or(u32::MAX)
 }
 
 /// FNV-1a over bytes: a stable fingerprint for a golden stream.

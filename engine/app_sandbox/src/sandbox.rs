@@ -9,7 +9,7 @@ use crate::spawn::{
 };
 use app_physics_sample::mapping::{PIXELS_PER_METRE, Textures};
 use app_physics_sample::simulation::{
-    DT, MAX_STEPS, SPAWN_EVERY, SPAWN_HEIGHT, STEP_TICKS, STREAM_LIMIT, build_world,
+    DT, MAX_BODIES, MAX_STEPS, SPAWN_EVERY, SPAWN_HEIGHT, STEP_TICKS, STREAM_LIMIT, build_world,
 };
 use audio::device::AudioRenderer;
 use audio::engine::{AudioEngine, AudioProcessor, EngineConfig, SoundHandle, engine};
@@ -112,6 +112,8 @@ pub struct Sandbox {
     sound: SoundHandle,
     mix: Vec<f32>,
     peak: f32,
+    /// Whether the room of a full arena has been reserved in this world.
+    room_made: bool,
 }
 
 impl Sandbox {
@@ -139,7 +141,7 @@ impl Sandbox {
             updater: TransformUpdater::new(),
             scene: RenderScene::new(SPRITE_CAPACITY, camera_for(view)?)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
-            bodies: Vec::with_capacity(128),
+            bodies: Vec::with_capacity(MAX_BODIES as usize),
             rng: Pcg32::new(seed, RNG_STREAM),
             steps: 0,
             streamed: 0,
@@ -149,6 +151,7 @@ impl Sandbox {
             sound,
             mix: vec![0.0; MIX_FRAMES as usize * 2],
             peak: 0.0,
+            room_made: false,
         };
         sandbox.populate()?;
         Ok(sandbox)
@@ -176,7 +179,22 @@ impl Sandbox {
         self.rng = Pcg32::new(self.seed, RNG_STREAM);
         self.steps = 0;
         self.streamed = 0;
+        self.room_made = false;
         self.populate()
+    }
+
+    /// Reserves the room of a full arena, once per arena, after the first update that has a body in
+    /// it: that update inserts the world transform, so by now every table a body lives in exists
+    /// and a reserve covers it. From then on a frame that spawns makes no allocator call (8-127).
+    fn make_room(&mut self) -> Result<(), Error> {
+        if self.room_made || self.bodies.is_empty() {
+            return Ok(());
+        }
+        let bodies = self.physics.capacity();
+        self.world.reserve(bodies)?;
+        self.updater.reserve_roots(scenery().len() + bodies)?;
+        self.room_made = true;
+        Ok(())
     }
 
     /// Drops a body at `at` (metres), moved inside the arena; false when the world is full.
@@ -281,6 +299,7 @@ impl Sandbox {
             }
             Phase::SceneUpdate => {
                 self.updater.update(&mut self.world)?;
+                self.make_room()?;
             }
             Phase::SyncRender => {
                 report.extracted = extract_sprites(&mut self.world, &mut self.scene)?.extracted;

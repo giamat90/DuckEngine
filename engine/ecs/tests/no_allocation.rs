@@ -3,7 +3,7 @@
 //! allocations per frame on hot paths; counting allocator with per-thread counters).
 
 use base::alloc::{CountingAllocator, count_allocations};
-use ecs::{Commands, Entity, World};
+use ecs::{Commands, EcsError, Entity, World};
 use std::alloc::System;
 
 #[global_allocator]
@@ -159,4 +159,73 @@ fn queries_do_not_allocate_after_warm_up() {
         first.map(|p| p.0.to_bits()),
         Some((1.0_f32 + 21.0 * 4.0).to_bits())
     );
+}
+
+/// One frame that only spawns `count` entities with two components and then despawns them: the
+/// frame of a game that drops a batch of pieces.
+fn spawning_frame(
+    world: &mut World,
+    scratch: &mut Vec<Entity>,
+    count: usize,
+) -> Result<(), EcsError> {
+    scratch.clear();
+    for _ in 0..count {
+        let entity = world.spawn()?;
+        scratch.push(entity);
+        world.insert(entity, Position(1.0))?;
+        world.insert(entity, Velocity(2.0))?;
+    }
+    for entity in scratch.iter() {
+        world.despawn(*entity)?;
+    }
+    Ok(())
+}
+
+const BIG_BATCH: usize = 4 * ENTITIES;
+
+#[test]
+fn a_batch_larger_than_the_warm_up_allocates_without_a_reserve() -> Result<(), EcsError> {
+    let mut world = World::new();
+    let mut scratch = Vec::with_capacity(BIG_BATCH);
+    spawning_frame(&mut world, &mut scratch, ENTITIES)?;
+    let (frame, counts) = count_allocations(|| spawning_frame(&mut world, &mut scratch, BIG_BATCH));
+    frame?;
+    assert!(counts.calls() > 0);
+    Ok(())
+}
+
+#[test]
+fn a_batch_larger_than_the_warm_up_does_not_allocate_after_a_reserve() -> Result<(), EcsError> {
+    let mut world = World::new();
+    let mut scratch = Vec::with_capacity(BIG_BATCH);
+    // The warm-up creates the tables; the reserve then makes room for the bigger batch.
+    spawning_frame(&mut world, &mut scratch, ENTITIES)?;
+    world.reserve(BIG_BATCH)?;
+    let (frame, counts) = count_allocations(|| spawning_frame(&mut world, &mut scratch, BIG_BATCH));
+    frame?;
+    assert_eq!(counts.calls(), 0);
+    assert_eq!(scratch.len(), BIG_BATCH);
+    assert_eq!(world.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_reserve_counts_the_live_entities_already_there() -> Result<(), EcsError> {
+    let mut world = World::new();
+    let mut scratch = Vec::with_capacity(BIG_BATCH);
+    spawning_frame(&mut world, &mut scratch, ENTITIES)?;
+    let mut kept = Vec::new();
+    for _ in 0..ENTITIES {
+        let entity = world.spawn()?;
+        world.insert(entity, Position(0.0))?;
+        world.insert(entity, Velocity(0.0))?;
+        kept.push(entity);
+    }
+    world.reserve(BIG_BATCH)?;
+    let (frame, counts) = count_allocations(|| spawning_frame(&mut world, &mut scratch, BIG_BATCH));
+    frame?;
+    assert_eq!(counts.calls(), 0);
+    assert_eq!(scratch.len(), BIG_BATCH);
+    assert_eq!(world.len(), kept.len());
+    Ok(())
 }
