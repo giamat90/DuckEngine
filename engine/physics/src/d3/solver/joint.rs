@@ -23,7 +23,7 @@
 
 use super::body::SolverBody;
 use super::constraint::{Ends, tangents_of};
-use crate::core::soft::{JointSweep, Softness, inverse_or_zero, one_sided};
+use crate::core::soft::{HERTZ_LIMIT_FRACTION, JointSweep, Softness, inverse_or_zero, one_sided};
 use crate::core::{Body, HashBits, JointHandle, Quantity, StateHasher};
 use crate::d3::{AngleLimits, BallJoint3, D3, DistanceJoint3, HingeJoint3, LengthLimits, Motor};
 use base::dmath;
@@ -237,7 +237,12 @@ impl JointConstraint {
     pub(super) fn rod(setup: &JointSetup, joint: &DistanceJoint3) -> Self {
         let mode = match (joint.spring, joint.limits) {
             (Some(spring), _) => {
-                RodMode::Spring(Softness::new(spring.hertz, spring.damping_ratio, setup.h))
+                RodMode::Spring(Softness::new(
+                    // As the contacts: no softer than a quarter of the sub-step rate can be solved.
+                    spring.hertz.min(HERTZ_LIMIT_FRACTION / setup.h),
+                    spring.damping_ratio,
+                    setup.h,
+                ))
             }
             (None, Some(_)) => RodMode::Slack,
             (None, None) => RodMode::Rigid,
@@ -1932,12 +1937,11 @@ mod tests {
         let [first, second] = solved_pair(&mut joint, first, second, false);
         assert!(near(first.spin, second.spin));
         assert!((joint.impulses.motor - before).abs() < 1e-6);
-        // The target counts against the impulse already given: one at 1 and a target 3 with the
-        // body at 1 rad/s asks for 1 + 0.5 x 2 = 2.
+        // The target counts against the impulse already given: 1 given, the body at 1 rad/s and a
+        // target of 3 (reduced mass 1, the first body cannot move) asks for 1 + 2 = 3.
         let mut joint = motorised(Some(motor(1000.0, 3.0)));
         joint.impulses.motor = 1.0;
-        let mut turning = body(0.0, 0.0);
-        turning.spin = Vec3::ZERO;
+        let turning = body(0.0, 0.0);
         let mut second = body(1.0, 1.0);
         second.spin = Vec3::new(0.0, 0.0, 1.0);
         let [_, second] = solved_pair(&mut joint, turning, second, false);
@@ -1963,7 +1967,9 @@ mod tests {
 
     #[test]
     fn a_motor_does_not_push_a_hinge_that_is_at_a_stop_further_into_it() {
-        let at = |angle: f32, speed: f32| {
+        // The second body turns at `spin` rad/s; the motor's impulse is what it takes (reduced mass
+        // 1) to bring the relative spin to the speed the motor aims at.
+        let impulse = |angle: f32, aim: f32, spin: f32| {
             let mut terms = match hinge_about_z() {
                 Kind::Hinge(terms) => terms,
                 other => panic!("not a hinge: {other:?}"),
@@ -1972,21 +1978,22 @@ mod tests {
                 lower: -0.5,
                 upper: 0.5,
             });
-            terms.motor = Some(motor(1000.0, speed));
+            terms.motor = Some(motor(100_000.0, aim));
             terms.reference_b = Vec3::new(dmath::sin_cos(angle).1, dmath::sin_cos(angle).0, 0.0);
             let mut joint = joint_of(Kind::Hinge(terms), 0.0, (Vec3::ZERO, Vec3::ZERO));
             let mut moving = body(1.0, 1.0);
-            moving.spin = Vec3::ZERO;
-            let [_, second] = solved_pair(&mut joint, body(0.0, 0.0), moving, false);
-            joint.impulses.motor.abs() + second.spin.z.abs() * 0.0
+            moving.spin = Vec3::new(0.0, 0.0, spin);
+            let _ = solved_pair(&mut joint, body(0.0, 0.0), moving, false);
+            joint.impulses.motor
         };
-        // Inside the range the motor works; at or past a stop it only holds still.
-        assert!(at(0.0, 3.0) > 2.9);
-        assert!(at(0.6, 3.0) < 1e-6);
-        assert!(at(-0.6, -3.0) < 1e-6);
-        // Pushing away from the stop is allowed.
-        assert!(at(0.6, -3.0) > 2.9);
-        assert!(at(-0.6, 3.0) > 2.9);
+        // Inside the range the motor works toward its speed.
+        assert!((impulse(0.0, 3.0, 2.0) - 1.0).abs() < 1e-5);
+        // At or past a stop, aiming into it, it only brakes the spin toward the stop.
+        assert!((impulse(0.6, 3.0, 2.0) + 2.0).abs() < 1e-5);
+        assert!((impulse(-0.6, -3.0, -2.0) - 2.0).abs() < 1e-5);
+        // Aiming away from the stop it works as usual.
+        assert!((impulse(0.6, -3.0, 2.0) + 5.0).abs() < 1e-5);
+        assert!((impulse(-0.6, 3.0, -2.0) - 5.0).abs() < 1e-5);
     }
 
     #[test]
@@ -2158,6 +2165,19 @@ mod tests {
             panic!("not a rod");
         };
         assert_eq!(terms.mode, RodMode::Spring(Softness::new(3.0, 0.5, H)));
+        // A spring stiffer than the sub-step can follow is held at a quarter of the sub-step rate.
+        let stiff = DistanceJoint3 {
+            spring: Some(Spring {
+                hertz: 1.0e9,
+                damping_ratio: 0.5,
+            }),
+            ..rod
+        };
+        let Kind::Rod(terms) = JointConstraint::rod(&setup, &stiff).kind else {
+            panic!("not a rod");
+        };
+        let held = Softness::new(crate::core::soft::HERTZ_LIMIT_FRACTION / H, 0.5, H);
+        assert_eq!(terms.mode, RodMode::Spring(held));
         let hinge = HingeJoint3 {
             motor: Some(Motor {
                 max_torque: 7.0,

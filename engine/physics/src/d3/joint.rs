@@ -67,6 +67,11 @@ use std::f32::consts::PI;
 /// of a world this engine can hold (the step would fling the body out of the float range).
 const MAX_EXTENT: f32 = 1.0e6;
 
+/// The softest spring a distance joint accepts (a period of 1,000 s): below it the softness
+/// coefficients underflow to nothing. The stiffest is bounded by the solver at a quarter of the
+/// sub-step rate, as for the contacts.
+const MIN_SPRING_HERTZ: f32 = 1.0e-3;
+
 /// How far the length of a hinge axis may be from one before it is refused (the square of the
 /// length is compared).
 const AXIS_TOLERANCE: f32 = 1.0e-3;
@@ -159,8 +164,10 @@ pub struct LengthLimits {
 /// A spring along a distance joint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
-    /// Stiffness in hertz, above zero: the frequency at which the joint oscillates, whatever the
-    /// masses of the bodies. No stiffness is a rope, which is made with `limits` and no spring.
+    /// Stiffness in hertz, at least 0.001: the frequency at which the joint oscillates, whatever the
+    /// masses of the bodies (the solver holds it under a quarter of the sub-step rate). No
+    /// stiffness is a rope, made with `limits` and no spring (unlike 2D, which takes a spring of
+    /// zero hertz for that).
     pub hertz: f32,
     /// Damping ratio, zero or more (one is critical damping).
     pub damping_ratio: f32,
@@ -273,7 +280,7 @@ impl DistanceJoint3 {
         reasonable(&[self.anchor_a, self.anchor_b], &[self.length])?;
         if let Some(spring) = self.spring {
             finite(&[], &[spring.hertz, spring.damping_ratio])?;
-            require(spring.hertz > 0.0 && spring.damping_ratio >= 0.0)?;
+            require(spring.hertz >= MIN_SPRING_HERTZ && spring.damping_ratio >= 0.0)?;
         }
         if let Some(limits) = self.limits {
             finite(&[], &[limits.min, limits.max])?;
@@ -608,7 +615,12 @@ mod tests {
             assert_eq!(with(good).validate(), Ok(()));
         }
         // A spring of no stiffness is a rope: that is what the limits are for.
-        for bad in [spring(0.0, 0.5), spring(-1.0, 0.5), spring(1.0, -0.1)] {
+        for bad in [
+            spring(0.0, 0.5),
+            spring(1.0e-6, 0.5),
+            spring(-1.0, 0.5),
+            spring(1.0, -0.1),
+        ] {
             assert_eq!(with(bad).validate(), Err(PhysicsError::InvalidJoint));
         }
         for bad in [
