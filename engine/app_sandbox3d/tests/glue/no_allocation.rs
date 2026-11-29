@@ -115,3 +115,62 @@ fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates() -> Resu
     assert!(sandbox.pieces() >= 40, "the stream did not run");
     Ok(())
 }
+
+/// The frames of a box, from its first frame, through the renderer session on a Null device
+/// (card 8-128): the stream of pieces draws every frame, so the drawing is measured too.
+#[test]
+fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates_with_the_renderer()
+-> Result<(), Failure> {
+    let (mut device, mut session) = crate::common::null_session(24)?;
+    let mut allocating = Vec::new();
+    for frame_no in 0..1200 {
+        let (frame, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        frame?;
+        if counts.calls() > 0 {
+            allocating.push(frame_no);
+        }
+    }
+    // The session makes its own scratch while it first draws: those frames are its warm-up. A
+    // frame past the first few that allocates is a finding.
+    assert!(
+        allocating.iter().all(|frame_no| *frame_no < WARM_UP_FRAMES),
+        "frames that allocated: {allocating:?}"
+    );
+    assert!(session.sandbox().pieces() >= 40, "the stream did not run");
+    Ok(())
+}
+
+/// Frames that were allowed to allocate in a session: its first frames.
+const WARM_UP_FRAMES: u32 = 1;
+
+/// Drops one piece a frame (the space key, a new kind every frame) through the renderer session
+/// until the box is full, and counts the allocator calls of each frame after the first.
+#[test]
+fn frames_that_drop_a_piece_make_no_allocator_call_with_the_renderer() -> Result<(), Failure> {
+    use input::KeyCode;
+    use platform::window::Action;
+    let (mut device, mut session) = crate::common::null_session(24)?;
+    let keys = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3];
+    let mut allocating = Vec::new();
+    session.apply(&crate::common::key(crate::common::scancode(KeyCode::R)));
+    for n in 0..app_sandbox3d::sandbox::MAX_PIECES {
+        session.apply(&crate::common::key(crate::common::scancode(keys[n % 3])));
+        session.apply(&crate::common::key(crate::common::scancode(KeyCode::Space)));
+        let (frame, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        frame?;
+        if n > 0 && counts.calls() > 0 {
+            allocating.push((n, counts.calls()));
+        }
+        // Let the keys go, so the next press is a new press.
+        for code in [keys[n % 3], KeyCode::Space] {
+            let release = crate::common::key_action(crate::common::scancode(code), Action::Release);
+            session.apply(&release);
+        }
+    }
+    assert!(
+        allocating.is_empty(),
+        "frames that allocated: {allocating:?}"
+    );
+    assert!(session.sandbox().pieces() >= 100, "the box did not fill");
+    Ok(())
+}
