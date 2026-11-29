@@ -84,6 +84,12 @@ pub struct BodyDesc<D: Dim> {
     /// Restitution from zero (no bounce) to one (elastic) ([`DEFAULT_RESTITUTION`]). Two touching
     /// bodies use the larger of the two.
     pub restitution: f32,
+    /// The turn from the principal axes of inertia to the body frame, the identity by default
+    /// (card 8-72). The inertia of a shape is built on its principal axes, so only a body whose
+    /// mass distribution is not that of its shape needs another value. Checked like the other
+    /// inputs (a value that is not finite, or in 3D not of unit length, is `NotFinite`); a static
+    /// body and 2D ignore it.
+    pub inertia_frame: D::Rot,
 }
 
 // Written by hand: `#[derive]` would add the bound `D: Clone` (ADR-0018, Rust friction 3).
@@ -111,9 +117,14 @@ impl<D: Dim> BodyDesc<D> {
             angular_damping: 0.0,
             friction: DEFAULT_FRICTION,
             restitution: DEFAULT_RESTITUTION,
+            inertia_frame: D::Rot::default(),
         }
     }
 }
+
+/// Written before a non-identity inertia frame in the state hash (card 8-72); an identity frame
+/// writes nothing, so every world made before the frame existed keeps its hash.
+const FRAME_TAG: u8 = 0xF5;
 
 /// Written before a non-default material in the state hash.
 const MATERIAL_TAG: u8 = 0xA5;
@@ -147,6 +158,8 @@ pub struct Body<D: Dim> {
     mass: f32,
     inv_mass: f32,
     inv_inertia: D::InvInertia,
+    /// The turn from the principal axes of `inv_inertia` to the body frame (card 8-72).
+    inertia_frame: D::Rot,
     linear_damping: f32,
     angular_damping: f32,
     friction: f32,
@@ -210,7 +223,8 @@ impl<D: Dim> Body<D> {
             && desc.linear_damping.is_finite()
             && desc.angular_damping.is_finite()
             && desc.friction.is_finite()
-            && desc.restitution.is_finite();
+            && desc.restitution.is_finite()
+            && desc.inertia_frame.is_finite();
         if !finite {
             return Err(PhysicsError::NotFinite);
         }
@@ -243,6 +257,7 @@ impl<D: Dim> Body<D> {
             mass: 0.0,
             inv_mass: 0.0,
             inv_inertia: D::InvInertia::default(),
+            inertia_frame: D::Rot::default(),
             linear_damping: desc.linear_damping,
             angular_damping: desc.angular_damping,
             friction: desc.friction,
@@ -269,6 +284,7 @@ impl<D: Dim> Body<D> {
             mass: properties.mass,
             inv_mass,
             inv_inertia: properties.inv_inertia,
+            inertia_frame: desc.inertia_frame,
             linear_damping: desc.linear_damping,
             angular_damping: desc.angular_damping,
             friction: desc.friction,
@@ -325,6 +341,13 @@ impl<D: Dim> Body<D> {
     #[must_use]
     pub fn inverse_inertia(&self) -> D::InvInertia {
         self.inv_inertia
+    }
+
+    /// The turn from the principal axes of the inertia to the body frame; the identity unless the
+    /// description set another (card 8-72).
+    #[must_use]
+    pub fn inertia_frame(&self) -> D::Rot {
+        self.inertia_frame
     }
 
     /// Coulomb friction coefficient.
@@ -457,10 +480,10 @@ impl<D: Dim> Body<D> {
         self.position = self.position + velocity * dt;
 
         let angular_acceleration =
-            D::apply_inverse_inertia(self.rotation, self.inv_inertia, self.torque);
+            D::apply_inverse_inertia(self.principal_rotation(), self.inv_inertia, self.torque);
         let mut spin = self.angular_velocity + angular_acceleration * dt;
         if gyroscopic {
-            spin = D::gyroscopic_spin(self.rotation, self.inv_inertia, spin, dt);
+            spin = D::gyroscopic_spin(self.principal_rotation(), self.inv_inertia, spin, dt);
         }
         let spin = spin * damping_factor(self.angular_damping, dt);
         self.angular_velocity = spin;
@@ -468,6 +491,11 @@ impl<D: Dim> Body<D> {
 
         self.force = D::Vec::default();
         self.torque = D::Ang::default();
+    }
+
+    /// The orientation of the principal axes of the inertia (card 8-72).
+    pub(crate) fn principal_rotation(&self) -> D::Rot {
+        D::principal_rotation(self.rotation, self.inertia_frame)
     }
 
     /// The force that acts in the next step.
@@ -544,6 +572,10 @@ impl<D: Dim> Body<D> {
         self.torque.write_bits(hasher);
         hasher.write_f32(self.inv_mass);
         self.inv_inertia.write_bits(hasher);
+        if !D::is_default_frame(self.inertia_frame) {
+            hasher.write_u8(FRAME_TAG);
+            self.inertia_frame.write_bits(hasher);
+        }
         hasher.write_f32(self.linear_damping);
         hasher.write_f32(self.angular_damping);
         // The material is written only when it is not the default, so a world made before the
