@@ -354,7 +354,6 @@ fn closing_rate(ends: &Ends, arms: (Vec2, Vec2), axis: Vec2) -> f32 {
     axis.dot(ends.b.velocity_at(arms.1) - ends.a.velocity_at(arms.0))
 }
 
-/// Applies `impulse` as a torque to the second body and its opposite to the first.
 /// The speed a motor aims at: its own, except that a hinge at or past a stop does not push further
 /// into it (a strong motor would otherwise beat the soft stop and carry the hinge away: the limits
 /// win).
@@ -371,6 +370,7 @@ fn driven_speed(terms: &HingeTerms, motor: Motor, angle: f32) -> f32 {
     }
 }
 
+/// Applies `impulse` as a torque to the second body and its opposite to the first.
 fn push_spin(ends: &mut Ends, impulse: f32) {
     ends.a.spin -= ends.a.inv_inertia * impulse;
     ends.b.spin += ends.b.inv_inertia * impulse;
