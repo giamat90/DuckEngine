@@ -26,6 +26,7 @@
 
 use super::constraint::{Ends, Softness, SolverBody};
 use super::warm::JointWarm;
+use crate::core::soft::HERTZ_LIMIT_FRACTION;
 pub(super) use crate::core::soft::{JointSweep, one_sided, rigid_softness};
 use crate::core::{JointHandle, StateHasher};
 use crate::d2::{AngleLimits, D2, DistanceJoint2, LengthLimits, Motor, RevoluteJoint2, Rot2};
@@ -189,7 +190,12 @@ impl JointConstraint {
         let mode = match joint.spring {
             None => RodMode::Rigid,
             Some(spring) if spring.hertz > 0.0 => {
-                RodMode::Spring(Softness::new(spring.hertz, spring.damping_ratio, setup.h))
+                RodMode::Spring(Softness::new(
+                    // As the contacts: no stiffer than a quarter of the sub-step rate can be solved.
+                    spring.hertz.min(HERTZ_LIMIT_FRACTION / setup.h),
+                    spring.damping_ratio,
+                    setup.h,
+                ))
             }
             Some(_) => RodMode::Slack,
         };
@@ -256,8 +262,9 @@ impl JointConstraint {
     fn solve_hinge(&mut self, terms: &HingeTerms, ends: &mut Ends, sweep: &JointSweep) {
         let inertia = ends.a.inv_inertia + ends.b.inv_inertia;
         let axial_mass = if inertia > 0.0 { 1.0 / inertia } else { 0.0 };
+        let angle = terms.start_angle + relative_angle(ends.a.turn, ends.b.turn);
         if let Some(motor) = terms.motor {
-            let speed = ends.b.spin - ends.a.spin - motor.speed;
+            let speed = ends.b.spin - ends.a.spin - driven_speed(terms, motor, angle);
             let most = sweep.h * motor.max_torque;
             let wanted = self.impulses.motor - axial_mass * speed;
             let total = wanted.max(-most).min(most);
@@ -265,7 +272,6 @@ impl JointConstraint {
             self.impulses.motor = total;
         }
         if let Some(limits) = terms.limits {
-            let angle = terms.start_angle + relative_angle(ends.a.turn, ends.b.turn);
             let lower = angle - limits.lower;
             let spin = ends.b.spin - ends.a.spin;
             let applied = one_sided(&mut self.impulses.lower, (axial_mass, lower, spin), sweep);
@@ -349,6 +355,22 @@ fn closing_rate(ends: &Ends, arms: (Vec2, Vec2), axis: Vec2) -> f32 {
 }
 
 /// Applies `impulse` as a torque to the second body and its opposite to the first.
+/// The speed a motor aims at: its own, except that a hinge at or past a stop does not push further
+/// into it (a strong motor would otherwise beat the soft stop and carry the hinge away: the limits
+/// win).
+fn driven_speed(terms: &HingeTerms, motor: Motor, angle: f32) -> f32 {
+    let Some(limits) = terms.limits else {
+        return motor.speed;
+    };
+    let into_upper = angle >= limits.upper && motor.speed > 0.0;
+    let into_lower = angle <= limits.lower && motor.speed < 0.0;
+    if into_upper || into_lower {
+        0.0
+    } else {
+        motor.speed
+    }
+}
+
 fn push_spin(ends: &mut Ends, impulse: f32) {
     ends.a.spin -= ends.a.inv_inertia * impulse;
     ends.b.spin += ends.b.inv_inertia * impulse;
@@ -622,6 +644,36 @@ mod tests {
             limits: Some(AngleLimits { lower, upper }),
             motor: None,
         }
+    }
+
+    #[test]
+    fn a_motor_does_not_push_a_hinge_that_is_at_a_stop_further_into_it() {
+        // The motor's impulse is what it takes (reduced mass 1/2) to bring the relative spin to
+        // the speed it aims at; the first body turns at `spin`.
+        let impulse = |angle: f32, aim: f32, spin: f32| {
+            let terms = HingeTerms {
+                start_angle: angle,
+                limits: Some(AngleLimits {
+                    lower: -0.5,
+                    upper: 0.5,
+                }),
+                motor: Some(Motor {
+                    max_torque: 100_000.0,
+                    speed: aim,
+                }),
+            };
+            let (mut joint, mut bodies) = hinge(0.0, spin, 1.0, terms);
+            solve_hinge_once(&mut joint, &mut bodies);
+            joint.impulses.motor
+        };
+        // Inside the range the motor works toward its speed: (3 - 2) x 1/2.
+        assert!((impulse(0.0, 3.0, 2.0) - 0.5).abs() < 1e-5);
+        // At or past a stop, aiming into it, it only brakes the spin toward the stop.
+        assert!((impulse(0.6, 3.0, 2.0) + 1.0).abs() < 1e-5);
+        assert!((impulse(-0.6, -3.0, -2.0) - 1.0).abs() < 1e-5);
+        // Aiming away from the stop it works as usual: (-3 - 2) x 1/2.
+        assert!((impulse(0.6, -3.0, 2.0) + 2.5).abs() < 1e-5);
+        assert!((impulse(-0.6, 3.0, -2.0) - 2.5).abs() < 1e-5);
     }
 
     #[test]
