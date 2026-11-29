@@ -7,8 +7,8 @@ use physics::core::{Dim, PhysicsError};
 use physics::d3::{
     AngleLimits, BallJoint3, BodyDesc, BodyKind, D3, DEFAULT_BROADPHASE_MARGIN,
     DEFAULT_SPECULATIVE_MARGIN, DebugColour, DistanceJoint3, HingeJoint3, Hull, IPhysicsDebugDraw,
-    Joint3, JointDesc, LengthLimits, Placed3, Shape3, SleepConfig, SolverConfig, World,
-    WorldConfig, draw_debug,
+    Joint3, JointDesc, LengthLimits, Motor, Placed3, Shape3, SleepConfig, SolverConfig, Spring,
+    World, WorldConfig, draw_debug,
 };
 use std::alloc::System;
 
@@ -171,6 +171,10 @@ fn world_with_joints() -> Result<World, PhysicsError> {
             lower: -0.3,
             upper: 0.3,
         }),
+        motor: Some(Motor {
+            max_torque: 0.01,
+            speed: 1.0,
+        }),
         ..HingeJoint3::new(
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(-1.0, 0.0, 0.0),
@@ -179,6 +183,10 @@ fn world_with_joints() -> Result<World, PhysicsError> {
         )
     };
     let rope = DistanceJoint3 {
+        spring: Some(Spring {
+            hertz: 2.0,
+            damping_ratio: 0.3,
+        }),
         limits: Some(LengthLimits { min: 1.0, max: 3.0 }),
         ..DistanceJoint3::new(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO, 2.0)
     };

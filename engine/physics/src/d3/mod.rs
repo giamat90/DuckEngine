@@ -44,7 +44,9 @@ pub use crate::core::{
 pub use aabb::Aabb3;
 pub use debug_draw::{ARC_SEGMENTS, DebugColour, IPhysicsDebugDraw, NORMAL_LENGTH, draw_debug};
 pub use hull::{Hull, MAX_HULL_VERTICES};
-pub use joint::{AngleLimits, BallJoint3, DistanceJoint3, HingeJoint3, Joint3, LengthLimits};
+pub use joint::{
+    AngleLimits, BallJoint3, DistanceJoint3, HingeJoint3, Joint3, LengthLimits, Motor, Spring,
+};
 pub use manifold::{ContactPoint3, MAX_MANIFOLD_POINTS, Manifold3};
 pub use shape::Shape3;
 pub use solver::Solver3;
