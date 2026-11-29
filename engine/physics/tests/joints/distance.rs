@@ -274,3 +274,19 @@ fn a_rod_whose_anchors_coincide_builds_no_impulse_against_nothing() -> Result<()
     assert!(world.body(bob)?.linear_velocity().length() < 1e-6);
     Ok(())
 }
+
+#[test]
+fn a_spring_stiffer_than_the_step_can_follow_stays_finite_and_holds_the_length()
+-> Result<(), PhysicsError> {
+    // 1e21 Hz made the softness NaN (card 8-129); it is held under a quarter of the sub-step rate.
+    for hertz in [1.0e9_f32, 1.0e21] {
+        let samples = stretches(hertz, 0.5, 240)?;
+        assert!(
+            samples.iter().all(|stretch| stretch.is_finite()),
+            "{hertz} Hz"
+        );
+        let last = samples[samples.len() - 1].abs();
+        assert!(last < 0.05, "{hertz} Hz: stretch {last} m at the end");
+    }
+    Ok(())
+}

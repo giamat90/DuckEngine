@@ -359,3 +359,31 @@ fn the_joint_angle_is_unwound_across_the_wrap_in_both_directions() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn the_limits_win_over_a_strong_motor_that_pushes_into_them() -> Result<(), PhysicsError> {
+    // A torque of 1,000 N m on a bar of 0.53 kg m^2 beat the soft stop and carried the bar round
+    // (card 8-129): a motor does not push a hinge that is at a stop further into it.
+    let mut world = world_with_gravity(Vec2::ZERO)?;
+    let limits = AngleLimits {
+        lower: -0.5,
+        upper: 0.5,
+    };
+    let motor = Motor {
+        max_torque: 1000.0,
+        speed: 2.0,
+    };
+    let bar = bar_on_a_pin(&mut world, Some(limits), Some(motor))?;
+    let mut highest = f32::MIN;
+    for _ in 0..240 {
+        world.step(DT)?;
+        highest = highest.max(angle(&world, bar)?);
+    }
+    assert!(
+        highest > 0.45,
+        "the motor never reached the stop: {highest}"
+    );
+    assert!(highest < 0.53, "went through the upper limit: {highest}");
+    assert!(world.body(bar)?.angular_velocity().abs() < 0.2);
+    Ok(())
+}

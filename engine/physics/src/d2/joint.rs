@@ -19,6 +19,11 @@ use crate::core::{JointShape, PhysicsError};
 use base::math::Vec2;
 use std::f32::consts::PI;
 
+/// The softest spring a distance joint accepts besides zero (a period of 1,000 s): below it the
+/// softness coefficients underflow to nothing. The stiffest is held by the solver under a quarter
+/// of the sub-step rate, as for the contacts.
+const MIN_SPRING_HERTZ: f32 = 1.0e-3;
+
 /// The angle range of a revolute joint, in radians, relative to the reference angle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AngleLimits {
@@ -71,7 +76,8 @@ impl RevoluteJoint2 {
 /// A spring along the rod of a distance joint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
-    /// Stiffness in hertz, zero or more. Zero means no spring force: the rod is slack between its
+    /// Stiffness in hertz, zero or at least 0.001 (the solver holds it under a quarter of the
+    /// sub-step rate). Zero means no spring force: the rod is slack between its
     /// limits (a rope).
     pub hertz: f32,
     /// Damping ratio, zero or more.
@@ -184,7 +190,10 @@ impl DistanceJoint2 {
         require(self.length > 0.0)?;
         if let Some(spring) = self.spring {
             finite(&[spring.hertz, spring.damping_ratio])?;
-            require(spring.hertz >= 0.0 && spring.damping_ratio >= 0.0)?;
+            require(
+                (spring.hertz == 0.0 || spring.hertz >= MIN_SPRING_HERTZ)
+                    && spring.damping_ratio >= 0.0,
+            )?;
         }
         if let Some(limits) = self.limits {
             finite(&[limits.min, limits.max])?;
@@ -321,6 +330,9 @@ mod tests {
         assert_eq!(with(-1.0, 0.5), Err(PhysicsError::InvalidJoint));
         assert_eq!(with(1.0, -0.5), Err(PhysicsError::InvalidJoint));
         assert_eq!(with(f32::NAN, 0.5), Err(PhysicsError::NotFinite));
+        // Softer than 0.001 Hz but not zero: the softness underflows to NaN (card 8-129).
+        assert_eq!(with(1.0e-6, 0.5), Err(PhysicsError::InvalidJoint));
+        assert_eq!(with(1.0e-3, 0.5), Ok(()));
     }
 
     #[test]
