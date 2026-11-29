@@ -141,6 +141,8 @@ fn after_a_reset_no_frame_of_the_stream_allocates_either() -> Result<(), Failure
     };
     let again = allocating_frames(&mut sandbox, 1100, reset)?;
     assert!(again.is_empty(), "frames that allocated: {again:?}");
+    // The reset really happened: the steps count from it (300 before, 1,100 after).
+    assert_eq!(sandbox.steps(), 1100);
     assert!(sandbox.bodies() >= 80, "the stream did not run");
     Ok(())
 }

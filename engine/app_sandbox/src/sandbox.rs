@@ -9,7 +9,7 @@ use crate::spawn::{
 };
 use app_physics_sample::mapping::{PIXELS_PER_METRE, Textures};
 use app_physics_sample::simulation::{
-    DT, MAX_STEPS, SPAWN_EVERY, SPAWN_HEIGHT, STEP_TICKS, STREAM_LIMIT, build_world,
+    DT, MAX_BODIES, MAX_STEPS, SPAWN_EVERY, SPAWN_HEIGHT, STEP_TICKS, STREAM_LIMIT, build_world,
 };
 use audio::device::AudioRenderer;
 use audio::engine::{AudioEngine, AudioProcessor, EngineConfig, SoundHandle, engine};
@@ -141,7 +141,7 @@ impl Sandbox {
             updater: TransformUpdater::new(),
             scene: RenderScene::new(SPRITE_CAPACITY, camera_for(view)?)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
-            bodies: Vec::with_capacity(128),
+            bodies: Vec::with_capacity(MAX_BODIES as usize),
             rng: Pcg32::new(seed, RNG_STREAM),
             steps: 0,
             streamed: 0,
