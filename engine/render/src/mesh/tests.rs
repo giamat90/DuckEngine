@@ -72,6 +72,37 @@ fn the_mesh_scene_matches_the_checked_in_golden_dump() {
 }
 
 #[test]
+fn a_mesh_with_32_bit_indices_is_the_same_stream_with_the_wide_index_type() {
+    // Card 8-138: the index width is the caller's; the 16-bit scene is the golden one.
+    let record = |index_type| {
+        let mut stream = CommandStream::new();
+        record_mesh_indexed(&mut stream, &bindings(), CUBE_INDEX_COUNT, index_type);
+        dump(&stream)
+    };
+    let narrow = record(IndexType::U16);
+    let wide = record(IndexType::U32);
+    assert!(narrow.contains("type=u16") && !narrow.contains("type=u32"));
+    assert!(wide.contains("type=u32") && !wide.contains("type=u16"));
+    assert_eq!(narrow.replace("type=u16", "type=u32"), wide);
+}
+
+#[test]
+fn record_mesh_is_record_mesh_indexed_with_16_bit_indices() {
+    let mut plain = CommandStream::new();
+    record_mesh(&mut plain, &bindings(), CUBE_INDEX_COUNT);
+    let mut indexed = CommandStream::new();
+    record_mesh_indexed(&mut indexed, &bindings(), CUBE_INDEX_COUNT, IndexType::U16);
+    assert_eq!(dump(&plain), dump(&indexed));
+}
+
+#[test]
+fn nothing_is_recorded_for_a_wide_mesh_with_no_indices() {
+    let mut stream = CommandStream::new();
+    record_mesh_indexed(&mut stream, &bindings(), 0, IndexType::U32);
+    assert_eq!(stream.commands().count(), 0);
+}
+
+#[test]
 fn nothing_is_recorded_for_a_mesh_with_no_indices() {
     let mut stream = CommandStream::new();
     record_mesh(&mut stream, &bindings(), 0);

@@ -137,7 +137,7 @@ pub struct MeshBindings {
     pub vertices: BufferId,
     /// Uniform buffer holding the model-view-projection matrix ([`crate::camera::matrix_bytes`]).
     pub uniforms: BufferId,
-    /// Index buffer (16-bit).
+    /// Index buffer (16-bit for [`record_mesh`], either width for [`record_mesh_indexed`]).
     pub indices: BufferId,
     /// The texture sampled by the fragment shader.
     pub texture: TextureId,
@@ -145,15 +145,26 @@ pub struct MeshBindings {
     pub sampler: SamplerId,
 }
 
-/// Writes one indexed draw of `index_count` indices (inside a pass): pipeline, matrix uniform,
-/// index and vertex buffers, texture. Writes nothing for an empty mesh.
+/// Writes one indexed draw of `index_count` 16-bit indices (inside a pass): pipeline, matrix
+/// uniform, index and vertex buffers, texture. Writes nothing for an empty mesh.
 pub fn record_mesh(stream: &mut CommandStream, bindings: &MeshBindings, index_count: u32) {
+    record_mesh_indexed(stream, bindings, index_count, IndexType::U16);
+}
+
+/// The same draw for an index buffer of either width (card 8-138): a mesh of more than 65,536
+/// vertices needs 32-bit indices. `bindings.indices` must hold indices of `index_type`.
+pub fn record_mesh_indexed(
+    stream: &mut CommandStream,
+    bindings: &MeshBindings,
+    index_count: u32,
+    index_type: IndexType,
+) {
     if index_count == 0 {
         return;
     }
     stream.set_pipeline(bindings.pipeline);
     stream.bind_uniforms(0, bindings.uniforms);
-    stream.bind_index_buffer(bindings.indices, 0, IndexType::U16);
+    stream.bind_index_buffer(bindings.indices, 0, index_type);
     stream.bind_vertex_buffer(0, bindings.vertices, 0);
     stream.bind_texture(0, bindings.texture, bindings.sampler);
     stream.draw_indexed(index_count, 1);
