@@ -44,7 +44,7 @@ The volume ratio is the volume of the reduced hull divided by the volume of the 
 | thinness | the thinnest model (`ladder-long`) is 0.05 as thick as it is wide (its principal-axis widths), about a thousand times the thickness the hull builder refuses (compared by the constants, not by running a thin hull); the thin-hull limit did not matter for any reduced hull of this pack |
 | time | the script took 498 seconds for all 153 models and all methods together (27 seconds for the slowest model); the plane-removal search is probably the larger part, but the cost of each method alone was not measured, and a Python script says little about a Rust tool |
 
-Why the outer method refuses four of its own results and the slab method one is not known; they are valid convex solids of 22 to 32 corners, the same kind of refusal as the overhang of card 9-38, so card 9-38 now holds six refused inputs instead of one.
+Why the outer method refuses four of its own results and the slab method one is not known; they are valid convex solids of 22 to 32 corners, the same kind of refusal as the overhang of card 9-38, so card 9-38 now holds six refused inputs instead of one. (Card 9-38 then fixed the overhang and three of the four plane-removal results; the 14-slab hull and one plane-removal result are still refused, card 9-39.)
 
 ## 3. What this means for the tool
 
@@ -58,12 +58,12 @@ Why the outer method refuses four of its own results and the slab method one is 
 
 | # | Choice | Options | Recommendation |
 |---|---|---|---|
-| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit when card 9-38 is fixed, since the outer hull then builds too |
+| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit when card 9-39 is fixed (9-38 cleared three of the four outer refusals), since the outer hull then builds too |
 | H2 | A limit on the volume change | report the change per model; refuse a model whose change passes a value the owner sets; none | report it, no refusal |
 | H3 | Where the hull routine lives | own convex hull in the tool (no dependency); a crate | own, as the format code is |
 | H4 | A hull made by hand for a model | the tool reads a second file (a hand-made hull) when it exists; or never | not now |
 
-Cards: the tool is a new card after the choice (the follow-up of this note); card 9-38 holds the refused valid inputs.
+Cards: the tool is a new card after the choice (the follow-up of this note); card 9-38 held the refused valid inputs and fixed four of the six; card 9-39 holds the other two.
 
 ## 5. Not verified
 
