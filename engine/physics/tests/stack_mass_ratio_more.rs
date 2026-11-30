@@ -269,6 +269,7 @@ fn with_sleeping_on_a_stack_that_settles_falls_asleep_to_the_last_box() -> Resul
 #[test]
 fn a_heavy_top_dropped_from_two_metres_on_three_boxes_settles_less_often_with_the_preset_in_3d()
 -> Result<(), PhysicsError> {
+    // Why: card 8-64, `stack_heavy_top_rebound.rs` (the heavy top rebounds from the impact).
     // The finding of the card: the preset that keeps a resting stack standing is not better for a
     // heavy box that lands on it; in 3D it settled none of five where the default settled four. The
     // preset's runs drift 1.3 to 3.8 m (slid or toppled, not flung), the one default run that fails
