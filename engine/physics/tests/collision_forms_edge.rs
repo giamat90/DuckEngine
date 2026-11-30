@@ -311,6 +311,7 @@ fn the_prisms_of_24_and_32_corners_are_refused_head_on_at_2500_with_no_friction_
 #[test]
 fn friction_moves_the_edge_of_a_box_hit_off_the_line_from_about_1850_to_about_2450()
 -> Result<(), PhysicsError> {
+    // Why: card 8-92, `collision_offline_friction.rs` (the spin of the struck body, which friction lowers).
     let off_the_line = |friction| Hit {
         offset: OFFSET,
         friction,
