@@ -3,15 +3,16 @@
 //! `stiff_preset_shapes_joints.rs`). Measured on 2026-11-30, Windows x86-64, 3D, release and dev
 //! profiles: planks of 1 m between two static posts at the same height, hinged at both ends and
 //! to each other, a unit box `load` times as dense as the planks that starts resting on the middle
-//! plank (its bottom face touches the plank), 300 steps of 1/60 s. The gap is the largest distance between the two anchors of
-//! any joint over the run; the sag is the lowest height of the middle plank (it starts at 5.4).
+//! plank (its bottom face touches the plank), 300 steps of 1/60 s. The gap is the largest distance
+//! between the two anchors of any joint over the run; the sag is the lowest height (not the fall)
+//! of the middle plank, which starts at 5.4.
 //!
-//! What the numbers say: the load (100 kg on planks of 0.2 kg) falls with the plank until the chain
-//! catches it (at about 5 m/s), pulls the chain into a V and the
-//! joints open by the length that the V needs; the gap is the stretch of the chain, so it grows with
-//! the sag. With the preset the contacts are stiffer (120 Hz) while the joints keep the default
-//! 60 Hz, and from seven planks on the chain stretches about twice as far; with the joints at 90 or
-//! 120 Hz it is no worse than the default. These are observations of one scene, not promises: a pin
+//! What the numbers say: with the preset the contacts are stiffer (120 Hz) while the joints keep
+//! the default 60 Hz, and from seven planks on the largest joint gap is 1.7 to 2.2 times the
+//! default's; with the joints at 90 or 120 Hz it is no worse than the default. The reading that
+//! the load falls with the plank until the chain catches it (at about 5 m/s), pulls it into a V
+//! and that the joints open by the extra length of the V is an inference from the traces, not
+//! from the solver equations. These are observations of one scene, not promises: a pin
 //! that moves is a finding to report, not a bound to loosen.
 
 use base::math::Vec3;
@@ -114,6 +115,7 @@ impl Bridge {
             (previous, anchor_a) = (plank, Vec3::new(0.5, 0.0, 0.0));
             planks.push(plank);
         }
+        // `planks` is at least 1 in every test, so the fallback to the left post is not reached.
         let middle = planks
             .get(usize::from(self.planks / 2))
             .copied()
@@ -172,6 +174,12 @@ fn ten_planks_under_a_load_of_100_stretch_twice_as_far_with_the_preset_as_with_t
     assert!(
         (0.35..0.55).contains(&stiff.gap),
         "preset gap {}",
+        stiff.gap
+    );
+    assert!(
+        stiff.gap > 1.7 * default.gap,
+        "{} against {}",
+        default.gap,
         stiff.gap
     );
     assert!(default.sag > 3.0, "default sag {}", default.sag);
@@ -247,7 +255,8 @@ fn the_joint_stiffness_of_the_preset_is_the_lever_and_90_or_120_hertz_remove_the
     );
     assert!(stiff.gap < 0.15, "120 Hz: {}", stiff.gap);
     assert!(stiff.sag > 3.3, "120 Hz sag {}", stiff.sag);
-    // The contact stiffness is the other half: the preset with contacts at 30 Hz is as good as the default.
+    // The contact stiffness is the other half: the preset with contacts at 30 Hz is as good as
+    // the default.
     let contacts = SolverConfig {
         contact_hertz: DEFAULT.contact_hertz,
         ..STIFF
