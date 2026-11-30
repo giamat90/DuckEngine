@@ -1,8 +1,9 @@
 //! Card 8-64: why a heavy box dropped on a stack settles worse with `SolverConfig::STIFF_CONTACTS`
 //! than with the default (three boxes, ratio 10, from 2 m, 3D: `stack_mass_ratio_more.rs` pins
-//! default 4 of 5 offsets settled and preset 0 of 5). Measured on 2026-11-30, Windows x86-64, 3D,
+//! the default at least 3 of 5 offsets settled and the preset fewer; measured 4 and 0). Measured on 2026-11-30, Windows x86-64, 3D,
 //! release and dev profiles, unit boxes on a floor, the top box `top` times as dense as the others
-//! and dropped from 2 m (2.5 m above its resting height before the impact), no sleeping.
+//! and dropped 2 m (its centre starts 2 m above its resting centre), no sleeping. The peak is the
+//! highest upward speed of the top in steps 30 to 90, which includes any later bounce.
 //!
 //! What the numbers say: the heavy top rebounds from the impact. With the default solver it leaves
 //! the stack at 1.6 m/s, with the preset at 3.6 m/s (0.65 m high), and then comes down again off
@@ -81,7 +82,7 @@ fn with(solver: SolverConfig, change: impl Fn(&mut SolverConfig)) -> SolverConfi
 }
 
 #[test]
-fn the_heavy_top_of_three_rebounds_at_3_to_4_metres_per_second_with_the_preset_and_at_under_2_with_the_default()
+fn the_heavy_top_of_three_rebounds_at_3_to_4_2_metres_per_second_with_the_preset_and_at_1_to_2_2_with_the_default()
 -> Result<(), PhysicsError> {
     let default = rebound(DEFAULT, 2, 1.0, 10.0)?;
     let stiff = rebound(STIFF, 2, 1.0, 10.0)?;
@@ -121,7 +122,7 @@ fn a_heavy_box_dropped_on_the_floor_alone_does_not_rebound_and_on_a_light_box_it
 }
 
 #[test]
-fn equal_densities_rebound_alike_with_either_solver_and_a_heavy_top_far_more_with_the_preset()
+fn equal_densities_rebound_under_1_2_with_either_solver_and_a_heavy_top_far_more_with_the_preset()
 -> Result<(), PhysicsError> {
     for density in [1.0, 10.0] {
         let default = rebound(DEFAULT, 1, density, density)?;
