@@ -26,6 +26,11 @@ const MAX_PLANES: usize = 2 * MAX_HULL_VERTICES;
 const PLANE_TOLERANCE: f32 = 1.0e-5;
 /// The smallest area, as a fraction of the size squared, of three points that give a plane.
 const MIN_AREA: f32 = 1.0e-6;
+/// How far, as a fraction of the size of the corners, a corner may be from the straight segment
+/// between two others and still count as on it (card 9-38): a few units of the rounding of an `f32`
+/// coordinate. It is not the plane tolerance: a real corner of a nearly flat fold bulges from its
+/// edge by up to a tenth of that, and dropping it leaves a gap in the surface.
+const EDGE_NOISE: f32 = 4.0 * f32::EPSILON;
 /// Sweeps of the Jacobi method; three or four are enough, the rest is margin.
 const JACOBI_SWEEPS: usize = 12;
 /// How far the faces' area vectors may be from cancelling, as a share of the total area. A larger
@@ -204,6 +209,30 @@ fn spans_a_plane(points: &[Vec3], reach: f32) -> bool {
     })
 }
 
+/// Whether `corners[index]` lies on the straight segment between two other corners, to within
+/// `noise`.
+fn is_edge_point(corners: &[Vec3], index: usize, noise: f32) -> bool {
+    let point = corners[index];
+    let others = || (0..corners.len()).filter(|other| *other != index);
+    others().any(|j| {
+        others()
+            .filter(|k| *k > j)
+            .any(|k| lies_between(point, (corners[j], corners[k]), noise))
+    })
+}
+
+/// Whether `point` is within `noise` of the segment `ends`, strictly between its two ends.
+fn lies_between(point: Vec3, ends: (Vec3, Vec3), noise: f32) -> bool {
+    let along = ends.1 - ends.0;
+    let length_squared = along.length_squared();
+    if length_squared <= 0.0 {
+        return false;
+    }
+    let share = (point - ends.0).dot(along) / length_squared;
+    let nearest = ends.0 + along * share;
+    share > 0.0 && share < 1.0 && (point - nearest).length() <= noise
+}
+
 /// The centre of the smallest axis-aligned box that holds `points`.
 fn box_centre(points: &[Vec3]) -> Vec3 {
     let (low, high) = points.iter().fold(
@@ -365,13 +394,18 @@ impl Solid {
     /// on one line: the faces of a solid meet along an edge, a line, and never share more. (Comparing
     /// angles would merge the neighbouring faces of a thin plate; comparing the points on each plane
     /// would keep two planes that overlap on part of a face and count that part twice.)
+    /// Two planes that each have a point the other lacks are two faces even so (card 9-38): the two
+    /// faces of a thin fold share the points on their edge and one more that is within reach of both,
+    /// and merging them leaves a corner outside the plane that is kept.
     fn same_face(&self, planes: (&Plane, &Plane), points: &[Vec3]) -> bool {
         if planes.0.normal.dot(planes.1.normal) <= 0.0 {
             return false;
         }
         let mut shared = [Vec3::ZERO; MAX_INPUT_POINTS];
         let count = self.shared_points(planes, points, &mut shared);
-        count >= 3 && spans_a_plane(&shared[..count], 2.0 * self.tolerance)
+        count >= 3
+            && spans_a_plane(&shared[..count], 2.0 * self.tolerance)
+            && (count == self.members(planes.0, points) || count == self.members(planes.1, points))
     }
 
     /// How many of `points` are within reach of `plane`.
@@ -466,10 +500,25 @@ impl Solid {
         for point in points {
             self.consider_corner(*point)?;
         }
+        self.drop_edge_points();
         if self.count < 4 {
             return Err(PhysicsError::InvalidShape);
         }
         Ok(())
+    }
+
+    /// Takes the corners that are edge points (see [`is_edge_point`]) out, keeping the order of the
+    /// others. A point on an edge is not a corner of the solid; a plane that only passes within
+    /// tolerance of it (two faces of a thin fold) can still make it look like one.
+    fn drop_edge_points(&mut self) {
+        let all = self.corners;
+        let noise = EDGE_NOISE * size_of(&all[..self.count]);
+        let mut kept = 0;
+        for index in (0..self.count).filter(|i| !is_edge_point(&all[..self.count], *i, noise)) {
+            self.corners[kept] = all[index];
+            kept += 1;
+        }
+        self.count = kept;
     }
 
     fn mean(&self) -> Vec3 {
