@@ -86,23 +86,36 @@ fn texture_of(device: &mut dyn IRenderDevice, side: u32, pixels: &[u8], chain: b
     texture
 }
 
+/// Smooth texels per checker texel on each axis.
+const RATIO: usize = (SMOOTH_SIDE / CHECKER_SIDE) as usize;
+/// The weights of the bilinear mean are whole sixteenths.
+const SIXTEENTH: usize = 16;
+
 /// One texel of the smoothed checker: the bilinear mean of the four checker texels round the point
-/// `(x, y)` of the smoothed grid (the checker repeats).
+/// `(x, y)` of the smoothed grid (the checker repeats), in integers (weights in sixteenths).
 fn smooth_texel(source: &[u8], x: usize, y: usize) -> [u8; 4] {
-    let (side, small) = (SMOOTH_SIDE as usize, CHECKER_SIDE as usize);
+    let small = CHECKER_SIDE as usize;
     let texel = |col: usize, row: usize, channel: usize| {
-        f32::from(source[((row % small) * small + col % small) * 4 + channel])
+        usize::from(source[((row % small) * small + col % small) * 4 + channel])
     };
-    let fx = (x as f32 + 0.5) * small as f32 / side as f32 - 0.5;
-    let fy = (y as f32 + 0.5) * small as f32 / side as f32 - 0.5;
-    let (x0, y0) = (fx.floor(), fy.floor());
-    let (tx, ty) = (fx - x0, fy - y0);
-    // Shifted by one period so that the floor of a negative coordinate stays positive.
-    let (cx, cy) = ((x0 + small as f32) as usize, (y0 + small as f32) as usize);
+    // The place of the centre of the smooth texel in the checker, in sixteenths of a texel from
+    // the centre of the first one, shifted by one period so that it is never negative.
+    let place =
+        |at: usize| (SIXTEENTH * (2 * at + 1)) / (2 * RATIO) + SIXTEENTH * small - SIXTEENTH / 2;
+    let (px, py) = (place(x), place(y));
+    let (cx, cy) = (px / SIXTEENTH, py / SIXTEENTH);
+    let (tx, ty) = (px % SIXTEENTH, py % SIXTEENTH);
     [0, 1, 2, 3].map(|channel| {
-        let top = texel(cx, cy, channel) * (1.0 - tx) + texel(cx + 1, cy, channel) * tx;
-        let bottom = texel(cx, cy + 1, channel) * (1.0 - tx) + texel(cx + 1, cy + 1, channel) * tx;
-        (top * (1.0 - ty) + bottom * ty).round() as u8
+        let mix = |a: usize, b: usize, t: usize| a * (SIXTEENTH - t) + b * t;
+        let top = mix(texel(cx, cy, channel), texel(cx + 1, cy, channel), tx);
+        let bottom = mix(
+            texel(cx, cy + 1, channel),
+            texel(cx + 1, cy + 1, channel),
+            tx,
+        );
+        let whole = mix(top, bottom, ty);
+        let mean = (whole + SIXTEENTH * SIXTEENTH / 2) / (SIXTEENTH * SIXTEENTH);
+        u8::try_from(mean).unwrap_or(u8::MAX)
     })
 }
 
@@ -115,6 +128,14 @@ fn smooth_checker() -> Vec<u8> {
     (0..side * side)
         .flat_map(|at| smooth_texel(&source, at % side, at / side))
         .collect()
+}
+
+/// What is drawn: a mesh of the sandbox, its scale and its texture.
+#[derive(Clone, Copy)]
+struct Piece {
+    mesh: u32,
+    scale: f32,
+    texture: TextureId,
 }
 
 /// One size of picture: a renderer and the texture it draws into.
@@ -149,13 +170,11 @@ impl Rig {
         }
     }
 
-    /// The piece `mesh` scaled by `scale` at the origin, drawn with `texture` from `view`.
+    /// The piece at the origin, drawn from `view`.
     fn piece(
         &mut self,
         device: &mut dyn IRenderDevice,
-        mesh: u32,
-        scale: f32,
-        texture: TextureId,
+        piece: Piece,
         view: OrbitCamera,
     ) -> Vec<u8> {
         let light = DirectionalLight {
@@ -167,10 +186,10 @@ impl Rig {
             MeshScene::new(1, view.camera(1.0), light).unwrap_or_else(|e| panic!("{e:?}"));
         scene
             .push(MeshInstance {
-                mesh: MeshRef(mesh),
-                model: Mat4::from_scale(Vec3::splat(scale)),
+                mesh: MeshRef(piece.mesh),
+                model: Mat4::from_scale(Vec3::splat(piece.scale)),
                 material: Material { colour: [1.0; 4] },
-                texture,
+                texture: piece.texture,
             })
             .unwrap_or_else(|e| panic!("{e:?}"));
         self.renderer
@@ -190,11 +209,11 @@ struct Seen {
     /// Pixels inside the piece in every frame.
     inside: usize,
     /// Root mean square of the error against the reference (0 to 255 per channel), over the frames.
-    error: f32,
+    error: f64,
     /// Root mean square of the change of the error between two frames: the excess change.
-    excess: f32,
+    excess: f64,
     /// Root mean square of the change of the reference between two frames: the true change.
-    truth: f32,
+    truth: f64,
 }
 
 /// The crop of the picture `small` as RGBA pixels.
@@ -219,7 +238,7 @@ fn block_mean(big: &[u8], clear: &[u8], x: usize, y: usize) -> ([f32; 3], bool) 
             &big[i..i + 4]
         })
         .collect();
-    let share = 1.0 / (factor * factor) as f32;
+    let share = 1.0 / f32::from(u8::try_from(factor * factor).unwrap_or(u8::MAX));
     let mean = [0, 1, 2].map(|c| pixels.iter().map(|p| f32::from(p[c])).sum::<f32>() * share);
     (mean, pixels.iter().all(|p| *p != clear))
 }
@@ -253,8 +272,8 @@ struct Sums {
     error: f64,
     excess: f64,
     truth: f64,
-    errors: u64,
-    changes: u64,
+    errors: u32,
+    changes: u32,
 }
 
 /// One frame as measured: its error against the reference, the reference, and the interior.
@@ -266,6 +285,11 @@ struct Frame {
 
 fn square(x: f32) -> f64 {
     f64::from(x) * f64::from(x)
+}
+
+/// The sum of the squares of the differences of two colours.
+fn change(now: &[f32; 3], then: &[f32; 3]) -> f64 {
+    now.iter().zip(then).map(|(n, t)| square(n - t)).sum()
 }
 
 impl Sums {
@@ -285,9 +309,6 @@ impl Sums {
     /// Adds the changes from `before` to `frame` where both are inside the piece.
     fn add_change(&mut self, before: &Frame, frame: &Frame) {
         for at in (0..frame.inside.len()).filter(|at| frame.inside[*at] && before.inside[*at]) {
-            let change = |now: &[f32; 3], then: &[f32; 3]| -> f64 {
-                now.iter().zip(then).map(|(n, t)| square(n - t)).sum()
-            };
             self.excess += change(&frame.error[at], &before.error[at]);
             self.truth += change(&frame.reference[at], &before.reference[at]);
             self.changes += 3;
@@ -299,11 +320,11 @@ impl Sums {
 fn frame_of(
     rigs: &mut [Rig; 2],
     device: &mut dyn IRenderDevice,
-    (mesh, scale, texture): (u32, f32, TextureId),
+    piece: Piece,
     view: OrbitCamera,
 ) -> Frame {
-    let small = rigs[0].piece(device, mesh, scale, texture, view);
-    let big = rigs[1].piece(device, mesh, scale, texture, view);
+    let small = rigs[0].piece(device, piece, view);
+    let big = rigs[1].piece(device, piece, view);
     let (reference, full) = downsample(&big);
     let clear = [small[0], small[1], small[2], small[3]];
     let small = cropped(&small);
@@ -327,14 +348,14 @@ fn frame_of(
 fn measure(
     rigs: &mut [Rig; 2],
     device: &mut dyn IRenderDevice,
-    piece: (u32, f32, TextureId),
+    piece: Piece,
     distance: f32,
 ) -> Seen {
     let mut sums = Sums::default();
     let mut before: Option<Frame> = None;
     let mut inside = 0;
     for frame in 0..FRAMES {
-        let yaw = START_YAW + YAW_STEP * frame as f32;
+        let yaw = START_YAW + YAW_STEP * f32::from(u8::try_from(frame).unwrap_or(u8::MAX));
         let view = OrbitCamera::new(Vec3::ZERO, yaw, PITCH, distance);
         let now = frame_of(rigs, device, piece, view);
         sums.add_error(&now);
@@ -345,11 +366,11 @@ fn measure(
         }
         before = Some(now);
     }
-    let rms = |sum: f64, n: u64| {
+    let rms = |sum: f64, n: u32| {
         if n == 0 {
             0.0
         } else {
-            (sum / n as f64).sqrt() as f32
+            (sum / f64::from(n)).sqrt()
         }
     };
     Seen {
@@ -368,6 +389,24 @@ const TEXTURES: [&str; 4] = [
     "smooth+chain",
     "smooth 1 level",
 ];
+
+/// One piece at one distance measured with each of the four textures.
+fn with_each(
+    rigs: &mut [Rig; 2],
+    device: &mut dyn IRenderDevice,
+    textures: &[TextureId; 4],
+    (mesh, scale): (u32, f32),
+    distance: f32,
+) -> [Seen; 4] {
+    textures.map(|texture| {
+        let piece = Piece {
+            mesh,
+            scale,
+            texture,
+        };
+        measure(rigs, device, piece, distance)
+    })
+}
 
 /// Every piece at every distance with each texture; `None` after saying why not when there is no
 /// device.
@@ -419,7 +458,7 @@ fn all_pieces<D: Backend>(
         ("capsule", CAPSULE, 1.0),
     ] {
         for distance in DISTANCES {
-            let seen = textures.map(|t| measure(&mut rigs, device, (mesh, scale, t), distance));
+            let seen = with_each(&mut rigs, device, &textures, (mesh, scale), distance);
             rows.push((name, distance, seen));
         }
     }
