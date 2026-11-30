@@ -1,11 +1,15 @@
 //! Reader for the subset of Wavefront OBJ that `dmesh` needs: positions (`v`), texture coordinates
 //! (`vt`), normals (`vn`) and faces (`f`) with corners of the forms `v`, `v/vt`, `v//vn` and
 //! `v/vt/vn`, indices counted from 1 or, when negative, back from the latest element. Everything
-//! else (`o`, `g`, `s`, `usemtl`, `mtllib`, `l`, comments) is skipped. Polygons are kept whole;
+//! else (`o`, `g`, `s`, `usemtl`, `mtllib`, `l`, comments) is skipped. A face may name only elements
+//! defined above it, and the whole file must be UTF-8 text (a leading byte order mark is skipped). Polygons are kept whole;
 //! `crate::mesh` cuts them into triangles.
 
 use crate::ConvertError;
 use core::str::SplitWhitespace;
+
+/// The UTF-8 byte order mark.
+const BYTE_ORDER_MARK: &[u8] = &[0xEF, 0xBB, 0xBF];
 
 /// One corner of a face, as zero-based indices into the lists of the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +114,8 @@ fn statement(obj: &mut Obj, text: &str) -> Option<()> {
 /// that is not UTF-8 text, or an index that names nothing.
 pub fn parse(source: &[u8]) -> Result<Obj, ConvertError> {
     let mut obj = Obj::default();
+    // A byte order mark that some Windows exporters write is not part of the first statement.
+    let source = source.strip_prefix(BYTE_ORDER_MARK).unwrap_or(source);
     for (n, raw) in source.split(|&b| b == b'\n').enumerate() {
         let line = n + 1;
         let text = core::str::from_utf8(raw).map_err(|_| ConvertError::MeshSyntax(line))?;

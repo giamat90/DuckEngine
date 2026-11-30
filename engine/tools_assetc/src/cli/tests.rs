@@ -171,3 +171,28 @@ fn texture_flags_with_a_mesh_output_are_refused() {
     assert!(!output.exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_mesh_extension_is_matched_in_any_case() {
+    let dir = scratch("case");
+    let input = dir.join("a.obj");
+    fs::write(
+        &input,
+        "v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+",
+    )
+    .unwrap_or_else(|_| unreachable!());
+    let output = dir.join("A.DMESH");
+    let result = run(&args(&[
+        input.to_str().unwrap_or(""),
+        output.to_str().unwrap_or(""),
+    ]));
+    assert_eq!(result, Ok(()));
+    assert!(
+        !is_mesh_output("model.dmeshx") && !is_mesh_output("dmesh") && is_mesh_output("m.dMesh")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

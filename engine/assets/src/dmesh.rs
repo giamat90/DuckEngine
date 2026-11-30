@@ -31,7 +31,9 @@ pub const MAX_VERTICES: usize = 1 << 20;
 /// Most indices a file may hold.
 pub const MAX_INDICES: usize = 1 << 22;
 /// Most vertices that 16-bit indices can address.
-const MAX_VERTICES_U16: usize = 1 << 16;
+pub const MAX_VERTICES_U16: usize = 1 << 16;
+/// Floats of one vertex: position, normal and uv.
+const FLOATS_PER_VERTEX: usize = 8;
 /// Indices of one triangle.
 const TRIANGLE: usize = 3;
 /// Bytes of one float.
@@ -130,14 +132,14 @@ pub struct Vertex {
 }
 
 impl Vertex {
-    fn floats(&self) -> [f32; 8] {
+    fn floats(&self) -> [f32; FLOATS_PER_VERTEX] {
         let [px, py, pz] = self.position;
         let [nx, ny, nz] = self.normal;
         let [u, v] = self.uv;
         [px, py, pz, nx, ny, nz, u, v]
     }
 
-    fn from_floats(f: [f32; 8]) -> Self {
+    fn from_floats(f: [f32; FLOATS_PER_VERTEX]) -> Self {
         Self {
             position: [f[0], f[1], f[2]],
             normal: [f[3], f[4], f[5]],
@@ -244,8 +246,8 @@ fn le_u32(h: &[u8; HEADER_LEN], at: usize) -> u32 {
 }
 
 /// The floats of one packed vertex.
-fn decode_vertex(chunk: &[u8]) -> [f32; 8] {
-    let mut floats = [0.0f32; 8];
+fn decode_vertex(chunk: &[u8]) -> [f32; FLOATS_PER_VERTEX] {
+    let mut floats = [0.0f32; FLOATS_PER_VERTEX];
     for (value, bytes) in floats.iter_mut().zip(chunk.chunks_exact(FLOAT_BYTES)) {
         *value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     }

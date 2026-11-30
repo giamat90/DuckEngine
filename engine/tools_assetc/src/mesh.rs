@@ -10,11 +10,9 @@
 
 use crate::obj::{self, Corner, Obj};
 use crate::{ConvertError, ConvertError::NoTriangles};
-use assets::dmesh::{IndexType, Vertex, encode_into, encoded_len};
+use assets::dmesh::{IndexType, MAX_VERTICES_U16, Vertex, encode_into, encoded_len};
 use std::collections::BTreeMap;
 
-/// Most vertices that 16-bit indices can address.
-const MAX_U16_VERTICES: usize = 1 << 16;
 /// The normal of a triangle with no area.
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 
@@ -106,7 +104,7 @@ pub fn convert_obj(source: &[u8]) -> Result<Vec<u8>, ConvertError> {
             builder.triangle(&obj, [face[0], pair[0], pair[1]]);
         }
     }
-    let index_type = if builder.vertices.len() <= MAX_U16_VERTICES {
+    let index_type = if builder.vertices.len() <= MAX_VERTICES_U16 {
         IndexType::U16
     } else {
         IndexType::U32

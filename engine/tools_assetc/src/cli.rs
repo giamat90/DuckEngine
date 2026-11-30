@@ -11,7 +11,14 @@ use std::fs;
 pub const USAGE: &str = "usage: assetc [--srgb] [--no-mips] <input.ppm|input.pam> <output.dtex> | assetc <input.obj> <output.dmesh>";
 
 /// The extension of an output that asks for a mesh conversion.
-const MESH_EXTENSION: &str = ".dmesh";
+const MESH_EXTENSION: &str = "dmesh";
+
+/// Whether `output` asks for a mesh conversion (its extension, in any case).
+fn is_mesh_output(output: &str) -> bool {
+    std::path::Path::new(output)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(MESH_EXTENSION))
+}
 
 /// Why a run failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
 /// See [`CliError`].
 pub fn run(args: &[String]) -> Result<(), CliError> {
     let args = parse_args(args)?;
-    let mesh = args.output.ends_with(MESH_EXTENSION);
+    let mesh = is_mesh_output(&args.output);
     if mesh && args.options != Options::DEFAULT {
         return Err(CliError::Usage);
     }

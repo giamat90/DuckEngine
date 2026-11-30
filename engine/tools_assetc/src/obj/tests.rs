@@ -125,3 +125,28 @@ fn an_empty_file_has_no_faces_and_no_error() {
     let obj = must(parse(b""));
     assert!(obj.faces.is_empty() && obj.positions.is_empty());
 }
+
+#[test]
+fn a_byte_order_mark_is_skipped_and_costs_no_vertex() {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(
+        b"v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+",
+    );
+    let obj = must(parse(&bytes));
+    assert_eq!(obj.positions.len(), 3);
+    assert_eq!(obj.faces.len(), 1);
+}
+
+#[test]
+fn a_face_may_not_name_an_element_defined_below_it() {
+    let text = "v 0 0 0
+v 1 0 0
+f 1 2 3
+v 0 1 0
+";
+    assert_eq!(line_of(text).err(), Some(ConvertError::MeshSyntax(3)));
+}
