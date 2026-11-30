@@ -81,6 +81,21 @@ Jolt documents determinism with explicit limits [S aggregator](https://github.co
 9. **Build flags:** with the feature on, the build must fail if fused instructions are enabled globally (`-C target-feature=+fma` or `-C target-cpu=native` in `RUSTFLAGS`, which CI sets in places): a `compile_error!` on `cfg(all(feature = "cross-platform-determinism", target_feature = "fma"))` and a CI check of `RUSTFLAGS`. As built (card 4-8): the `compile_error!` is in `base::dmath` (checked with `RUSTFLAGS` set to `-C target-feature=+fma` and to `-C target-cpu=native`); the CI check of `RUSTFLAGS` comes with the D2 job (card 4-20). Until that check exists the claim "fused code is compiled out with the feature on" is unverified, and no scanner can check it.
 10. **Toolchain:** the pinned `rust-toolchain.toml` is part of the promise. A compiler update is accepted only when the golden hash still matches on both platforms.
 
+**What the 3D golden file shows and what it does not (card 8-30, 2026-11-30).** The 3D checks have run on hosted runners on `main` since 2026-11-28 and passed each time; the latest read is the by-hand `ci` run on `develop` at the head of the release PR of 2026-11-30 (run 46432072417, attempt 2). The 3D golden jobs (5 scenes, one hash per checkpoint) passed on hosted Windows and hosted Linux with the feature on. The 3D instruction count under callgrind ran on a hosted Ubuntu runner (that run's figures): the pushed commit 1,567,548,816 instructions, the base 1,573,045,122, the two runs of each tree identical to the instruction, a change of -0.35 percent that the gate reads as an improvement, the whole job in under a minute. So the workload (10 layers, 385 boxes) and the noise limit of the gate configuration stand, and nothing in `gates/` changed.
+
+```mermaid
+flowchart TD
+  S["5 golden 3D scenes"] --> F["facade calls per run: 212, all sin_cos (source not traced)"]
+  F --> E["std and own function return the same bits on all 212 (Windows x86-64)"]
+  E --> H["hashes equal with the feature on and off"]
+  G["grid of 200,000 angles"] --> D["std and own function differ in the last place on 227 sines and 261 cosines"]
+  H --> L["so: equal on two platforms is proved, the need for the feature is not"]
+  D --> L
+  L --> C["a scene that turns a joint through many angles would test the need: a protected file (card 8-140)"]
+```
+
+The limit, measured with a throwaway probe on Windows x86-64 (not committed): the five scenes reach the facade 212 times per run, every call `sin_cos` (which code makes them was not traced; the 3D joint code calls it), none `sin`, `cos` or `atan2`, and the platform function and the engine's own function return the same bits on every one of them. Over a grid of 200,000 angles from -3.2 to 3.2 radians they differ, by one last place, on 227 sines and 261 cosines, and on none of the `atan2` values tried; so the facade is not an alias of `std` on this machine, but these scenes do not reach an angle where the two differ. Hence the golden file shows that the five 3D scenes give the same bits on Windows and Linux with the feature on; it does not show that the feature is needed to get them. Not measured: whether the Linux libm differs from the Windows one on these inputs (the case for the facade rests on review 3-13 and on the ban of the platform functions, not on this data).
+
 FMA rule of point 1:
 
 ```mermaid
