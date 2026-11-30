@@ -3,6 +3,8 @@
 //! `DUCK_REQUIRE_GL`, `DUCK_REQUIRE_VK` or `DUCK_REQUIRE_GLFW` make that a failure. On the Vulkan
 //! device a validation message fails the run (exit 1).
 
+mod support;
+
 use std::process::{Command, Output};
 
 const EXIT_USAGE: i32 = 2;
@@ -66,4 +68,81 @@ fn three_frames_are_drawn_on_gl_where_a_device_exists() {
 #[test]
 fn three_frames_are_drawn_on_vulkan_where_a_device_exists() {
     three_frames("vulkan", "DUCK_REQUIRE_VK");
+}
+
+const EXIT_FAILED: i32 = 1;
+
+/// A file in the temp folder, removed when dropped.
+struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    fn with(name: &str, bytes: &[u8]) -> Self {
+        let path = std::env::temp_dir().join(format!("duck-mesh-{}-{name}", std::process::id()));
+        assert!(std::fs::write(&path, bytes).is_ok());
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap_or_default()
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn a_mesh_argument_without_a_path_exits_two() {
+    let output = run(&["--mesh"]);
+    assert_eq!(output.status.code(), Some(EXIT_USAGE));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--mesh needs"), "{stderr}");
+}
+
+#[test]
+fn a_mesh_file_that_is_not_there_fails_before_any_window() {
+    let output = run(&["--mesh", "no-such-file.dmesh", "--frames", "1"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILED));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no-such-file.dmesh"), "{stderr}");
+}
+
+#[test]
+fn a_mesh_file_that_is_not_a_dmesh_fails_before_any_window() {
+    let file = TempFile::with("garbage.dmesh", b"not a mesh at all");
+    let output = run(&["--mesh", file.path(), "--frames", "1"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILED));
+}
+
+fn wide_mesh_frames(backend: &str, need: &str) {
+    let bytes = support::grid_file(support::WIDE_SIDE, assets::dmesh::IndexType::U32);
+    let file = TempFile::with("wide.dmesh", &bytes);
+    let output = run(&["--mesh", file.path(), "--frames", "3", "--backend", backend]);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    match output.status.code() {
+        Some(0) => assert_eq!(stdout.trim(), "drew 3 frames", "{stderr}"),
+        Some(EXIT_NO_DEVICE) => {
+            assert!(
+                !required(need) && !required("DUCK_REQUIRE_GLFW"),
+                "a {backend} device is required here but is not set up: {stderr}"
+            );
+            eprintln!("{}", stderr.trim());
+        }
+        other => panic!("exit code {other:?}: {stdout} {stderr}"),
+    }
+}
+
+#[test]
+fn a_mesh_of_more_than_65536_vertices_is_drawn_on_gl_where_a_device_exists() {
+    wide_mesh_frames("gl", "DUCK_REQUIRE_GL");
+}
+
+#[test]
+fn a_mesh_of_more_than_65536_vertices_is_drawn_on_vulkan_where_a_device_exists() {
+    wide_mesh_frames("vulkan", "DUCK_REQUIRE_VK");
 }

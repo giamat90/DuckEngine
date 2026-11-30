@@ -6,19 +6,21 @@
 
 use app_sprite_sample::sample::{create_buffer, create_texture};
 use app_sprite_sample::scene::{CHECKER_SIDE, checker_pixels};
+use assets::dmesh::{IndexType as FileIndex, Mesh};
 use assets::dshd::{Module, Program, Stage};
 use base::math::{Mat4, Vec3};
 use render::camera::{PerspectiveCamera, matrix_bytes};
 use render::desc::{
-    AddressMode, BlendMode, BufferUsage, DepthState, Filter, PassDesc, PipelineDesc, Rect,
-    RenderTarget, SamplerDesc, ShaderDesc, ShaderStage, SubmitStats, TextureDesc, TextureFormat,
+    AddressMode, BlendMode, BufferUsage, DepthState, Filter, IndexType, PassDesc, PipelineDesc,
+    Rect, RenderTarget, SamplerDesc, ShaderDesc, ShaderStage, SubmitStats, TextureDesc,
+    TextureFormat,
 };
 use render::device::IRenderDevice;
 use render::error::RenderError;
 use render::ids::{ShaderId, SurfaceId, TextureId};
 use render::mesh::{
     CUBE_INDEX_COUNT, MESH_VERTEX_STRIDE, MeshBindings, cube_indices, cube_vertices,
-    encode_mesh_vertices, mesh_vertex_attributes, record_mesh,
+    encode_mesh_vertices, mesh_vertex_attributes, record_mesh_indexed,
 };
 use render::stream::CommandStream;
 use std::fmt;
@@ -203,12 +205,45 @@ pub fn model_for(frame: u32) -> Mat4 {
     Mat4::from_rotation_y(turns * SPIN_Y) * Mat4::from_rotation_x(turns * SPIN_X)
 }
 
+/// Half the edge of the cube: the half side that a mesh is scaled to.
+const HALF_EDGE: f32 = 0.5;
+
+/// The matrix that moves the box of `mesh` to the origin and scales its longest side to the edge
+/// of the cube, so any mesh is seen at the cube's size whatever its own size and place. A mesh
+/// with no extent is only moved.
+#[must_use]
+pub fn fit_for(mesh: &Mesh<'_>) -> Mat4 {
+    let (low, high) = (0..mesh.vertex_count())
+        .filter_map(|i| mesh.vertex(i))
+        .fold(([f32::MAX; 3], [f32::MIN; 3]), |(low, high), vertex| {
+            (
+                std::array::from_fn(|axis| low[axis].min(vertex.position[axis])),
+                std::array::from_fn(|axis| high[axis].max(vertex.position[axis])),
+            )
+        });
+    let centre = Vec3::new(
+        0.5 * (low[0] + high[0]),
+        0.5 * (low[1] + high[1]),
+        0.5 * (low[2] + high[2]),
+    );
+    let half = (0..3)
+        .map(|axis| 0.5 * (high[axis] - low[axis]))
+        .fold(0.0_f32, f32::max);
+    let scale = if half > 0.0 { HALF_EDGE / half } else { 1.0 };
+    Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-centre)
+}
+
 /// The sample's state between frames. After `new`, `draw` allocates nothing on its own.
 pub struct MeshSample {
     surface: SurfaceId,
     size: (u32, u32),
     camera: PerspectiveCamera,
     bindings: MeshBindings,
+    /// What is drawn: the cube until [`MeshSample::set_mesh`] replaces it.
+    index_count: u32,
+    index_type: IndexType,
+    /// Moves the mesh to the origin and scales it to the cube's size (the identity for the cube).
+    fit: Mat4,
     depth: TextureId,
     stream: CommandStream,
 }
@@ -254,6 +289,9 @@ impl MeshSample {
             size,
             camera,
             bindings,
+            index_count: CUBE_INDEX_COUNT,
+            index_type: IndexType::U16,
+            fit: Mat4::IDENTITY,
             depth: depth_texture(device, size)?,
             stream: CommandStream::with_capacity(STREAM_CAPACITY),
         })
@@ -263,6 +301,57 @@ impl MeshSample {
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// How many indices one frame draws.
+    #[must_use]
+    pub fn index_count(&self) -> u32 {
+        self.index_count
+    }
+
+    /// The commands of the last frame that was recorded (empty before the first `draw`).
+    #[must_use]
+    pub fn stream(&self) -> &CommandStream {
+        &self.stream
+    }
+
+    /// The width of the indices that are drawn.
+    #[must_use]
+    pub fn index_type(&self) -> IndexType {
+        self.index_type
+    }
+
+    /// Draws `mesh` (a `dmesh`, card 8-138) instead of what was drawn: new vertex and index buffers
+    /// hold its bytes as they are (the file's vertex layout is the mesh frontend's), the old buffers
+    /// are destroyed, and the mesh is moved to the origin and scaled to the cube's size
+    /// ([`fit_for`]). A mesh of more than 65,536 vertices has 32-bit indices.
+    ///
+    /// # Errors
+    /// The device's error; the sample keeps what it drew before.
+    pub fn set_mesh(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        mesh: &Mesh<'_>,
+    ) -> Result<(), MeshError> {
+        let vertices = create_buffer(device, BufferUsage::Vertex, mesh.vertex_bytes())?;
+        let indices = match create_buffer(device, BufferUsage::Index, mesh.index_bytes()) {
+            Ok(indices) => indices,
+            Err(error) => {
+                device.destroy_buffer(vertices);
+                return Err(error.into());
+            }
+        };
+        device.destroy_buffer(self.bindings.vertices);
+        device.destroy_buffer(self.bindings.indices);
+        self.bindings.vertices = vertices;
+        self.bindings.indices = indices;
+        self.index_count = mesh.index_count();
+        self.index_type = match mesh.index_type() {
+            FileIndex::U16 => IndexType::U16,
+            FileIndex::U32 => IndexType::U32,
+        };
+        self.fit = fit_for(mesh);
+        Ok(())
     }
 
     /// Follows a window resize: the surface, the depth texture and the lens get the new size.
@@ -284,13 +373,21 @@ impl MeshSample {
         Ok(())
     }
 
+    /// The model-view-projection matrix of `frame`: the mesh fitted to the cube's size, turned to
+    /// `frame`, seen by the camera.
+    ///
+    /// # Errors
+    /// [`MeshError::NoCamera`] when the lens gives no matrix.
+    pub fn mvp_for(&self, frame: u32) -> Result<Mat4, MeshError> {
+        self.camera
+            .mvp(&(model_for(frame) * self.fit))
+            .ok_or(MeshError::NoCamera)
+    }
+
     /// Records the frame: one cleared pass with depth into the backbuffer, the cube turned to
     /// `frame`.
     fn record(&mut self, device: &mut dyn IRenderDevice, frame: u32) -> Result<(), MeshError> {
-        let mvp = self
-            .camera
-            .mvp(&model_for(frame))
-            .ok_or(MeshError::NoCamera)?;
+        let mvp = self.mvp_for(frame)?;
         device.write_buffer(self.bindings.uniforms, 0, &matrix_bytes(&mvp))?;
         self.stream.clear();
         self.stream.begin_pass(PassDesc {
@@ -305,7 +402,12 @@ impl MeshSample {
             width: self.size.0,
             height: self.size.1,
         });
-        record_mesh(&mut self.stream, &self.bindings, CUBE_INDEX_COUNT);
+        record_mesh_indexed(
+            &mut self.stream,
+            &self.bindings,
+            self.index_count,
+            self.index_type,
+        );
         self.stream.end_pass();
         Ok(())
     }
