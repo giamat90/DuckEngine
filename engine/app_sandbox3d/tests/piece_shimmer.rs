@@ -3,7 +3,7 @@
 //! chain of mip levels it makes and with the same checker as one level.
 //!
 //! A frame-to-frame pixel statistic cannot tell a flicker from an edge that moves (card 8-62). The
-//! measure here is the deviation from a reference: the same view drawn with four times the pixels
+//! measure here is the deviation from a reference: the same view drawn with three times the pixels
 //! on each side and averaged down, which has the true picture's motion and little aliasing. For
 //! the pixels inside the piece (not on its outline, whose crawl is another effect) the error of a
 //! frame is the frame minus the reference; the *excess change* of two frames is the change of that
@@ -50,8 +50,8 @@ const CROP: usize = 160;
 const ORIGIN: usize = (SIDE as usize - CROP) / 2;
 /// Side of the smoothed checker, in texels.
 const SMOOTH_SIDE: u32 = 64;
-/// Distances of the camera from the piece, metres: the start of the sandbox, in between, the far
-/// end of the orbit.
+/// Distances of the camera from the piece, metres: the start of the sandbox and the far end of
+/// the orbit.
 const DISTANCES: [f32; 2] = [18.0, 40.0];
 
 fn device_required(variable: &str) -> bool {
@@ -206,7 +206,7 @@ impl Rig {
 /// What was measured for one piece at one distance with one texture.
 #[derive(Clone, Copy, Debug)]
 struct Seen {
-    /// Pixels inside the piece in every frame.
+    /// Pixels inside the piece in the first frame.
     inside: usize,
     /// Root mean square of the error against the reference (0 to 255 per channel), over the frames.
     error: f64,
@@ -505,7 +505,7 @@ fn check(name: &str, distance: f32, seen: &[Seen; 4]) {
         checker_level.excess
     );
     // The same checker smoothed (linear magnification) has a small part of that excess (measured
-    // 0.09 to 0.13 of it; what is left is of the size of the rounding of 8-bit colours).
+    // 0.08 to 0.13 of it; what is left is of the size of the rounding of 8-bit colours).
     assert!(
         smooth.excess < 0.25 * checker.excess,
         "{at}: smooth excess {} against {}",
@@ -522,8 +522,7 @@ fn check_all(rows: &[(&'static str, f32, [Seen; 4])]) {
 }
 
 #[test]
-fn the_pieces_flicker_from_the_nearest_magnification_and_not_from_missing_levels_on_the_gl_device()
-{
+fn the_pieces_flicker_with_nearest_magnification_and_the_chain_changes_nothing_on_the_gl_device() {
     let title = "DuckEngine 8-63: pieces (GL)";
     if let Some(rows) = all_pieces::<GlDevice>(LIT_GLSL, title, "DUCK_REQUIRE_GL") {
         check_all(&rows);
@@ -531,7 +530,7 @@ fn the_pieces_flicker_from_the_nearest_magnification_and_not_from_missing_levels
 }
 
 #[test]
-fn the_pieces_flicker_from_the_nearest_magnification_and_not_from_missing_levels_on_the_vulkan_device()
+fn the_pieces_flicker_with_nearest_magnification_and_the_chain_changes_nothing_on_the_vulkan_device()
  {
     let title = "DuckEngine 8-63: pieces (VK)";
     if let Some(rows) = all_pieces::<VulkanDevice>(LIT_SPIRV, title, "DUCK_REQUIRE_VK") {
