@@ -9,7 +9,7 @@
 use super::body::SolverBody;
 use super::warm::{CachedManifold, CachedPoint};
 use crate::core::BodyHandle;
-use crate::core::soft::{Softness, Sweep, inverse_or_zero};
+use crate::core::soft::{LoadScaling, Softness, Sweep, inverse_or_zero};
 use crate::d3::{ContactPoint3, D3, MAX_MANIFOLD_POINTS, Manifold3};
 use base::math::Vec3;
 
@@ -338,6 +338,28 @@ impl Constraint {
     /// Takes over the impulses of the points of the last step that are where these points are.
     pub(super) fn warm_from(&mut self, cached: &CachedManifold) {
         self.impulses = self.shape.warmed_from(cached);
+    }
+
+    /// Gives the constraint the softness of the load it carried in the last step (card 8-56): the
+    /// normal impulses it took over from the cache against the weight of its effective mass
+    /// (`inverse_mass_sum` is the sum of the inverse masses of its two bodies). A constraint of two
+    /// bodies that cannot move is left as it is.
+    pub(super) fn scale_by_load(
+        &mut self,
+        scaling: &LoadScaling,
+        inverse_mass_sum: f32,
+        against_static: bool,
+    ) {
+        if inverse_mass_sum > 0.0 {
+            let carried: f32 = self
+                .impulses
+                .iter()
+                .take(self.shape.count)
+                .map(|impulse| impulse.normal)
+                .sum();
+            let load = scaling.load(carried, inverse_mass_sum);
+            self.shape.softness = scaling.softness(load, against_static);
+        }
     }
 
     /// The softness this constraint was made with.
@@ -1005,5 +1027,76 @@ mod tests {
         };
         contact.restitute(&mut ends, &sweep(false));
         assert!(ball.velocity.y.abs() < 1.0e-6, "{:?}", ball.velocity);
+    }
+
+    fn load_scaling() -> LoadScaling {
+        LoadScaling {
+            hertz: 30.0,
+            cap: 120.0,
+            damping_ratio: 10.0,
+            h: H,
+        }
+    }
+
+    /// Whether two softnesses agree to within the rounding of the load.
+    fn near_softness(x: Softness, y: Softness) -> bool {
+        let close = |p: f32, q: f32| (p - q).abs() <= 1.0e-4 * p.abs().max(q.abs());
+        close(x.bias_rate, y.bias_rate)
+            && close(x.mass_scale, y.mass_scale)
+            && close(x.impulse_scale, y.impulse_scale)
+    }
+
+    /// The impulse of the weight of a mass of 0.5 kg (inverse 2) over one sub-step.
+    fn weight_impulse() -> f32 {
+        0.5 * crate::core::soft::LOAD_REFERENCE_ACCELERATION * H
+    }
+
+    #[test]
+    fn a_constraint_that_carried_four_times_its_weight_is_twice_as_stiff() {
+        let (mut contact, _, _) = constraint(-0.01, 0.5, 0.0);
+        contact.impulses[0].normal = 4.0 * weight_impulse();
+        contact.scale_by_load(&load_scaling(), 2.0, false);
+        assert!(near_softness(
+            contact.softness(),
+            Softness::new(60.0, 10.0, H)
+        ));
+        // Against a static body the same load gives twice that, as for every contact.
+        let (mut against, _, _) = constraint(-0.01, 0.5, 0.0);
+        against.impulses[0].normal = 4.0 * weight_impulse();
+        against.scale_by_load(&load_scaling(), 2.0, true);
+        assert!(near_softness(
+            against.softness(),
+            Softness::new(120.0, 10.0, H)
+        ));
+    }
+
+    #[test]
+    fn a_constraint_that_carried_nothing_or_its_own_weight_keeps_the_base_stiffness() {
+        let (mut empty, _, _) = constraint(-0.01, 0.5, 0.0);
+        empty.scale_by_load(&load_scaling(), 2.0, false);
+        assert!(near_softness(
+            empty.softness(),
+            Softness::new(30.0, 10.0, H)
+        ));
+        let (mut own, _, _) = constraint(-0.01, 0.5, 0.0);
+        own.impulses[0].normal = weight_impulse();
+        own.scale_by_load(&load_scaling(), 2.0, false);
+        assert!(near_softness(own.softness(), Softness::new(30.0, 10.0, H)));
+    }
+
+    #[test]
+    fn only_the_points_of_the_manifold_count_and_two_bodies_that_cannot_move_change_nothing() {
+        let (mut contact, _, _) = constraint(-0.01, 0.5, 0.0);
+        // One point is live; an impulse left in a slot past it is not carried.
+        contact.impulses[1].normal = 100.0 * weight_impulse();
+        contact.scale_by_load(&load_scaling(), 2.0, false);
+        assert!(near_softness(
+            contact.softness(),
+            Softness::new(30.0, 10.0, H)
+        ));
+        contact.impulses[0].normal = 4.0 * weight_impulse();
+        let before = contact.softness();
+        contact.scale_by_load(&load_scaling(), 0.0, false);
+        assert_eq!(contact.softness(), before);
     }
 }
