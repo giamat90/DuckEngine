@@ -835,6 +835,65 @@ mod tests {
             .collect()
     }
 
+    /// Sums of a solid with this area and volume whose faces leave `gap` of area vector open.
+    fn sums_with_gap(gap: f32) -> Sums {
+        Sums {
+            area_vector: Vec3::new(gap, 0.0, 0.0),
+            area: 100.0,
+            volume: 100.0,
+            ..Sums::default()
+        }
+    }
+
+    #[test]
+    fn faces_close_up_when_the_gap_is_small_against_both_the_area_and_the_volume() {
+        // Card 8-70: each of the two conditions of `is_closed` alone decides one of these cases.
+        // Against the area: 0.05 of 100 passes, 0.5 does not (the limit is 1e-3 of the area, 0.1),
+        // although 0.5 is far inside the volume condition (0.5 * 1 against 3 * 0.01 * 100 = 3).
+        assert!(sums_with_gap(0.05).is_closed(1.0));
+        assert!(!sums_with_gap(0.5).is_closed(1.0));
+        // Against the volume: the same small gap fails once the corners are far from the
+        // reference point (0.05 * 100 against 3).
+        assert!(!sums_with_gap(0.05).is_closed(100.0));
+    }
+
+    #[test]
+    fn two_faces_that_close_up_round_no_volume_are_refused() {
+        // Card 8-70: a flat square seen from both sides: the area vectors cancel and the volume
+        // is exactly zero. `Solid::of` refuses such points before this point, and two guards
+        // refuse the solid here: the volume test in `into_hull` and `Hull::is_valid` after it
+        // (so turning the first `>` into `>=` is an equivalent mutant: the second still refuses).
+        let square = [
+            Vec3::new(-1.0, -1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(-1.0, 1.0, 0.0),
+        ];
+        let mut corners = [Vec3::ZERO; MAX_HULL_VERTICES];
+        corners[..4].copy_from_slice(&square);
+        let up = Plane {
+            normal: Vec3::Z,
+            offset: 0.0,
+        };
+        let down = Plane {
+            normal: -Vec3::Z,
+            offset: 0.0,
+        };
+        let mut planes = [up; MAX_PLANES];
+        planes[1] = down;
+        let flat = Solid {
+            corners,
+            count: 4,
+            planes,
+            plane_count: 2,
+            tolerance: 1.0e-3,
+        };
+        assert_eq!(
+            flat.into_hull(Vec3::ZERO).err(),
+            Some(PhysicsError::InvalidShape)
+        );
+    }
+
     #[test]
     fn a_hull_that_was_built_can_always_be_drawn() {
         // Card 8-24: drawing works the faces out again from the stored corners, which must not
