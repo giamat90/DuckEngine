@@ -26,7 +26,7 @@ const MAX_PLANES: usize = 2 * MAX_HULL_VERTICES;
 const PLANE_TOLERANCE: f32 = 1.0e-5;
 /// The smallest area, as a fraction of the size squared, of three points that give a plane.
 const MIN_AREA: f32 = 1.0e-6;
-/// The same for the last attempt (card 9-39): the 14-slab hull of a model has faces whose corners
+/// The area limit of the last attempt (card 9-39): the 14-slab hull of a model has faces whose corners
 /// span less than [`MIN_AREA`]; without their planes the faces round them do not close. A smaller
 /// limit also gives planes through an edge and a point almost on it, which `drop_bare_planes` removes.
 const FINE_MIN_AREA: f32 = 1.0e-8;
@@ -200,8 +200,10 @@ struct Rules {
 
 /// The rules in the order they are tried: the plain ones, then those of a fold, then those of a fold
 /// with small faces (card 9-39). The last also takes a corner as on a face only within one tolerance
-/// of its plane: with two, a corner of the next face of a fold (planes 0.0035 radian apart) was
-/// counted on this one and the face grew by a share of the area that the closed-surface check refuses.
+/// of its plane: with two, a corner of the next face of a fold (planes a few thousandths of a radian
+/// apart) was counted on this one and the face grew by more area than the closed-surface check
+/// allows. The other uses of two tolerances (finding a corner, merging planes) are kept: a corner
+/// that is wrongly left off a face makes the check refuse the points, never accept a wrong hull.
 const ATTEMPTS: [Rules; 3] = [
     Rules {
         fold: false,
@@ -579,7 +581,9 @@ impl Solid {
 
     /// Takes the planes with fewer than three corners on them out. A face has three corners at least;
     /// a plane through an edge and a point almost on it (card 9-39) has every point on one side of
-    /// it and so looks like a face, but it is only an edge with a tilt.
+    /// it and so looks like a face, but it is only an edge with a tilt. Such a plane made
+    /// [`Solid::add_face`] refuse the points (it counts corners with the same reach), so for points
+    /// that were built before nothing is dropped and the hull is the same; only a refusal can change.
     fn drop_bare_planes(&mut self) {
         let all = self.planes;
         let has_a_face: [bool; MAX_PLANES] =
