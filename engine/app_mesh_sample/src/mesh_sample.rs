@@ -221,15 +221,19 @@ pub fn fit_for(mesh: &Mesh<'_>) -> Mat4 {
                 std::array::from_fn(|axis| high[axis].max(vertex.position[axis])),
             )
         });
+    // Half of each end, not half of the sum or of the difference: those overflow for huge
+    // coordinates.
     let centre = Vec3::new(
-        0.5 * (low[0] + high[0]),
-        0.5 * (low[1] + high[1]),
-        0.5 * (low[2] + high[2]),
+        0.5 * low[0] + 0.5 * high[0],
+        0.5 * low[1] + 0.5 * high[1],
+        0.5 * low[2] + 0.5 * high[2],
     );
     let half = (0..3)
-        .map(|axis| 0.5 * (high[axis] - low[axis]))
+        .map(|axis| 0.5 * high[axis] - 0.5 * low[axis])
         .fold(0.0_f32, f32::max);
-    let scale = if half > 0.0 { HALF_EDGE / half } else { 1.0 };
+    // No extent, or so small that the scale is infinite: the mesh is only moved.
+    let wanted = HALF_EDGE / half;
+    let scale = if wanted.is_finite() { wanted } else { 1.0 };
     Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-centre)
 }
 

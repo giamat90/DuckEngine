@@ -116,6 +116,29 @@ fn a_mesh_file_that_is_not_a_dmesh_fails_before_any_window() {
     assert_eq!(output.status.code(), Some(EXIT_FAILED));
 }
 
+#[test]
+fn a_mesh_path_that_is_a_folder_fails_before_any_window() {
+    let folder = std::env::temp_dir();
+    let output = run(&[
+        "--mesh",
+        folder.to_str().unwrap_or_default(),
+        "--frames",
+        "1",
+    ]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILED));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a file"));
+}
+
+#[test]
+fn a_file_larger_than_any_dmesh_is_refused_before_it_is_read() {
+    let file = TempFile::with("huge.dmesh", b"");
+    let opened = std::fs::OpenOptions::new().write(true).open(file.path());
+    assert!(opened.as_ref().is_ok_and(|f| f.set_len(200 << 20).is_ok()));
+    let output = run(&["--mesh", file.path(), "--frames", "1"]);
+    assert_eq!(output.status.code(), Some(EXIT_FAILED));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("too large"));
+}
+
 fn wide_mesh_frames(backend: &str, need: &str) {
     let bytes = support::grid_file(support::WIDE_SIDE, assets::dmesh::IndexType::U32);
     let file = TempFile::with("wide.dmesh", &bytes);

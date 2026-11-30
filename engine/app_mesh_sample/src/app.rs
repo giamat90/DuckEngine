@@ -11,7 +11,7 @@ use app_sprite_sample::args::{Args, Backend as Api};
 use app_sprite_sample::backend::Backend;
 use app_sprite_sample::cli::{RunError, RunReport};
 use app_sprite_sample::looping::{Step, count_frames};
-use assets::dmesh::Mesh;
+use assets::dmesh::{HEADER_LEN, MAX_INDICES, MAX_VERTICES, Mesh, VERTEX_STRIDE};
 use assets::dshd::Program;
 use platform::window::EventQueue;
 use render::desc::SurfaceDesc;
@@ -97,15 +97,30 @@ pub fn run(args: &Args) -> Result<RunReport, RunError> {
     run_with_mesh(args, None)
 }
 
+/// The most bytes a `dmesh` can hold: the header, the most vertices and the most 32-bit indices.
+const MAX_MESH_FILE: u64 = (HEADER_LEN + MAX_VERTICES * VERTEX_STRIDE + MAX_INDICES * 4) as u64;
+
+/// The bytes of the file at `path`, refused before they are read when the file is larger than any
+/// `dmesh` (or is not a file), so a wrong path cannot make the sample read without end.
+fn read_mesh_file(path: &Path) -> Result<Vec<u8>, RunError> {
+    let named = |reason: String| failed(format!("{}: {reason}", path.display()));
+    let meta = std::fs::metadata(path).map_err(|e| named(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(named("not a file".to_owned()));
+    }
+    if meta.len() > MAX_MESH_FILE {
+        return Err(named("too large for a dmesh".to_owned()));
+    }
+    std::fs::read(path).map_err(|e| named(e.to_string()))
+}
+
 /// [`run`] drawing the `dmesh` file at `mesh` (card 8-138) in place of the cube. The file is read
 /// and checked before any window or device is opened.
 ///
 /// # Errors
 /// [`RunError::Failed`] when the file cannot be read or is not a valid `dmesh`, then as [`run`].
 pub fn run_with_mesh(args: &Args, mesh: Option<&Path>) -> Result<RunReport, RunError> {
-    let bytes = mesh
-        .map(|path| std::fs::read(path).map_err(|e| failed(format!("{}: {e}", path.display()))))
-        .transpose()?;
+    let bytes = mesh.map(read_mesh_file).transpose()?;
     let parsed = bytes
         .as_deref()
         .map(|bytes| Mesh::parse(bytes).map_err(failed))

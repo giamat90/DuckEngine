@@ -8,7 +8,6 @@ use app_mesh_sample::{MESH_GLSL, MeshSample};
 use assets::dmesh::{self, IndexType as FileIndex, Mesh, Vertex};
 use assets::dshd::Program;
 use base::math::Vec3;
-use render::camera::PerspectiveCamera;
 use render::desc::{IndexType, SurfaceDesc};
 use render::device::IRenderDevice;
 use render::dump::dump;
@@ -138,20 +137,72 @@ fn a_mesh_with_no_extent_is_only_moved() {
 
 #[test]
 fn the_fitted_mesh_is_inside_the_view_at_every_turn() {
-    // The largest half side is a half edge, so a turned mesh stays within the radius of the cube's
-    // corners; the sample's camera sees well beyond that.
-    let camera: PerspectiveCamera =
-        app_mesh_sample::mesh_sample::camera_for(SIZE).unwrap_or_else(|_| unreachable!());
-    let corner_radius = 0.5 * 3.0_f32.sqrt();
+    // The fitted box is centred and its longest side is 1, so every point is within the corner
+    // radius of the cube from the origin, whatever the turn; the camera must see that far, up and
+    // down and (for the sample's aspect) to the sides, and the near plane must be in front of it.
+    // A window much taller than wide would clip the sides, the cube too.
+    let camera = app_mesh_sample::mesh_sample::camera_for(SIZE).unwrap_or_else(|_| unreachable!());
+    let (low, high) = fitted_box(&grid_file(NARROW_SIDE, FileIndex::U16));
+    let corner = |v: Vec3| v.length();
+    let radius = [
+        low,
+        high,
+        Vec3::new(low.x, 0.0, high.z),
+        Vec3::new(high.x, 0.0, low.z),
+    ]
+    .into_iter()
+    .map(corner)
+    .fold(0.0_f32, f32::max);
+    assert!(radius <= 0.5 * 3.0_f32.sqrt() + 1e-5, "{radius}");
     let distance = (camera.position - camera.target).length();
-    let visible_half_height = distance * (camera.fov_y * 0.5).tan();
+    let half_height = distance * (camera.fov_y * 0.5).tan();
     assert!(
-        corner_radius < visible_half_height,
-        "{corner_radius} {visible_half_height}"
+        radius < half_height.min(half_height * camera.aspect),
+        "{radius}"
     );
-    assert!(distance - corner_radius > camera.near);
+    assert!(distance - radius > camera.near);
+    assert!(distance + radius < camera.far);
 }
 
+/// A mesh of one triangle whose vertices are at the given positions.
+fn triangle_at(positions: [[f32; 3]; 3]) -> Vec<u8> {
+    let vertices = positions.map(|position| Vertex {
+        position,
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0, 0.0],
+    });
+    let mut bytes = vec![0u8; dmesh::encoded_len(3, 3, FileIndex::U16).unwrap_or(0)];
+    assert!(dmesh::encode_into(&mut bytes, &vertices, &[0, 1, 2], FileIndex::U16).is_ok());
+    bytes
+}
+
+fn all_finite(matrix: &base::math::Mat4) -> bool {
+    matrix
+        .cols
+        .iter()
+        .all(|c| [c.x, c.y, c.z, c.w].iter().all(|v| v.is_finite()))
+}
+
+#[test]
+fn a_mesh_of_huge_coordinates_is_fitted_without_overflow() {
+    let file = triangle_at([[-3.0e38, 0.0, 0.0], [3.0e38, 0.0, 0.0], [0.0, 1.0e38, 0.0]]);
+    let fit = fit_for(&parse(&file));
+    assert!(all_finite(&fit), "{fit:?}");
+    let (x, _) = on_screen_of(&fit, [3.0e38, 0.0, 0.0]);
+    assert!((x - 0.5).abs() < 1e-3, "{x}");
+}
+
+#[test]
+fn a_mesh_of_a_tiny_extent_is_fitted_without_a_poisoned_matrix() {
+    let file = triangle_at([[0.0, 0.0, 0.0], [1.0e-40, 0.0, 0.0], [0.0, 1.0e-40, 0.0]]);
+    assert!(all_finite(&fit_for(&parse(&file))));
+}
+
+/// `point` through the affine `matrix`, as its x and y.
+fn on_screen_of(matrix: &base::math::Mat4, point: [f32; 3]) -> (f32, f32) {
+    let p = matrix.transform_point3(Vec3::new(point[0], point[1], point[2]));
+    (p.x, p.y)
+}
 /// One triangle with 16-bit indices: smaller than the cube's 36 indices.
 fn triangle_file() -> Vec<u8> {
     let vertices = [Vertex::default(); 3];
