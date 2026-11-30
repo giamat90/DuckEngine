@@ -520,6 +520,7 @@ fn a_whip_of_eight_links_stays_together_and_finite_with_the_preset() -> Result<(
 #[test]
 fn a_bridge_of_planks_carries_a_heavy_box_with_the_preset_and_keeps_its_joints_close()
 -> Result<(), PhysicsError> {
+    // Why: card 8-65, `bridge_heavy_load_gap.rs` (the joint stiffness of the preset).
     // Measured, gap of the worst joint with a load of 100 times the density: six planks 0.58
     // (default) and 0.39 (preset); ten planks 0.20 (default) and 0.43 (preset: twice the
     // default, a finding of the card). The bounds are those of the preset.
