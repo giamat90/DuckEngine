@@ -96,8 +96,12 @@ impl Hull {
         for (slot, point) in shifted.iter_mut().zip(points) {
             *slot = *point - anchor;
         }
-        let solid = Solid::of(&shifted[..points.len()])?;
-        solid.into_hull(anchor)
+        let shifted = &shifted[..points.len()];
+        // The rules of a fold (card 9-38) are tried only when the plain ones refuse the points, so
+        // every set of points that was built before is built the same way.
+        Solid::of(shifted, false)
+            .and_then(|solid| solid.into_hull(anchor))
+            .or_else(|_| Solid::of(shifted, true).and_then(|solid| solid.into_hull(anchor)))
     }
 
     /// The corners, in the principal frame, the centre of mass at the origin.
@@ -180,6 +184,9 @@ struct Solid {
     planes: [Plane; MAX_PLANES],
     plane_count: usize,
     tolerance: f32,
+    /// Whether two planes that each have a point the other lacks stay two faces, and corners on an
+    /// edge are dropped (card 9-38). Off, the solid is built as it was before that card.
+    fold: bool,
 }
 
 /// The distance of the farthest of `corners` from `reference` (zero for no corner).
@@ -297,17 +304,18 @@ fn size_of(points: &[Vec3]) -> f32 {
 
 impl Solid {
     /// The solid of `points`, refused when they are thinner than [`MIN_THICKNESS`] of their size.
-    fn of(points: &[Vec3]) -> Result<Self, PhysicsError> {
-        Self::build(points, true)
+    /// With `fold` the rules for a fold of two nearly parallel faces are used (card 9-38).
+    fn of(points: &[Vec3], fold: bool) -> Result<Self, PhysicsError> {
+        Self::build(points, true, fold)
     }
 
     /// The solid of the stored corners of a hull that was already accepted, to draw it: the thickness
     /// limit is not applied again (the corners alone can measure thinner than all the points did).
     fn of_corners(corners: &[Vec3]) -> Result<Self, PhysicsError> {
-        Self::build(corners, false)
+        Self::build(corners, false, false)
     }
 
-    fn build(points: &[Vec3], refuse_thin: bool) -> Result<Self, PhysicsError> {
+    fn build(points: &[Vec3], refuse_thin: bool, fold: bool) -> Result<Self, PhysicsError> {
         let size = size_of(points);
         if size <= 0.0 {
             return Err(PhysicsError::InvalidShape);
@@ -326,6 +334,7 @@ impl Solid {
             }; MAX_PLANES],
             plane_count: 0,
             tolerance: (PLANE_TOLERANCE * size).min(THICKNESS_SHARE * thickness),
+            fold,
         };
         solid.find_planes(points, size)?;
         solid.find_corners(points)?;
@@ -394,9 +403,10 @@ impl Solid {
     /// on one line: the faces of a solid meet along an edge, a line, and never share more. (Comparing
     /// angles would merge the neighbouring faces of a thin plate; comparing the points on each plane
     /// would keep two planes that overlap on part of a face and count that part twice.)
-    /// Two planes that each have a point the other lacks are two faces even so (card 9-38): the two
-    /// faces of a thin fold share the points on their edge and one more that is within reach of both,
-    /// and merging them leaves a corner outside the plane that is kept.
+    /// With `fold`, two planes that each have a point the other lacks are two faces even so (card
+    /// 9-38): the two faces of a thin fold share the points on their edge and one more that is within
+    /// reach of both, and merging them leaves a corner outside the plane that is kept. Without it,
+    /// noisy planes of one face would be kept apart and counted twice, so it is the second attempt.
     fn same_face(&self, planes: (&Plane, &Plane), points: &[Vec3]) -> bool {
         if planes.0.normal.dot(planes.1.normal) <= 0.0 {
             return false;
@@ -405,7 +415,9 @@ impl Solid {
         let count = self.shared_points(planes, points, &mut shared);
         count >= 3
             && spans_a_plane(&shared[..count], 2.0 * self.tolerance)
-            && (count == self.members(planes.0, points) || count == self.members(planes.1, points))
+            && (!self.fold
+                || count == self.members(planes.0, points)
+                || count == self.members(planes.1, points))
     }
 
     /// How many of `points` are within reach of `plane`.
@@ -500,7 +512,9 @@ impl Solid {
         for point in points {
             self.consider_corner(*point)?;
         }
-        self.drop_edge_points();
+        if self.fold {
+            self.drop_edge_points();
+        }
         if self.count < 4 {
             return Err(PhysicsError::InvalidShape);
         }
@@ -936,6 +950,7 @@ mod tests {
             planes,
             plane_count: 2,
             tolerance: 1.0e-3,
+            fold: false,
         };
         assert_eq!(
             flat.into_hull(Vec3::ZERO).err(),
