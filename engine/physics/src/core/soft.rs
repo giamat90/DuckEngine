@@ -138,6 +138,48 @@ pub(crate) fn one_sided(total: &mut f32, state: (f32, f32, f32), sweep: &JointSw
     applied
 }
 
+/// The acceleration, in metres per second squared, that the load of a contact is measured against
+/// when contacts follow their load (card 8-56): the standard gravity. It is a constant of the solver
+/// and not the gravity of the world, so that a world without gravity scales by what its contacts
+/// carry and not by nothing.
+pub(crate) const LOAD_REFERENCE_ACCELERATION: f32 = 9.806_65;
+
+/// How the stiffness of a contact follows the load it carried in the last step (card 8-56).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LoadScaling {
+    /// Stiffness of a contact between two dynamic bodies that carried no more than its own weight.
+    pub hertz: f32,
+    /// The most stiffness a contact may have: a quarter of the sub-step rate.
+    pub cap: f32,
+    pub damping_ratio: f32,
+    /// The sub-step length.
+    pub h: f32,
+}
+
+impl LoadScaling {
+    /// The load of a contact: the normal impulse it carried in one sub-step, as a multiple of the
+    /// impulse of the weight of its effective mass (one over `inverse_mass_sum`) in the same time.
+    pub(crate) fn load(&self, carried: f32, inverse_mass_sum: f32) -> f32 {
+        carried * inverse_mass_sum / (LOAD_REFERENCE_ACCELERATION * self.h)
+    }
+
+    /// The softness of a contact that carried `load`: the stiffness grows with its square root
+    /// (a spring that gives way by the same share of its own weight under `n` times the load needs
+    /// `n` times the stiffness, which is `sqrt(n)` times the frequency), up to the cap, and is
+    /// doubled against a static body as for every contact. A load of one or less, or not a number,
+    /// leaves the base stiffness. A square root is correctly rounded by IEEE 754, so the result is
+    /// the same on every platform.
+    pub(crate) fn softness(&self, load: f32, against_static: bool) -> Softness {
+        let hertz = (self.hertz * load.max(1.0).sqrt()).min(self.cap);
+        let hertz = if against_static {
+            STATIC_STIFFNESS_FACTOR * hertz
+        } else {
+            hertz
+        };
+        Softness::new(hertz, self.damping_ratio, self.h)
+    }
+}
+
 #[cfg(test)]
 #[expect(
     clippy::float_cmp,
@@ -298,5 +340,59 @@ mod tests {
         let applied = one_sided(&mut total, (2.0, -0.5, -2.0), &joint_sweep(true));
         assert_eq!(applied, 6.75);
         assert_eq!(total, 7.75);
+    }
+
+    fn scaling() -> LoadScaling {
+        LoadScaling {
+            hertz: 30.0,
+            cap: 120.0,
+            damping_ratio: 10.0,
+            h: H,
+        }
+    }
+
+    #[test]
+    fn a_contact_that_carries_its_own_weight_has_a_load_of_one() {
+        // Two bodies of 1 kg and 3 kg: inverse masses 1 and 1/3, effective mass 0.75 kg.
+        let inverse_sum = 1.0 + 1.0 / 3.0;
+        let weight_impulse = 0.75 * LOAD_REFERENCE_ACCELERATION * H;
+        let load = scaling().load(weight_impulse, inverse_sum);
+        assert!((load - 1.0).abs() < 1.0e-5, "{load}");
+        assert_eq!(scaling().load(0.0, inverse_sum), 0.0);
+        let double = scaling().load(2.0 * weight_impulse, inverse_sum);
+        assert!((double - 2.0).abs() < 1.0e-5, "{double}");
+    }
+
+    #[test]
+    fn the_stiffness_grows_with_the_square_root_of_the_load_up_to_the_cap() {
+        let at = |load| scaling().softness(load, false);
+        assert_eq!(at(1.0), Softness::new(30.0, 10.0, H));
+        assert_eq!(at(4.0), Softness::new(60.0, 10.0, H));
+        assert_eq!(at(9.0), Softness::new(90.0, 10.0, H));
+        assert_eq!(at(16.0), Softness::new(120.0, 10.0, H));
+        assert_eq!(at(1000.0), Softness::new(120.0, 10.0, H), "capped");
+        assert_eq!(at(f32::INFINITY), Softness::new(120.0, 10.0, H));
+    }
+
+    #[test]
+    fn a_load_of_one_or_less_or_not_a_number_leaves_the_base_stiffness() {
+        let base = Softness::new(30.0, 10.0, H);
+        for load in [0.0, 0.5, 1.0, f32::NAN, -3.0] {
+            assert_eq!(scaling().softness(load, false), base, "{load}");
+        }
+    }
+
+    #[test]
+    fn the_reference_acceleration_is_the_standard_gravity_of_the_3d_world() {
+        // A copy on purpose (a world without gravity still scales by what its contacts carry).
+        assert_eq!(LOAD_REFERENCE_ACCELERATION, -crate::d3::STANDARD_GRAVITY.y);
+    }
+
+    #[test]
+    fn against_a_static_body_the_stiffness_is_doubled_after_the_cap() {
+        let at = |load| scaling().softness(load, true);
+        assert_eq!(at(1.0), Softness::new(60.0, 10.0, H));
+        assert_eq!(at(4.0), Softness::new(120.0, 10.0, H));
+        assert_eq!(at(1000.0), Softness::new(240.0, 10.0, H));
     }
 }

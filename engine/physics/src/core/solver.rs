@@ -110,6 +110,16 @@ pub struct SolverConfig {
     /// tumbles as a real one does (a box spun about its middle axis flips); with it off the
     /// angular velocity is kept, as before. 2D has no such term and ignores this.
     pub gyroscopic: bool,
+    /// Whether a 3D contact is stiffer the more load it carried in the last step (card 8-56),
+    /// `false` by default. With the option on, a contact between two dynamic bodies that carried
+    /// `n` times the weight of its effective mass (at the standard gravity, for one sub-step) is
+    /// `sqrt(n)` times as stiff as [`SolverConfig::contact_hertz`] up to the cap of a quarter of the
+    /// sub-step rate, and then twice that against a static body, as for every contact; a contact that carried no
+    /// more than its own weight is as stiff as before. The contacts that carry a heavy top are the
+    /// ones of the column under it, whose two bodies have a mass ratio of about one, which is why
+    /// the stiffness follows the load and not the mass ratio. Costs one square root per contact
+    /// per step. 2D ignores this.
+    pub load_scaled_contacts: bool,
 }
 
 impl SolverConfig {
@@ -125,6 +135,7 @@ impl SolverConfig {
         joint_hertz: DEFAULT_JOINT_HERTZ,
         joint_damping_ratio: DEFAULT_JOINT_DAMPING_RATIO,
         gyroscopic: false,
+        load_scaled_contacts: false,
     };
 
     /// Stiffer contacts for stacks that carry a heavy body (card 8-54): eight sub-steps, two relax
