@@ -36,7 +36,7 @@ The volume ratio is the volume of the reduced hull divided by the volume of the 
 
 | item | result |
 |---|---|
-| exact hull of at most 32 corners | 55 of 153 models; 27 of these have more than 64 points (the same number as the 27 models of card 9-2 that build as they come, by coincidence: they are different sets), so the exact hull alone makes them buildable. `Hull::new` built all 55, including `platform-overhang`, which it refuses when given its 48 points (card 9-14) |
+| exact hull of at most 32 corners | 55 of 153 models; 27 of these have more than 64 points (the same number as the 27 models of card 9-2 that build as they come, by coincidence: they are different sets), so the exact hull alone makes them buildable. `Hull::new` built all 55, including `platform-overhang`, which it refuses when given its 48 points (card 9-38) |
 | exact hull of more than 32 corners | 98 of 153: 33 at least, median 48, up to 137 (the characters) |
 | inner, on those 98 | all build in `Hull::new` (all 153 files of the method). Volume lost: median 0.0076, 90th percentile 0.0376, worst 0.0823; 38 models lose more than 0.01 and 5 more than 0.05 |
 | outer, on those 98 | 149 of 153 files build; four valid results are refused as `InvalidShape` (31 or 32 corners: `block-grass-overhang-large-slope-narrow`, `block-snow-corner-overhang-low`, `block-snow-corner-overhang`, `flowers-tall`). Volume gained: median 0.0122, 90th percentile 0.0606, worst 0.1405; 59 models gain more than 0.01 and 12 more than 0.05. Every point of the model lies inside the result to within one billionth of the model's size |
@@ -44,12 +44,12 @@ The volume ratio is the volume of the reduced hull divided by the volume of the 
 | thinness | the thinnest model (`ladder-long`) is 0.05 as thick as it is wide (its principal-axis widths), about a thousand times the thickness the hull builder refuses (compared by the constants, not by running a thin hull); the thin-hull limit did not matter for any reduced hull of this pack |
 | time | the script took 498 seconds for all 153 models and all methods together (27 seconds for the slowest model); the plane-removal search is probably the larger part, but the cost of each method alone was not measured, and a Python script says little about a Rust tool |
 
-Why the outer method refuses four of its own results and the slab method one is not known; they are valid convex solids of 22 to 32 corners, the same kind of refusal as the overhang of card 9-14, so card 9-14 now holds six refused inputs instead of one.
+Why the outer method refuses four of its own results and the slab method one is not known; they are valid convex solids of 22 to 32 corners, the same kind of refusal as the overhang of card 9-38, so card 9-38 now holds six refused inputs instead of one.
 
 ## 3. What this means for the tool
 
 1. **Always compute the exact hull of the file's points first.** For 55 models that is the whole job and it loses nothing. It needs a convex hull routine that takes any number of points; `Hull::new` cannot do it (at most 64 points in), so the tool needs its own, and its size was not estimated here.
-2. **For the other 98 an approximation is unavoidable** (the physics core keeps 32 corners), and the choice is between a hull inside the model and a hull outside it. The inner hull loses volume (the model is a little smaller than it looks, bodies overlap the picture by a small amount), the outer hull gains it (bodies rest a little above the surface). The measured sizes are similar (median under 0.013 either way, worst 0.08 inside and 0.14 outside); the inner hull built in every case and the outer hull did not in four. That advantage is conditional: the four refusals look like a defect of `Hull::new` (the family of card 9-14), not a property of the method, so if card 9-14 is fixed the outer hull builds too. What remains is the choice between a hull inside the model (it builds, but is smaller than the picture, so bodies sink into the visible surface a little and a fast body can pass through a thin part: tunnelling was not measured) and one outside it (nothing sinks, bodies rest a little above the surface).
+2. **For the other 98 an approximation is unavoidable** (the physics core keeps 32 corners), and the choice is between a hull inside the model and a hull outside it. The inner hull loses volume (the model is a little smaller than it looks, bodies overlap the picture by a small amount), the outer hull gains it (bodies rest a little above the surface). The measured sizes are similar (median under 0.013 either way, worst 0.08 inside and 0.14 outside); the inner hull built in every case and the outer hull did not in four. That advantage is conditional: the four refusals look like a defect of `Hull::new` (the family of card 9-38), not a property of the method, so if card 9-38 is fixed the outer hull builds too. What remains is the choice between a hull inside the model (it builds, but is smaller than the picture, so bodies sink into the visible surface a little and a fast body can pass through a thin part: tunnelling was not measured) and one outside it (nothing sinks, bodies rest a little above the surface).
 3. **One hull per model.** A concave model (the tree, a character, a ladder) gets one convex hull that fills its hollows. The physics core has no compound shape (a body has one shape), so splitting a model into several hulls (convex decomposition, for example V-HACD in other engines: general knowledge, not measured here) is not a tool step but a feature of the physics API. It is out of scope here and was not measured.
 
 ## 4. Recommendation and choices for the owner
@@ -58,12 +58,12 @@ Why the outer method refuses four of its own results and the slab method one is 
 
 | # | Choice | Options | Recommendation |
 |---|---|---|---|
-| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit when card 9-14 is fixed, since the outer hull then builds too |
+| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit when card 9-38 is fixed, since the outer hull then builds too |
 | H2 | A limit on the volume change | report the change per model; refuse a model whose change passes a value the owner sets; none | report it, no refusal |
 | H3 | Where the hull routine lives | own convex hull in the tool (no dependency); a crate | own, as the format code is |
 | H4 | A hull made by hand for a model | the tool reads a second file (a hand-made hull) when it exists; or never | not now |
 
-Cards: the tool is a new card after the choice (the follow-up of this note); card 9-14 holds the refused valid inputs.
+Cards: the tool is a new card after the choice (the follow-up of this note); card 9-38 holds the refused valid inputs.
 
 ## 5. Not verified
 
