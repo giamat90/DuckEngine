@@ -83,3 +83,71 @@ fn the_points_of_the_plane_removal_hull_build() -> Result<(), PhysicsError> {
     assert!(hull.vertices().len() >= 4);
     Ok(())
 }
+
+// Inputs that pin which rules each attempt uses (found by a differential fuzz of the reviewer's kind:
+// a wedge of two nearly parallel faces and thin plates, offset from the origin, with noise of a
+// few units of one hundred-thousandth). Each is a valid convex solid (its volume equals that of the
+// exact hull to a few millionths) and is built with the number of corners below by the rules of
+// the third attempt; a change of the reach or the area limit of any attempt refuses it or changes
+// the corner count.
+
+const NOISY_WEDGE: [Vec3; 12] = [
+    Vec3::new(-17.120_314, -33.381_428, 42.220_226),
+    Vec3::new(-17.120_275, -33.381_447, 43.220_215),
+    Vec3::new(-17.120_275, -31.381_422, 42.204_742),
+    Vec3::new(-17.120_285, -31.381_422, 43.204_723),
+    Vec3::new(-15.120_316, -33.381_454, 42.220_17),
+    Vec3::new(-15.120_31, -33.381_44, 43.2202),
+    Vec3::new(-15.120_301, -31.381_41, 42.235_65),
+    Vec3::new(-15.1203, -31.381_435, 43.235_657),
+    Vec3::new(-15.170_575, -33.331_158, 42.219_784),
+    Vec3::new(-17.120_325, -32.713_48, 42.881_08),
+    Vec3::new(-17.120_29, -33.348_557, 43.219_917),
+    Vec3::new(-16.067_837, -32.433_865, 43.212_85),
+];
+
+const NOISY_PLATE_OF_9: [Vec3; 9] = [
+    Vec3::new(35.745_407, 0.902_456_5, -16.325_554),
+    Vec3::new(35.745_396, 0.902_468_9, -16.315_607),
+    Vec3::new(35.745_37, 2.902_492_5, -16.325_563),
+    Vec3::new(35.745_407, 2.902_468, -16.315_59),
+    Vec3::new(37.7454, 0.902_488_2, -16.325_556),
+    Vec3::new(37.745_365, 0.902_502, -16.315_563),
+    Vec3::new(37.7454, 2.902_503, -16.325_544),
+    Vec3::new(37.745_37, 2.902_486_8, -16.315_59),
+    Vec3::new(35.745_388, 2.902_485_4, -16.316_998),
+];
+
+const NOISY_PLATE_OF_10: [Vec3; 10] = [
+    Vec3::new(14.537_056, -42.123, 2.845_451),
+    Vec3::new(14.537_053, -42.122_997, 2.859_981_5),
+    Vec3::new(14.537_052, -40.122_993, 2.845_452_5),
+    Vec3::new(14.537_058, -40.122_997, 2.859_985_8),
+    Vec3::new(16.537_052, -42.122_997, 2.845_449),
+    Vec3::new(16.537_056, -42.123, 2.859_990_1),
+    Vec3::new(16.537_062, -40.122_997, 2.845_452),
+    Vec3::new(16.537_054, -40.122_997, 2.859_987_5),
+    Vec3::new(16.537_056, -42.122_997, 2.847_177_3),
+    Vec3::new(16.537_054, -40.122_993, 2.859_986_5),
+];
+
+#[test]
+fn a_noisy_wedge_of_12_points_builds_with_10_corners() -> Result<(), PhysicsError> {
+    let hull = Hull::new(&NOISY_WEDGE)?;
+    assert_eq!(hull.vertices().len(), 10);
+    Ok(())
+}
+
+#[test]
+fn a_noisy_plate_of_9_points_builds_with_8_corners() -> Result<(), PhysicsError> {
+    let hull = Hull::new(&NOISY_PLATE_OF_9)?;
+    assert_eq!(hull.vertices().len(), 8);
+    Ok(())
+}
+
+#[test]
+fn a_noisy_plate_of_10_points_builds_with_8_corners() -> Result<(), PhysicsError> {
+    let hull = Hull::new(&NOISY_PLATE_OF_10)?;
+    assert_eq!(hull.vertices().len(), 8);
+    Ok(())
+}
