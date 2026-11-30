@@ -58,12 +58,12 @@ Why the outer method refuses four of its own results and the slab method one is 
 
 | # | Choice | Options | Recommendation |
 |---|---|---|---|
-| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit when card 9-39 is fixed (9-38 cleared three of the four outer refusals), since the outer hull then builds too |
+| H1 | The reduction for models over 32 corners | inner greedy; outer plane removal; box only | inner greedy now; revisit now that card 9-39 is done (9-38 cleared three of the four outer refusals, 9-39 the last one), since the outer hull builds too |
 | H2 | A limit on the volume change | report the change per model; refuse a model whose change passes a value the owner sets; none | report it, no refusal |
 | H3 | Where the hull routine lives | own convex hull in the tool (no dependency); a crate | own, as the format code is |
 | H4 | A hull made by hand for a model | the tool reads a second file (a hand-made hull) when it exists; or never | not now |
 
-Cards: the tool is a new card after the choice (the follow-up of this note); card 9-38 held the refused valid inputs and fixed four of the six; card 9-39 holds the other two.
+Cards: the tool is a new card after the choice (the follow-up of this note); card 9-38 held the refused valid inputs and fixed four of the six; card 9-39 fixed the other two, so all 153 models build in every reduction.
 
 ## 5. Not verified
 

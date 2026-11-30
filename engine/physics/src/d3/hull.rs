@@ -26,6 +26,10 @@ const MAX_PLANES: usize = 2 * MAX_HULL_VERTICES;
 const PLANE_TOLERANCE: f32 = 1.0e-5;
 /// The smallest area, as a fraction of the size squared, of three points that give a plane.
 const MIN_AREA: f32 = 1.0e-6;
+/// The area limit of the last attempt (card 9-39): the 14-slab hull of a model has faces whose corners
+/// span less than [`MIN_AREA`]; without their planes the faces round them do not close. A smaller
+/// limit also gives planes through an edge and a point almost on it, which `drop_bare_planes` removes.
+const FINE_MIN_AREA: f32 = 1.0e-8;
 /// How far, as a fraction of the size of the corners, a corner may be from the straight segment
 /// between two others and still count as on it (card 9-38): a few units of the rounding of an `f32`
 /// coordinate. It is not the plane tolerance: a real corner of a nearly flat fold bulges from its
@@ -97,11 +101,14 @@ impl Hull {
             *slot = *point - anchor;
         }
         let shifted = &shifted[..points.len()];
-        // The rules of a fold (card 9-38) are tried only when the plain ones refuse the points, so
-        // every set of points that was built before is built the same way.
-        Solid::of(shifted, false)
-            .and_then(|solid| solid.into_hull(anchor))
-            .or_else(|_| Solid::of(shifted, true).and_then(|solid| solid.into_hull(anchor)))
+        // The rules of a fold (card 9-38) and then those for small faces (card 9-39) are tried only
+        // when the plain ones refuse the points, so every set of points that was built before is
+        // built the same way.
+        ATTEMPTS
+            .iter()
+            .map(|rules| Solid::of(shifted, *rules).and_then(|solid| solid.into_hull(anchor)))
+            .find(Result::is_ok)
+            .unwrap_or(Err(PhysicsError::InvalidShape))
     }
 
     /// The corners, in the principal frame, the centre of mass at the origin.
@@ -177,6 +184,44 @@ impl Plane {
     }
 }
 
+/// How a solid is built from points: what the plain rules took for one face, and which triples of
+/// points may give a plane.
+#[derive(Clone, Copy)]
+struct Rules {
+    /// Two planes that each have a point the other lacks stay two faces, and corners on an edge are
+    /// dropped (card 9-38).
+    fold: bool,
+    /// The smallest area of a triple of points, as a fraction of the size squared.
+    min_area: f32,
+    /// How far from a plane, in plane tolerances, a corner is still on the face of that plane
+    /// (a face's corners, [`Solid::corners_on`], the polygon of a face).
+    reach: f32,
+}
+
+/// The rules in the order they are tried: the plain ones, then those of a fold, then those of a fold
+/// with small faces (card 9-39). The last also takes a corner as on a face only within one tolerance
+/// of its plane: with two, a corner of the next face of a fold (planes a few thousandths of a radian
+/// apart) was counted on this one and the face grew by more area than the closed-surface check
+/// allows. The other uses of two tolerances (finding a corner, merging planes) are kept: a corner
+/// that is wrongly left off a face makes the check refuse the points, never accept a wrong hull.
+const ATTEMPTS: [Rules; 3] = [
+    Rules {
+        fold: false,
+        min_area: MIN_AREA,
+        reach: 2.0,
+    },
+    Rules {
+        fold: true,
+        min_area: MIN_AREA,
+        reach: 2.0,
+    },
+    Rules {
+        fold: true,
+        min_area: FINE_MIN_AREA,
+        reach: 1.0,
+    },
+];
+
 /// The corners of the solid and its face planes, still in the frame the points were given in.
 struct Solid {
     corners: [Vec3; MAX_HULL_VERTICES],
@@ -184,9 +229,8 @@ struct Solid {
     planes: [Plane; MAX_PLANES],
     plane_count: usize,
     tolerance: f32,
-    /// Whether two planes that each have a point the other lacks stay two faces, and corners on an
-    /// edge are dropped (card 9-38). Off, the solid is built as it was before that card.
-    fold: bool,
+    /// The rules the solid is built by; the plain ones build it as before cards 9-38 and 9-39.
+    rules: Rules,
 }
 
 /// The distance of the farthest of `corners` from `reference` (zero for no corner).
@@ -304,18 +348,17 @@ fn size_of(points: &[Vec3]) -> f32 {
 
 impl Solid {
     /// The solid of `points`, refused when they are thinner than [`MIN_THICKNESS`] of their size.
-    /// With `fold` the rules for a fold of two nearly parallel faces are used (card 9-38).
-    fn of(points: &[Vec3], fold: bool) -> Result<Self, PhysicsError> {
-        Self::build(points, true, fold)
+    fn of(points: &[Vec3], rules: Rules) -> Result<Self, PhysicsError> {
+        Self::build(points, true, rules)
     }
 
     /// The solid of the stored corners of a hull that was already accepted, to draw it: the thickness
     /// limit is not applied again (the corners alone can measure thinner than all the points did).
     fn of_corners(corners: &[Vec3]) -> Result<Self, PhysicsError> {
-        Self::build(corners, false, false)
+        Self::build(corners, false, ATTEMPTS[0])
     }
 
-    fn build(points: &[Vec3], refuse_thin: bool, fold: bool) -> Result<Self, PhysicsError> {
+    fn build(points: &[Vec3], refuse_thin: bool, rules: Rules) -> Result<Self, PhysicsError> {
         let size = size_of(points);
         if size <= 0.0 {
             return Err(PhysicsError::InvalidShape);
@@ -334,7 +377,7 @@ impl Solid {
             }; MAX_PLANES],
             plane_count: 0,
             tolerance: (PLANE_TOLERANCE * size).min(THICKNESS_SHARE * thickness),
-            fold,
+            rules,
         };
         solid.find_planes(points, size)?;
         solid.find_corners(points)?;
@@ -353,7 +396,7 @@ impl Solid {
         let cross = (points[j] - points[i]).cross(points[k] - points[i]);
         let Some(normal) = cross
             .normalized()
-            .filter(|_| cross.length() > MIN_AREA * size * size)
+            .filter(|_| cross.length() > self.rules.min_area * size * size)
         else {
             return Ok(None);
         };
@@ -415,7 +458,7 @@ impl Solid {
         let count = self.shared_points(planes, points, &mut shared);
         count >= 3
             && spans_a_plane(&shared[..count], 2.0 * self.tolerance)
-            && (!self.fold
+            && (!self.rules.fold
                 || count == self.members(planes.0, points)
                 || count == self.members(planes.1, points))
     }
@@ -512,8 +555,9 @@ impl Solid {
         for point in points {
             self.consider_corner(*point)?;
         }
-        if self.fold {
+        if self.rules.fold {
             self.drop_edge_points();
+            self.drop_bare_planes();
         }
         if self.count < 4 {
             return Err(PhysicsError::InvalidShape);
@@ -535,6 +579,32 @@ impl Solid {
         self.count = kept;
     }
 
+    /// Takes the planes with fewer than three corners on them out. A face has three corners at least;
+    /// a plane through an edge and a point almost on it (card 9-39) has every point on one side of
+    /// it and so looks like a face, but it is only an edge with a tilt. Such a plane made
+    /// [`Solid::add_face`] refuse the points (it counts corners with the same reach), so for points
+    /// that were built before nothing is dropped and the hull is the same; only a refusal can change.
+    fn drop_bare_planes(&mut self) {
+        let all = self.planes;
+        let has_a_face: [bool; MAX_PLANES] =
+            std::array::from_fn(|i| i < self.plane_count && self.corners_on(&all[i]) >= 3);
+        let mut kept = 0;
+        for index in (0..self.plane_count).filter(|i| has_a_face[*i]) {
+            self.planes[kept] = all[index];
+            kept += 1;
+        }
+        self.plane_count = kept;
+    }
+
+    /// How many of the corners are within reach of `plane`.
+    fn corners_on(&self, plane: &Plane) -> usize {
+        let reach = self.rules.reach * self.tolerance;
+        self.corners[..self.count]
+            .iter()
+            .filter(|corner| plane.gap(**corner).abs() <= reach)
+            .count()
+    }
+
     fn mean(&self) -> Vec3 {
         let sum = self.corners[..self.count]
             .iter()
@@ -544,7 +614,7 @@ impl Solid {
 
     /// The corners of the face on `plane`, in order round it as seen from outside.
     fn face_polygon(&self, plane: &Plane, out: &mut [Vec3; MAX_HULL_VERTICES]) -> usize {
-        let reach = 2.0 * self.tolerance;
+        let reach = self.rules.reach * self.tolerance;
         let on_plane = self.corners[..self.count]
             .iter()
             .filter(|corner| plane.gap(**corner).abs() <= reach);
@@ -950,7 +1020,7 @@ mod tests {
             planes,
             plane_count: 2,
             tolerance: 1.0e-3,
-            fold: false,
+            rules: ATTEMPTS[0],
         };
         assert_eq!(
             flat.into_hull(Vec3::ZERO).err(),
