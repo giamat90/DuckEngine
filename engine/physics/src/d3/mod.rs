@@ -107,8 +107,10 @@ impl Quantity for Quat {
     }
 }
 
-/// The inverse inertia tensor is diagonal in the body frame (the principal axes of all three shapes
-/// coincide with the local axes): this is the world-space product `R diag(inv) R^T torque`.
+/// The inverse inertia tensor is diagonal on the principal axes of the body: this is the
+/// world-space product `R diag(inv) R^T torque`, where `rot` is the orientation of those axes (the
+/// body orientation turned by its inertia frame, card 8-72; the body orientation itself for the
+/// shapes of this crate, whose principal axes are the local axes).
 fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
     let local = rot.conjugate().rotate(torque);
     rot.rotate(Vec3::new(inv.x * local.x, inv.y * local.y, inv.z * local.z))
@@ -148,6 +150,21 @@ impl Dim for D3 {
         )
         .normalized()
         .unwrap_or(rot)
+    }
+
+    fn principal_rotation(rot: Quat, frame: Quat) -> Quat {
+        rot * frame
+    }
+
+    fn is_default_frame(frame: Quat) -> bool {
+        [frame.x, frame.y, frame.z, frame.w].map(f32::to_bits)
+            == [
+                Quat::IDENTITY.x,
+                Quat::IDENTITY.y,
+                Quat::IDENTITY.z,
+                Quat::IDENTITY.w,
+            ]
+            .map(f32::to_bits)
     }
 
     fn gyroscopic_spin(rot: Quat, inv_inertia: Vec3, spin: Vec3, dt: f32) -> Vec3 {

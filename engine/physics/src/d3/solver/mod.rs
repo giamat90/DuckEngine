@@ -34,6 +34,19 @@ mod prepare_run;
 mod stage;
 mod warm;
 
+/// Gives one contact the softness of the load it carried, from the two bodies it joins.
+fn scale_one(constraint: &mut Constraint, bodies: &[SolverBody], scaling: &LoadScaling) {
+    let ends = (
+        bodies.get(constraint.shape.a),
+        bodies.get(constraint.shape.b),
+    );
+    if let (Some(first), Some(second)) = ends {
+        let against_static = first.is_static() || second.is_static();
+        let inverse_mass_sum = first.inv_mass + second.inv_mass;
+        constraint.scale_by_load(scaling, inverse_mass_sum, against_static);
+    }
+}
+
 #[cfg(test)]
 mod colouring_tests;
 
@@ -45,7 +58,8 @@ use self::stage::{ChunkOut, ColourJob, make_outputs, scatter};
 use self::warm::WarmCache;
 use crate::core::cells::index_u32;
 use crate::core::soft::{
-    HERTZ_LIMIT_FRACTION, JointSweep, STATIC_STIFFNESS_FACTOR, Softness, Sweep, rigid_softness,
+    HERTZ_LIMIT_FRACTION, JointSweep, LoadScaling, STATIC_STIFFNESS_FACTOR, Softness, Sweep,
+    rigid_softness,
 };
 use crate::core::{
     Body, BodyKind, Colouring, ConstraintEnds, ContactManifold, ContactSolver, JointEntry, Motion,
@@ -494,8 +508,25 @@ impl Solver3 {
             self.add_constraints(&context, contacts);
         }
         self.members = members;
+        if self.config.load_scaled_contacts {
+            self.scale_by_load(terms.h);
+        }
         for entry in joints {
             self.add_joint(&context, entry);
+        }
+    }
+
+    /// Gives every contact the softness of the load it carried in the last step (card 8-56).
+    fn scale_by_load(&mut self, h: f32) {
+        let scaling = LoadScaling {
+            hertz: self.config.contact_hertz,
+            cap: HERTZ_LIMIT_FRACTION / h,
+            damping_ratio: self.config.contact_damping_ratio,
+            h,
+        };
+        let bodies = &self.bodies;
+        for constraint in &mut self.constraints {
+            scale_one(constraint, bodies, &scaling);
         }
     }
 

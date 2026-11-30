@@ -1,12 +1,24 @@
-//! The command line: `assetc [--srgb] [--no-mips] <input> <output>`.
+//! The command line: `assetc [--srgb] [--no-mips] <image> <output.dtex>` or
+//! `assetc <input.obj> <output.dmesh>`; the extension of the output picks the conversion.
 
 use crate::ConvertError;
 use crate::convert::{Options, convert};
+use crate::mesh::convert_obj;
 use core::fmt;
 use std::fs;
 
 /// Usage text printed on a wrong command line.
-pub const USAGE: &str = "usage: assetc [--srgb] [--no-mips] <input.ppm|input.pam> <output.dtex>";
+pub const USAGE: &str = "usage: assetc [--srgb] [--no-mips] <input.ppm|input.pam> <output.dtex> | assetc <input.obj> <output.dmesh>";
+
+/// The extension of an output that asks for a mesh conversion.
+const MESH_EXTENSION: &str = "dmesh";
+
+/// Whether `output` asks for a mesh conversion (its extension, in any case).
+fn is_mesh_output(output: &str) -> bool {
+    std::path::Path::new(output)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(MESH_EXTENSION))
+}
 
 /// Why a run failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,10 +62,7 @@ pub struct Args {
 /// # Errors
 /// [`CliError::Usage`] for an unknown flag or a count of paths other than two.
 pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
-    let mut options = Options {
-        srgb: false,
-        mips: true,
-    };
+    let mut options = Options::DEFAULT;
     let mut paths = Vec::new();
     for arg in args {
         match arg.as_str() {
@@ -79,8 +88,17 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
 /// See [`CliError`].
 pub fn run(args: &[String]) -> Result<(), CliError> {
     let args = parse_args(args)?;
+    let mesh = is_mesh_output(&args.output);
+    if mesh && args.options != Options::DEFAULT {
+        return Err(CliError::Usage);
+    }
     let source = fs::read(&args.input).map_err(|_| CliError::Read)?;
-    let converted = convert(&source, args.options).map_err(CliError::Convert)?;
+    let converted = if mesh {
+        convert_obj(&source)
+    } else {
+        convert(&source, args.options)
+    }
+    .map_err(CliError::Convert)?;
     fs::write(&args.output, converted).map_err(|_| CliError::Write)
 }
 
