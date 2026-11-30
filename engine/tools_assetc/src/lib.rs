@@ -1,4 +1,5 @@
-//! `assetc`, the offline asset converter (tier T2, dev-time only): source images in, `dtex` out.
+//! `assetc`, the offline asset converter (tier T2, dev-time only): source images in, `dtex` out;
+//! Wavefront OBJ meshes in, `dmesh` out (`obj`, `mesh`).
 //!
 //! The shipped runtime never links this crate. Source formats in this version: binary PPM (`P6`)
 //! and PAM (`P7`, RGB or `RGB_ALPHA`, 8 bits). PNG needs an image-decoding crate and a
@@ -6,9 +7,12 @@
 
 pub mod cli;
 pub mod convert;
+pub mod mesh;
 pub mod mips;
+pub mod obj;
 pub mod pnm;
 
+use assets::dmesh::DmeshError;
 use assets::dtex::DtexError;
 use core::fmt;
 
@@ -27,6 +31,12 @@ pub enum ConvertError {
     BadPixelData,
     /// The `dtex` writer refused the result.
     Dtex(DtexError),
+    /// A malformed statement in an OBJ file, at this 1-based line.
+    MeshSyntax(usize),
+    /// The OBJ file has no faces.
+    NoTriangles,
+    /// The `dmesh` writer refused the result.
+    Dmesh(DmeshError),
 }
 
 impl fmt::Display for ConvertError {
@@ -38,11 +48,20 @@ impl fmt::Display for ConvertError {
             Self::BadDimensions => f.write_str("image width or height is zero or too large"),
             Self::BadPixelData => f.write_str("pixel data length does not match the header"),
             Self::Dtex(e) => write!(f, "dtex: {e}"),
+            Self::MeshSyntax(line) => write!(f, "line {line}: malformed OBJ statement"),
+            Self::NoTriangles => f.write_str("the OBJ file has no faces"),
+            Self::Dmesh(e) => write!(f, "dmesh: {e}"),
         }
     }
 }
 
 impl std::error::Error for ConvertError {}
+
+impl From<DmeshError> for ConvertError {
+    fn from(e: DmeshError) -> Self {
+        Self::Dmesh(e)
+    }
+}
 
 impl From<DtexError> for ConvertError {
     fn from(e: DtexError) -> Self {
@@ -63,6 +82,9 @@ mod tests {
             ConvertError::BadDimensions,
             ConvertError::BadPixelData,
             ConvertError::Dtex(DtexError::Truncated),
+            ConvertError::MeshSyntax(7),
+            ConvertError::NoTriangles,
+            ConvertError::Dmesh(DmeshError::BadCounts),
         ];
         let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
         for (i, a) in texts.iter().enumerate() {

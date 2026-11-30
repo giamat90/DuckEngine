@@ -12,6 +12,14 @@ pub struct Options {
     pub mips: bool,
 }
 
+impl Options {
+    /// The options of a plain conversion: linear colour, full mip chain.
+    pub const DEFAULT: Self = Self {
+        srgb: false,
+        mips: true,
+    };
+}
+
 /// Converts a PPM or PAM image to `dtex` bytes.
 ///
 /// # Errors

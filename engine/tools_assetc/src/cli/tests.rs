@@ -109,3 +109,65 @@ fn every_cli_error_has_a_message() {
         assert!(!e.to_string().is_empty());
     }
 }
+
+#[test]
+fn an_output_named_dmesh_converts_an_obj_file() {
+    let dir = scratch("mesh");
+    let input = dir.join("a.obj");
+    let output = dir.join("a.dmesh");
+    fs::write(&input, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap_or_else(|_| unreachable!());
+    let result = run(&args(&[
+        input.to_str().unwrap_or(""),
+        output.to_str().unwrap_or(""),
+    ]));
+    assert_eq!(result, Ok(()));
+    let written = fs::read(&output).unwrap_or_else(|_| unreachable!());
+    assert_eq!(&written[0..4], b"DMSH");
+    // The same input to a dtex output is an image conversion, which an OBJ file is not.
+    let as_texture = dir.join("a.dtex");
+    assert_eq!(
+        run(&args(&[
+            input.to_str().unwrap_or(""),
+            as_texture.to_str().unwrap_or("")
+        ])),
+        Err(CliError::Convert(ConvertError::UnknownFormat))
+    );
+    // A bad mesh writes nothing.
+    let bad = dir.join("bad.obj");
+    fs::write(&bad, "v 0 0\n").unwrap_or_else(|_| unreachable!());
+    let bad_out = dir.join("bad.dmesh");
+    assert_eq!(
+        run(&args(&[
+            bad.to_str().unwrap_or(""),
+            bad_out.to_str().unwrap_or("")
+        ])),
+        Err(CliError::Convert(ConvertError::MeshSyntax(1)))
+    );
+    assert!(!bad_out.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_usage_text_names_both_conversions() {
+    assert!(USAGE.contains(".dtex") && USAGE.contains(".dmesh") && USAGE.contains(".obj"));
+}
+
+#[test]
+fn texture_flags_with_a_mesh_output_are_refused() {
+    let dir = scratch("flags");
+    let input = dir.join("a.obj");
+    fs::write(&input, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap_or_else(|_| unreachable!());
+    let output = dir.join("a.dmesh");
+    for flag in ["--srgb", "--no-mips"] {
+        assert_eq!(
+            run(&args(&[
+                flag,
+                input.to_str().unwrap_or(""),
+                output.to_str().unwrap_or("")
+            ])),
+            Err(CliError::Usage)
+        );
+    }
+    assert!(!output.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
