@@ -1,4 +1,5 @@
-//! Reader for the subset of Wavefront OBJ that `dmesh` needs: positions (`v`), texture coordinates
+//! Reader for the subset of Wavefront OBJ that `dmesh` needs: positions (`v`, with an optional `w` or
+//! vertex colour that is dropped), texture coordinates
 //! (`vt`), normals (`vn`) and faces (`f`) with corners of the forms `v`, `v/vt`, `v//vn` and
 //! `v/vt/vn`, indices counted from 1 or, when negative, back from the latest element. Everything
 //! else (`o`, `g`, `s`, `usemtl`, `mtllib`, `l`, comments) is skipped. A face may name only elements
@@ -25,7 +26,7 @@ pub struct Corner {
 /// What the file holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Obj {
-    /// The `v` statements (a fourth coordinate is dropped).
+    /// The `v` statements (a fourth coordinate or a vertex colour is dropped).
     pub positions: Vec<[f32; 3]>,
     /// The `vt` statements (a third coordinate is dropped, a missing second is 0).
     pub uvs: Vec<[f32; 2]>,
@@ -34,6 +35,10 @@ pub struct Obj {
     /// The faces, three corners or more each.
     pub faces: Vec<Vec<Corner>>,
 }
+
+/// The most numbers a `v` statement may carry: `x y z r g b`, the colour extension of several
+/// exporters.
+const VERTEX_COLOUR_WORDS: usize = 6;
 
 /// The numbers after a statement keyword, at least `least` and at most `most` of them.
 fn numbers(words: SplitWhitespace<'_>, least: usize, most: usize) -> Option<Vec<f32>> {
@@ -87,7 +92,9 @@ fn statement(obj: &mut Obj, text: &str) -> Option<()> {
     let mut words = text.split_whitespace();
     match words.next()? {
         "v" => {
-            let n = numbers(words, 3, 4)?;
+            let n = numbers(words, 3, VERTEX_COLOUR_WORDS)?;
+            // Three numbers are a position, four add `w`, six add a colour; five fit none.
+            (n.len() != 5).then_some(())?;
             obj.positions.push([n[0], n[1], n[2]]);
         }
         "vt" => {

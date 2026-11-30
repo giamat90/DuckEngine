@@ -86,11 +86,35 @@ fn line_of(text: &str) -> Result<Obj, ConvertError> {
 }
 
 #[test]
+fn a_vertex_colour_after_the_position_is_dropped() {
+    // The extension of several exporters: `v x y z r g b`.
+    let text = "v 1 2 3 0.5 0.25 1\nv 4 5 6 1 1 1\nv 7 8 9 0 0 0\nf 1 2 3\n";
+    let obj = must(parse(text.as_bytes()));
+    assert_eq!(
+        obj.positions,
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+    );
+    assert_eq!(obj.faces.len(), 1);
+}
+
+#[test]
+fn a_file_may_mix_plain_and_coloured_vertices() {
+    let text = "v 1 2 3\nv 4 5 6 1 1 1\nv 7 8 9 1\nf 1 2 3\n";
+    let obj = must(parse(text.as_bytes()));
+    assert_eq!(
+        obj.positions,
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+    );
+}
+
+#[test]
 fn reports_the_line_of_a_malformed_statement() {
     let bad = [
         ("v 0 0\n", 1),
         ("v 0 0 x\n", 1),
         ("v 0 0 0 0 0\n", 1),
+        ("v 0 0 0 1 1 1 1\n", 1),
+        ("v 0 0 0 1 1 x\n", 1),
         ("vt\n", 1),
         ("vt 0 0 0 0\n", 1),
         ("vn 1 2\n", 1),

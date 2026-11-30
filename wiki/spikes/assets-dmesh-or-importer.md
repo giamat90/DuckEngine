@@ -75,7 +75,7 @@ So the physics hull takes 27 of the 153 real models as they come. For the others
 | C3 | The step from a mesh to a physics hull | a new tool step that reduces points to a hull of at most 32 corners; or accept only hand-made hull points | the tool step, as a design card |
 | C4 | `Hull::new` refusing the 48-point overhang | find the cause and fix, or document | find the cause (a card with the repro) |
 
-Board cards for the follow-ups: 9-13 (the vertex colour, C2), 9-15 (the step from a mesh to a hull, C3), 9-14 (the overhang, C4).
+Board cards for the follow-ups: 9-37 (the vertex colour, C2), 9-15 (the step from a mesh to a hull, C3), 9-38 (the overhang, C4).
 
 ## 6. Not verified
 

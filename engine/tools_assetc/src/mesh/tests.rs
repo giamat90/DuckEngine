@@ -24,6 +24,16 @@ fn a_triangle_becomes_three_vertices_and_three_indices() {
 }
 
 #[test]
+fn a_coloured_vertex_line_gives_the_same_mesh_as_a_plain_one() {
+    let plain = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n";
+    let coloured = "v 0 0 0 1 0 0\nv 1 0 0 0 1 0\nv 0 1 0 0 0 1\nvn 0 0 1\nf 1//1 2//1 3//1\n";
+    assert_eq!(
+        must(convert_obj(coloured.as_bytes())),
+        must(convert_obj(plain.as_bytes()))
+    );
+}
+
+#[test]
 fn a_quad_is_two_triangles_that_share_their_vertices() {
     let text = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1 4//1\n";
     let mesh_bytes = must(convert_obj(text.as_bytes()));
