@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.136** - Documentation only (card 9-52, Class 2 finding, no code): a thin body that lands faster than about 10 m/s on a thick floor can pass it; the cause, the numbers and the engine change that was tried and not taken are in `wiki/architecture/phase8-3d-v0.md` (`reviews/9-52.md`).
 > - **v1.135** - Documentation only (card 9-50, Class 1): the second pack's hulls and the reduced hulls were checked in the sandbox and the physics core; a sinking-into-the-floor defect of six exact hulls is card 9-51 (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-50.md`).
 > - **v1.134** - Card 9-46 (Class 1): `assetc` hull: no patch lost on a noisy flat surface, no corner in the middle of a straight edge (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-46.md`).
 > - **v1.133** - Card 9-45 (Class 1): `assetc` builds the exact hull of a dense mesh much faster (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-45.md`).
