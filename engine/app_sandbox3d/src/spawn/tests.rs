@@ -1,9 +1,25 @@
 use super::*;
 use base::math::Quat;
-use physics::d3::Shape3;
+use physics::d3::{Hull, Shape3};
 
 fn rng() -> Pcg32 {
     Pcg32::new(7, 3)
+}
+
+/// A piece of one of the three plain kinds.
+fn plain(rng: &mut Pcg32, kind: Piece, at: Vec3) -> Made {
+    piece(rng, kind, at, None).unwrap_or_else(|| unreachable!("a plain piece needs no hull"))
+}
+
+/// The hull of a unit box, for the model piece.
+fn a_hull() -> Hull {
+    let corners: Vec<Vec3> = (0..8)
+        .map(|k| {
+            let side = |bit: u32| if (k >> bit) & 1 == 1 { 0.5 } else { -0.5 };
+            Vec3::new(side(0), side(1), side(2))
+        })
+        .collect();
+    Hull::new(&corners).unwrap_or_else(|_| unreachable!("a box is a hull"))
 }
 
 fn within(value: f32, low: f32, high: f32) -> bool {
@@ -45,7 +61,7 @@ fn every_scenery_piece_has_a_positive_size() {
 
 #[test]
 fn a_sphere_has_a_radius_and_a_mesh_scale_of_that_radius() {
-    let made = piece(&mut rng(), Piece::Sphere, Vec3::new(1.0, 5.0, 2.0));
+    let made = plain(&mut rng(), Piece::Sphere, Vec3::new(1.0, 5.0, 2.0));
     let Shape3::Sphere { radius } = made.desc.shape else {
         unreachable!("a sphere piece makes a sphere");
     };
@@ -56,7 +72,7 @@ fn a_sphere_has_a_radius_and_a_mesh_scale_of_that_radius() {
 
 #[test]
 fn a_box_scale_is_its_half_extents() {
-    let made = piece(&mut rng(), Piece::Box, Vec3::ZERO);
+    let made = plain(&mut rng(), Piece::Box, Vec3::ZERO);
     let Shape3::Box { half_extents } = made.desc.shape else {
         unreachable!("a box piece makes a box");
     };
@@ -68,7 +84,7 @@ fn a_box_scale_is_its_half_extents() {
 
 #[test]
 fn a_capsule_scale_matches_the_unit_capsule_mesh() {
-    let made = piece(&mut rng(), Piece::Capsule, Vec3::ZERO);
+    let made = plain(&mut rng(), Piece::Capsule, Vec3::ZERO);
     let Shape3::Capsule {
         half_height,
         radius,
@@ -89,7 +105,7 @@ fn a_capsule_scale_matches_the_unit_capsule_mesh() {
 fn a_piece_is_tilted_by_a_unit_rotation() {
     let mut random = rng();
     for _ in 0..20 {
-        let made = piece(&mut random, Piece::Box, Vec3::ZERO);
+        let made = plain(&mut random, Piece::Box, Vec3::ZERO);
         let q = made.desc.rotation;
         let length = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
         assert!((length - 1.0).abs() < 1e-4);
@@ -101,8 +117,8 @@ fn the_same_seed_makes_the_same_pieces() {
     let (mut a, mut b) = (rng(), rng());
     for kind in [Piece::Sphere, Piece::Box, Piece::Capsule] {
         let (first, second) = (
-            piece(&mut a, kind, Vec3::ZERO),
-            piece(&mut b, kind, Vec3::ZERO),
+            plain(&mut a, kind, Vec3::ZERO),
+            plain(&mut b, kind, Vec3::ZERO),
         );
         assert_eq!(first.scale, second.scale);
         assert_eq!(first.desc.rotation, second.desc.rotation);
@@ -139,7 +155,7 @@ fn the_stream_cycles_through_the_three_pieces() {
 fn tilts(count: usize) -> Vec<Quat> {
     let mut random = rng();
     (0..count)
-        .map(|_| piece(&mut random, Piece::Box, Vec3::ZERO).desc.rotation)
+        .map(|_| plain(&mut random, Piece::Box, Vec3::ZERO).desc.rotation)
         .collect()
 }
 
@@ -164,7 +180,7 @@ fn the_tilts_turn_by_up_to_a_half_turn_about_an_upward_axis() {
 fn a_capsule_is_between_the_smallest_and_largest_size() {
     let mut random = rng();
     for _ in 0..50 {
-        let made = piece(&mut random, Piece::Capsule, Vec3::ZERO);
+        let made = plain(&mut random, Piece::Capsule, Vec3::ZERO);
         let Shape3::Capsule { radius, .. } = made.desc.shape else {
             unreachable!("a capsule piece makes a capsule");
         };
@@ -193,4 +209,48 @@ fn the_floor_lies_below_zero_and_the_walls_either_side() {
     assert!(blocks[0].position.y < 0.0);
     assert!(blocks[1].position.x < 0.0 && blocks[2].position.x > 0.0);
     assert!(blocks[3].position.z < 0.0 && blocks[4].position.z > 0.0);
+}
+
+#[test]
+fn a_model_piece_is_the_hull_at_full_scale_and_needs_a_hull() {
+    let hull = a_hull();
+    let made = piece(
+        &mut rng(),
+        Piece::Model,
+        Vec3::new(1.0, 5.0, 2.0),
+        Some(hull),
+    )
+    .unwrap_or_else(|| unreachable!("a hull was given"));
+    assert_eq!(made.desc.shape, Shape3::Hull(hull));
+    assert_eq!(made.scale, Vec3::ONE);
+    assert_eq!(made.desc.position, Vec3::new(1.0, 5.0, 2.0));
+    assert!(piece(&mut rng(), Piece::Model, Vec3::ZERO, None).is_none());
+    // The plain kinds do not look at the hull.
+    assert!(piece(&mut rng(), Piece::Box, Vec3::ZERO, Some(hull)).is_some());
+}
+
+#[test]
+fn a_model_piece_is_tilted_like_the_others() {
+    let hull = a_hull();
+    let mut random = rng();
+    let turns: Vec<Quat> = (0..20)
+        .filter_map(|_| piece(&mut random, Piece::Model, Vec3::ZERO, Some(hull)))
+        .map(|made| made.desc.rotation)
+        .collect();
+    assert_eq!(turns.len(), 20);
+    assert!(turns.iter().any(|q| *q != turns[0]));
+}
+
+#[test]
+fn the_stream_with_a_model_includes_it_and_the_stream_without_one_does_not_change() {
+    let mut random = rng();
+    let with: Vec<Piece> = (0..400)
+        .map(|_| stream_piece_with_model(&mut random))
+        .collect();
+    for wanted in [Piece::Sphere, Piece::Box, Piece::Capsule, Piece::Model] {
+        assert!(with.contains(&wanted), "{wanted:?} never came");
+    }
+    let mut random = rng();
+    let without: Vec<Piece> = (0..400).map(|_| stream_piece(&mut random)).collect();
+    assert!(!without.contains(&Piece::Model));
 }

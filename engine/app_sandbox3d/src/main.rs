@@ -14,7 +14,12 @@ use app_sandbox3d::cli::{EXIT_OK, execute};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let outcome = execute(std::env::args().skip(1), app::run);
+    let outcome = execute(
+        std::env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned()),
+        app::run,
+    );
     if outcome.code == EXIT_OK {
         println!("{}", outcome.message);
     } else {

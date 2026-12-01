@@ -4,6 +4,7 @@
 
 use crate::controls::Controls;
 use crate::error::Error;
+use crate::model::Model;
 use crate::renderer::{Renderer, Target};
 use crate::sandbox::{FrameReport, Sandbox};
 use assets::dshd::Program;
@@ -34,9 +35,27 @@ impl Session {
         size: (u32, u32),
         seed: u64,
     ) -> Result<Self, Error> {
-        let renderer = Renderer::new(device, program, surface, size)?;
+        Self::with_model(device, program, (surface, size), seed, None)
+    }
+
+    /// [`Session::new`] with a model that key 4 and the stream drop (card 9-47).
+    ///
+    /// # Errors
+    /// The error of the renderer or of the sandbox.
+    pub fn with_model(
+        device: &mut dyn IRenderDevice,
+        program: &Program<'_>,
+        (surface, size): (SurfaceId, (u32, u32)),
+        seed: u64,
+        model: Option<&Model>,
+    ) -> Result<Self, Error> {
+        let renderer = Renderer::with_model(device, program, surface, size, model)?;
+        let mut sandbox = Sandbox::new(renderer.texture(), seed, size)?;
+        if let Some(model) = model {
+            sandbox.set_model(model.clone());
+        }
         Ok(Self {
-            sandbox: Sandbox::new(renderer.texture(), seed, size)?,
+            sandbox,
             renderer,
             controls: Controls::new()?,
         })
