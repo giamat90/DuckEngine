@@ -182,6 +182,11 @@ impl Dim for D3 {
         shape::bounds(shape, position, rot)
     }
 
+    fn sweep(velocity: Vec3, dt: f32) -> f32 {
+        let moved = velocity.dot(velocity).sqrt() * dt;
+        if moved > 0.1 { moved } else { 0.0 }
+    }
+
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {
         narrowphase::collide(a, b, margin)
     }

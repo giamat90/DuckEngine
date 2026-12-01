@@ -95,6 +95,9 @@ pub struct World<D: Dim> {
     manifolds: ManifoldList<D>,
     joints: JointTable<D>,
     speculative_margin: f32,
+    /// The step time of the last step, which the contacts made after it were reached with (card
+    /// 9-52); zero until the first step.
+    step_dt: f32,
     solver: D::Solver,
     /// Whether bodies keep their angular momentum ([`SolverConfig::gyroscopic`], card 8-26).
     gyroscopic: bool,
@@ -142,13 +145,18 @@ fn contact_of<D: Dim>(
     joints: &JointTable<D>,
     pair: &Pair<D>,
     margin: f32,
+    dt: f32,
 ) -> Option<ContactManifold<D>> {
     if joints.forbids_contact(pair.first.index(), pair.second.index()) {
         return None;
     }
     let first = live_slot(slots, pair.first).ok()?;
     let second = live_slot(slots, pair.second).ok()?;
-    let manifold = D::collide(&first.body.placed(), &second.body.placed(), margin)?;
+    // A pair that closes more than the margin in one step gets a contact at the distance it closes
+    // (card 9-52); the relative velocity, so two bodies that move together keep the margin.
+    let closing = first.body.linear_velocity() + second.body.linear_velocity() * -1.0;
+    let reach = margin.max(D::sweep(closing, dt));
+    let manifold = D::collide(&first.body.placed(), &second.body.placed(), reach)?;
     Some(ContactManifold {
         first: first.handle,
         second: second.handle,
@@ -263,6 +271,7 @@ impl<D: Dim> World<D> {
             manifolds,
             joints,
             speculative_margin: config.speculative_margin,
+            step_dt: 0.0,
             solver,
             gyroscopic: config.solver.gyroscopic,
             sleep: config.sleep,
@@ -566,13 +575,18 @@ impl<D: Dim> World<D> {
     /// now. [`World::step`] does this after finding the pairs; call it after [`World::find_pairs`]
     /// to see the contacts of a scene without a step. Applies no force. Allocates nothing.
     pub fn collide(&mut self) {
+        self.collide_for(self.step_dt);
+    }
+
+    /// [`World::collide`] with the contacts reached for a step of `dt` seconds.
+    fn collide_for(&mut self, dt: f32) {
         // The same floating-point state on every path: a scheduled chunk takes it, so the serial
         // loop must too, whatever the caller left in the control registers.
         let _guard = FpGuard::deterministic();
         self.manifolds.clear();
         let (slots, joints, margin) = (&self.slots, &self.joints, self.speculative_margin);
         let pairs = self.broadphase.pairs().as_slice();
-        let contact = |pair: &Pair<D>| contact_of(slots, joints, pair, margin);
+        let contact = |pair: &Pair<D>| contact_of(slots, joints, pair, margin, dt);
         let parallel = self
             .contact_run
             .as_ref()
@@ -815,7 +829,7 @@ impl<D: Dim> World<D> {
         self.diverged.clear();
         if self.contacts_stale {
             self.find_pairs();
-            self.collide();
+            self.collide_for(dt);
         }
         for (copy, slot) in self.scratch.iter_mut().zip(&self.slots) {
             *copy = slot.as_ref().map(|slot| slot.body);
@@ -837,7 +851,7 @@ impl<D: Dim> World<D> {
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
-                body.motion_is_finite() && broadphase.can_hold(body.kind(), &body.bounds())
+                body.motion_is_finite() && broadphase.can_hold(body.kind(), &body.swept_bounds(dt))
             });
         if !stays_finite {
             self.note_unfit();
@@ -857,7 +871,8 @@ impl<D: Dim> World<D> {
         self.clamped = clamped;
         // `can_hold` was checked above for every body, so this cannot fail on a committed step; the
         // check and the move must stay equivalent for the step to remain atomic.
-        self.broadphase.move_proxies(&self.slots)?;
+        self.broadphase.move_proxies(&self.slots, dt)?;
+        self.step_dt = dt;
         self.steps += 1;
         if self.sleep.enabled {
             self.islands.tick(&self.slots, &self.sleep, dt);

@@ -5,6 +5,7 @@
 //! `x_n = x_0 + g dt^2 n (n + 1) / 2`, which is the continuous `x_0 + g t^2 / 2` plus the documented
 //! error `g t dt / 2`: first order in `dt`.
 
+use super::bounds::Bounds;
 use super::dim::{Dim, Magnitude, Placed, Quantity};
 use super::error::PhysicsError;
 use super::hash::{HashBits, StateHasher};
@@ -379,6 +380,19 @@ impl<D: Dim> Body<D> {
     #[must_use]
     pub fn bounds(&self) -> D::Bounds {
         D::shape_bounds(&self.shape, self.position, self.rotation)
+    }
+
+    /// The box of [`Body::bounds`] grown by the distance the body moves in `dt` seconds
+    /// ([`Dim::sweep`]): what the broadphase stores, so that a pair is found before the bodies touch
+    /// (card 9-52). Equal to [`Body::bounds`] where the sweep is zero.
+    #[must_use]
+    pub fn swept_bounds(&self, dt: f32) -> D::Bounds {
+        let reach = D::sweep(self.linear_velocity, dt);
+        if reach > 0.0 {
+            self.bounds().fattened(reach)
+        } else {
+            self.bounds()
+        }
     }
 
     /// The shape at the body's position and orientation, as the narrowphase reads it.
