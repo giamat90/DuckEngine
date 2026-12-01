@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.133** - Card 9-45 (Class 1): `assetc` builds the exact hull of a dense mesh much faster (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-45.md`).
 > - **v1.132** - Documentation only (card 9-48, Class 1): the owner looked at the Kenney barrel dropped with its hull in the 3D sandbox on OpenGL and on Vulkan and found both good (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-47.md`).
 > - **v1.131** - The 3D sandbox drops a real model with its physics hull (card 9-47, Class 2, `app_sandbox3d`, ordinary card into `develop`): `--model FILE.dmesh --hull FILE.hull`, key 4 and the stream; the mesh is baked into the hull's principal frame; tested on the Null device and the built program, run on OpenGL and Vulkan with a Kenney model, picture not looked at (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-47.md`).
 > - **v1.130** - `assetc model.obj model.hull` writes physics hull points for a model (card 9-44, Class 1, `tools_assetc`, ordinary card into `develop`): own convex hull code, the exact hull when it has at most 32 corners, else the greedy inner selection of card 9-15, with the volume kept in the first line; 153 of 153 outputs for the Kenney kit build in `Hull::new`, the volume ratios match the SciPy run to within 0.009; [spikes/mesh-to-hull-reduction](spikes/mesh-to-hull-reduction.md) section 6.
