@@ -145,6 +145,23 @@ fn text_that_is_not_utf8_is_a_syntax_error_on_its_line() {
 }
 
 #[test]
+fn a_comment_that_is_not_utf8_is_skipped() {
+    // Latin-1 text in a comment, as an old exporter writes the name of its author.
+    let mut bytes = b"# Exporteur: Ren".to_vec();
+    bytes.extend_from_slice(&[0xE9, b'\n']);
+    bytes.extend_from_slice(b"v 0 0 0\n  # indented \xE9 too\nv 1 0 0\n");
+    let obj = must(parse(&bytes));
+    assert_eq!(obj.positions.len(), 2);
+}
+
+#[test]
+fn text_that_is_not_utf8_in_a_statement_is_still_refused() {
+    let mut bytes = b"v 0 0 0\no Ren".to_vec();
+    bytes.extend_from_slice(&[0xE9, b'\n']);
+    assert_eq!(parse(&bytes).err(), Some(ConvertError::MeshSyntax(2)));
+}
+
+#[test]
 fn an_empty_file_has_no_faces_and_no_error() {
     let obj = must(parse(b""));
     assert!(obj.faces.is_empty() && obj.positions.is_empty());

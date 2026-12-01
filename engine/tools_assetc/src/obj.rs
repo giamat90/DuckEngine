@@ -3,7 +3,8 @@
 //! (`vt`), normals (`vn`) and faces (`f`) with corners of the forms `v`, `v/vt`, `v//vn` and
 //! `v/vt/vn`, indices counted from 1 or, when negative, back from the latest element. Everything
 //! else (`o`, `g`, `s`, `usemtl`, `mtllib`, `l`, comments) is skipped. A face may name only elements
-//! defined above it, and the whole file must be UTF-8 text (a leading byte order mark is skipped). Polygons are kept whole;
+//! defined above it, and every line that is not a comment must be UTF-8 text (a leading byte order
+//! mark is skipped; a comment may hold any bytes). Polygons are kept whole;
 //! `crate::mesh` cuts them into triangles.
 
 use crate::ConvertError;
@@ -125,6 +126,10 @@ pub fn parse(source: &[u8]) -> Result<Obj, ConvertError> {
     let source = source.strip_prefix(BYTE_ORDER_MARK).unwrap_or(source);
     for (n, raw) in source.split(|&b| b == b'\n').enumerate() {
         let line = n + 1;
+        // A comment is skipped as bytes: an old exporter may write its text in Latin-1 (card 9-42).
+        if raw.trim_ascii_start().starts_with(b"#") {
+            continue;
+        }
         let text = core::str::from_utf8(raw).map_err(|_| ConvertError::MeshSyntax(line))?;
         let text = text.trim();
         if text.is_empty() || text.starts_with('#') {
