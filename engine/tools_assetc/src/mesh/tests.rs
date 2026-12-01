@@ -489,3 +489,14 @@ fn a_concave_pentagon_is_cut_without_covering_its_notch() {
     assert!(up, "a triangle is wound the wrong way");
     assert!((area - 10.0).abs() < 1.0e-5, "{area}");
 }
+
+#[test]
+fn a_pentagon_with_a_reflex_corner_in_the_middle_is_cut_inside_itself() {
+    // Found by a search among simple pentagons: the fan is wrong, and clipping a corner that turns
+    // the wrong way would give a triangle wound against the polygon.
+    let text = "v 0 3 0\nv 4 5 0\nv 1 1 0\nv 6 5 0\nv 6 8 0\nf 1 2 3 4 5\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 11.0).abs() < 1.0e-4, "{area}");
+}
