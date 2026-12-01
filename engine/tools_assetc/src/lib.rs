@@ -40,6 +40,8 @@ pub enum ConvertError {
     Dmesh(DmeshError),
     /// The points of the mesh have no volume (all on one plane, one line or one point).
     NoVolume,
+    /// A coordinate of a point that a face uses is NaN or infinite.
+    NotFinite,
 }
 
 impl fmt::Display for ConvertError {
@@ -55,6 +57,7 @@ impl fmt::Display for ConvertError {
             Self::NoTriangles => f.write_str("the OBJ file has no faces"),
             Self::Dmesh(e) => write!(f, "dmesh: {e}"),
             Self::NoVolume => f.write_str("the points of the mesh have no volume"),
+            Self::NotFinite => f.write_str("a coordinate of the mesh is not a finite number"),
         }
     }
 }
@@ -90,6 +93,7 @@ mod tests {
             ConvertError::NoTriangles,
             ConvertError::Dmesh(DmeshError::BadCounts),
             ConvertError::NoVolume,
+            ConvertError::NotFinite,
         ];
         let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
         for (i, a) in texts.iter().enumerate() {

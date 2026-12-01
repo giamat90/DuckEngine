@@ -427,3 +427,25 @@ fn the_report_counts_distinct_points_once() {
         "{text}"
     );
 }
+
+#[test]
+fn a_coordinate_that_is_not_a_finite_number_is_refused() {
+    let cube_text =
+        String::from_utf8_lossy(&obj_of(&cube(2.0), &["1 2 4 3", "5 6 8 7"])).into_owned();
+    for bad in ["nan", "inf", "-inf"] {
+        let text = cube_text.replacen("v 0 0 0", &format!("v {bad} 0 0"), 1);
+        assert_eq!(
+            convert_obj_hull(text.as_bytes()),
+            Err(ConvertError::NotFinite),
+            "{bad}"
+        );
+    }
+    // A bad point that no face uses does not matter.
+    let unused = format!(
+        "v nan 0 0
+{cube_text}"
+    )
+    .replace("f 1 2 4 3", "f 2 3 5 4")
+    .replace("f 5 6 8 7", "f 6 7 9 8");
+    assert!(convert_obj_hull(unused.as_bytes()).is_ok());
+}

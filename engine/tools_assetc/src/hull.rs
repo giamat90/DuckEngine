@@ -280,10 +280,10 @@ fn coplanar(points: &[Vec3], one: &Face, other: &Face, eps: f64) -> bool {
     near(one, other) && near(other, one)
 }
 
-/// How many different planes the faces around vertex `v` lie on.
-fn planes_at(points: &[Vec3], faces: &[Face], v: usize, eps: f64) -> usize {
+/// How many different planes the given faces lie on.
+fn planes_of(points: &[Vec3], around: &[&Face], eps: f64) -> usize {
     let mut planes: Vec<&Face> = Vec::new();
-    for face in faces.iter().filter(|f| f.corners.contains(&v)) {
+    for &face in around {
         if !planes.iter().any(|seen| coplanar(points, seen, face, eps)) {
             planes.push(face);
         }
@@ -295,11 +295,17 @@ fn planes_at(points: &[Vec3], faces: &[Face], v: usize, eps: f64) -> usize {
 /// planes. A vertex on one plane, or on the edge between two, is only a point of the surface that
 /// the triangulation happens to use (it was outside the hull when it was added).
 fn real_corners(points: &[Vec3], faces: &[Face], eps: f64) -> Vec<usize> {
-    let mut vertices: Vec<usize> = faces.iter().flat_map(|f| f.corners).collect();
-    vertices.sort_unstable();
-    vertices.dedup();
-    vertices.retain(|&v| planes_at(points, faces, v, eps) >= 3);
-    vertices
+    let mut around: BTreeMap<usize, Vec<&Face>> = BTreeMap::new();
+    for face in faces {
+        for corner in face.corners {
+            around.entry(corner).or_default().push(face);
+        }
+    }
+    around
+        .into_iter()
+        .filter(|(_, faces_here)| planes_of(points, faces_here, eps) >= 3)
+        .map(|(vertex, _)| vertex)
+        .collect()
 }
 
 /// The convex hull of the points; `None` when they have no volume that `eps` can resolve.
@@ -452,6 +458,9 @@ fn used_points(source: &[u8]) -> Result<Vec<[f32; 3]>, ConvertError> {
         .collect();
     if used.is_empty() {
         return Err(ConvertError::NoTriangles);
+    }
+    if used.iter().flatten().any(|x| !x.is_finite()) {
+        return Err(ConvertError::NotFinite);
     }
     used.sort_by(|a, b| a.map(f32::to_bits).cmp(&b.map(f32::to_bits)));
     used.dedup();

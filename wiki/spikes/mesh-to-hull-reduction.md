@@ -67,9 +67,41 @@ Cards: the tool is a new card after the choice (the follow-up of this note); car
 
 ## 5. Not verified
 
-- **No tool exists.** All figures come from a Python script (SciPy) run once; the reduction was not implemented in Rust, its speed and its code size are unknown, and the greedy and plane-removal parameters (12 candidate faces, volume as the score) were not tuned or varied.
+- **The figures of sections 1 to 3 come from a Python script (SciPy) run once;** the tool of card 9-44 (section 6) reproduces the inner method in Rust and was checked against those figures, but the plane-removal and slab methods were not implemented, and the greedy parameters were not tuned or varied.
 - **Volume is the only quality measure.** How the reduced hulls behave in a physics scene (resting height, rolling, stacking) was not simulated; a hull with 0.08 less volume can still be wrong in a corner that matters.
 - **One pack.** Static platformer pieces from one exporter, no hulls made by hand, none named as a collision shape; other content (round props, terrain) may reduce differently.
 - **The refusals** of `Hull::new` on the four outer results and the 22-corner slab hull are reported, not explained.
 - **Concave models** are represented by one hull and the volume ratio is against the hull of the points, so the real volume of the model, and how much empty space the hull adds, is not measured.
 - One machine, Windows x86-64. Mermaid read by the author, not rendered.
+
+## 6. The tool (card 9-44)
+
+The owner took the recommendations H1 to H4 (2026-12-01). `assetc model.obj model.hull` writes the hull points of a model as text: a `#` report line (points used, corners of the exact hull, corners kept, volume ratio) and one `v x y z` line per corner. No flag is accepted with a `.hull` output, as with `.dmesh`.
+
+```mermaid
+flowchart TD
+  OBJ["model.obj"] --> P["obj::parse: the distinct points that a face uses"]
+  P --> H["convex_hull: incremental, one cone per point that a face sees"]
+  H --> K["corners: vertices on at least 3 different planes (within the reach)"]
+  K --> Q{"at most 32 corners?"}
+  Q -->|yes| W["write them, ratio 1"]
+  Q -->|no| G["greedy: 6 axis extremes, then the corner that adds most volume, until 32"]
+  G --> W2["write them, ratio = volume kept / volume of the exact hull"]
+  H -->|"no volume (all points flat)"| E["refused: the points of the mesh have no volume"]
+```
+
+What was measured (Windows, release build, the same 153 models of the Kenney kit and the nine of card 9-42; the pack is not in the repository):
+
+| item | result |
+|---|---|
+| builds in `Hull::new` | 153 of 153 outputs (a throwaway test, not kept), exact hulls and reduced ones alike |
+| models reduced | 97 have more than 32 corners and are cut to 32; 56 are written whole (the SciPy run had 98 and 55: a point within the reach of a face is not a corner here) |
+| volume ratio of the 97 | median 0.992, 10th percentile 0.967, worst 0.921 (section 2, SciPy: 0.9924, 0.9624 and 0.9177 as 1 minus the loss); against SciPy per model the ratio differs by at most 0.0087 |
+| corner counts | the exact hull has a different number of corners than in the SciPy run for 29 models: fewer for 28 (by 1 to 20: near-coplanar points are merged, within a hundred-thousandth of the model's size), more for one (`platform-overhang`, 18 against 16: two points that are on the surface within rounding are kept); one model that SciPy had at more than 32 is written whole here |
+| time | 153 models, one process each, 35 s together (about 0.2 s each); the second pack: 0.3 to 0.6 s for 500 to 3,000 points, 1.7 s for 6,000 (`homer`), 3.1 to 3.7 s for `teapot` and `cheburashka` (878 and 849 corners of the exact hull) |
+| refused | `alligator` and `woody` of the second pack: flat meshes (every z is 0), "the points of the mesh have no volume" |
+| not finite | a `nan` or `inf` coordinate of a point that a face uses is refused ("a coordinate of the mesh is not a finite number"); before the review it was accepted and the point was dropped |
+
+Limits found on the way, all fixed in the code and pinned by tests: the first form kept points that lay on a face or an edge as corners (a plain crate came out with 25), and on a surface that is flat to within rounding the incremental hull could leave a gap (a point that saw two patches, a hole, a pinch), which made the reported volume wrong by up to 15%.
+
+Not verified for the tool: a surface whose points scatter by more than the reach around a plane (an artificial cube with noise of 1.5 reaches, seed 397 of a search, still gives a volume 11% too small; the models and the cases pinned do not); the plane-removal reduction (it would add volume instead of losing it) is not implemented; the cost is quadratic or worse in the corners of the exact hull (3 s for 878 corners, 35 s for 5,000 corners of a generated sphere or torus, in the release build; a model of 27,000 points with 8 corners takes 1 s), so a scanned or very dense mesh makes the command slow, with no limit or warning; card 9-45 holds the speed-up and card 9-46 the noisy-surface and near-coplanar cases; how a reduced hull behaves in a physics scene is still not simulated; one machine.
