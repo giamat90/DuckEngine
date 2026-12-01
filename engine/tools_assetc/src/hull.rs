@@ -269,8 +269,28 @@ fn farthest_face(faces: &[Face], seen: &[bool], point: Vec3) -> Option<usize> {
     top
 }
 
+/// The volume of the pyramids from `inside` to the faces of `region`.
+fn region_volume(points: &[Vec3], faces: &[Face], region: &[bool], inside: Vec3) -> f64 {
+    let taken: Vec<Face> = faces
+        .iter()
+        .zip(region)
+        .filter(|&(_, &in_region)| in_region)
+        .map(|(f, _)| *f)
+        .collect();
+    volume_of_faces(points, &taken, inside)
+}
+
+/// A layer of the reach's thickness over the model's largest side squared: a volume that a point
+/// within the reach may seem to take away (`eps` is the reach times the size).
+fn slack(eps: f64) -> f64 {
+    let size = eps / REACH;
+    eps * size * size
+}
+
 /// Adds point `i` to the hull: the faces it sees are replaced by a cone from it to their rim.
-/// A point that no face sees, or whose cone would have a flat face, changes nothing.
+/// A point that no face sees, whose cone would have a flat face, or whose cone would hold less
+/// volume than the faces it replaces (the filled region of a point that is only just outside, in a
+/// surface that scatters by more than the reach, can swallow a corner), changes nothing.
 fn add_point(points: &[Vec3], faces: &mut Vec<Face>, i: usize, inside: Vec3, eps: f64) {
     let seen: Vec<bool> = faces.iter().map(|f| f.above(points[i]) > eps).collect();
     let Some(top) = farthest_face(faces, &seen, points[i]) else {
@@ -284,6 +304,11 @@ fn add_point(points: &[Vec3], faces: &mut Vec<Face>, i: usize, inside: Vec3, eps
     let Some(cone) = cone else {
         return;
     };
+    if volume_of_faces(points, &cone, inside)
+        < region_volume(points, faces, &seen, inside) - slack(eps)
+    {
+        return;
+    }
     let mut keep = seen.iter().map(|s| !s);
     faces.retain(|_| keep.next().unwrap_or(true));
     faces.extend(cone);
@@ -310,6 +335,26 @@ fn planes_of(points: &[Vec3], around: &[&Face], eps: f64) -> usize {
     planes.len()
 }
 
+/// Whether `vertex` lies inside the hull of the corners that share a face with it, to within the
+/// reach (the middle of a straight edge, or a bump of a millionth that rounding of the file made):
+/// then it is no corner. Only the faces around it are looked at.
+fn enclosed_by_neighbours(points: &[Vec3], vertex: usize, around: &[&Face], eps: f64) -> bool {
+    let mut ring: Vec<usize> = around
+        .iter()
+        .flat_map(|f| f.corners)
+        .filter(|&k| k != vertex)
+        .collect();
+    ring.sort_unstable();
+    ring.dedup();
+    let ring_points: Vec<Vec3> = ring.iter().map(|&k| points[k]).collect();
+    let with_vertex: Vec<Vec3> = ring_points
+        .iter()
+        .copied()
+        .chain([points[vertex]])
+        .collect();
+    volume_of(&with_vertex, eps) - volume_of(&ring_points, eps) <= slack(eps) / 100.0
+}
+
 /// The corners of the solid: the vertices of the faces that lie on at least three different
 /// planes. A vertex on one plane, or on the edge between two, is only a point of the surface that
 /// the triangulation happens to use (it was outside the hull when it was added).
@@ -323,6 +368,9 @@ fn real_corners(points: &[Vec3], faces: &[Face], eps: f64) -> Vec<usize> {
     around
         .into_iter()
         .filter(|(_, faces_here)| planes_of(points, faces_here, eps) >= 3)
+        .filter(|&(vertex, ref faces_here)| {
+            !enclosed_by_neighbours(points, vertex, faces_here, eps)
+        })
         .map(|(vertex, _)| vertex)
         .collect()
 }
