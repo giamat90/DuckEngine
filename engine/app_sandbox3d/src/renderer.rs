@@ -6,6 +6,7 @@
 
 use crate::error::Error;
 use crate::mesh::{MeshData, scenery_meshes, unit_meshes};
+use crate::model::Model;
 use crate::sandbox::Draw;
 use app_sprite_sample::sample::create_buffer;
 use app_sprite_sample::scene::{CHECKER_SIDE, checker_pixels};
@@ -217,6 +218,20 @@ impl Renderer {
         surface: SurfaceId,
         size: (u32, u32),
     ) -> Result<Self, Error> {
+        Self::with_model(device, program, surface, size, None)
+    }
+
+    /// [`Renderer::new`], and the mesh of `model` uploaded after the scenery as mesh `MODEL`.
+    ///
+    /// # Errors
+    /// As [`Renderer::new`].
+    pub fn with_model(
+        device: &mut dyn IRenderDevice,
+        program: &Program<'_>,
+        surface: SurfaceId,
+        size: (u32, u32),
+        model: Option<&Model>,
+    ) -> Result<Self, Error> {
         if size.0 == 0 || size.1 == 0 {
             return Err(Error::NoView);
         }
@@ -225,8 +240,13 @@ impl Renderer {
         let [sphere, cuboid, capsule] =
             unit_meshes().ok_or_else(|| Error::Render("a mesh cannot be made".to_owned()))?;
         let scenery = scenery_meshes();
-        let mut meshes = Vec::with_capacity(3 + scenery.len());
-        for mesh in [&sphere, &cuboid, &capsule].into_iter().chain(&scenery) {
+        let mut meshes = Vec::with_capacity(4 + scenery.len());
+        let extra = model.map(|m| &m.mesh);
+        for mesh in [&sphere, &cuboid, &capsule]
+            .into_iter()
+            .chain(&scenery)
+            .chain(extra)
+        {
             meshes.push(upload_mesh(device, mesh)?);
         }
         let mut objects = Vec::with_capacity(MAX_OBJECTS);

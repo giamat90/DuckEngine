@@ -3,9 +3,10 @@
 
 use crate::controls::{Piece, Requests};
 use crate::error::Error;
-use crate::mesh::{BOX, CAPSULE, SCENERY_FIRST, SPHERE};
+use crate::mesh::{BOX, CAPSULE, MODEL, SCENERY_FIRST, SPHERE};
+use crate::model::Model;
 use crate::orbit::OrbitCamera;
-use crate::spawn::{self, Made, drop_point, piece, scenery, stream_piece};
+use crate::spawn::{self, Made, drop_point, piece, scenery, stream_piece, stream_piece_with_model};
 use base::math::{Quat, Vec3};
 use base::rng::Pcg32;
 use ecs::World;
@@ -37,11 +38,12 @@ pub const STREAM_LIMIT: u32 = 40;
 const CONTACTS: u32 = 4096;
 /// The colour of the floor and the walls.
 const SLATE: [f32; 4] = [0.28, 0.35, 0.5, 1.0];
-/// The colours of the three pieces.
-const COLOURS: [[f32; 4]; 3] = [
+/// The colours of the three pieces and the model.
+const COLOURS: [[f32; 4]; 4] = [
     [0.95, 0.55, 0.3, 1.0],
     [0.4, 0.7, 0.95, 1.0],
     [0.5, 0.85, 0.45, 1.0],
+    [0.9, 0.8, 0.35, 1.0],
 ];
 /// Where the camera starts: the target, yaw, pitch and distance.
 const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 1.5, 0.0);
@@ -96,12 +98,19 @@ fn mesh_of(piece: Piece) -> u32 {
         Piece::Sphere => SPHERE,
         Piece::Box => BOX,
         Piece::Capsule => CAPSULE,
+        Piece::Model => MODEL,
     }
 }
 
 /// The colour of a piece.
 fn colour_of(piece: Piece) -> [f32; 4] {
-    COLOURS[mesh_of(piece) as usize]
+    let index = match piece {
+        Piece::Sphere => 0,
+        Piece::Box => 1,
+        Piece::Capsule => 2,
+        Piece::Model => 3,
+    };
+    COLOURS[index]
 }
 
 /// An empty physics world: gravity down, room for the box and its pieces.
@@ -139,6 +148,8 @@ pub struct Sandbox {
     pieces: usize,
     /// Whether the room of a full box has been reserved in this world.
     room_made: bool,
+    /// The model that key 4 and the stream drop, if one was loaded (card 9-47).
+    model: Option<Model>,
 }
 
 impl Sandbox {
@@ -172,6 +183,7 @@ impl Sandbox {
             streamed: 0,
             pieces: 0,
             room_made: false,
+            model: None,
         };
         sandbox.populate()?;
         Ok(sandbox)
@@ -235,7 +247,10 @@ impl Sandbox {
         if self.pieces >= MAX_PIECES {
             return Ok(false);
         }
-        let Made { desc, scale } = piece(&mut self.rng, kind, at);
+        let hull = self.model.as_ref().map(|model| model.hull);
+        let Some(Made { desc, scale }) = piece(&mut self.rng, kind, at, hull) else {
+            return Ok(false);
+        };
         let entity = self.world.spawn()?;
         self.world.insert(
             entity,
@@ -259,7 +274,11 @@ impl Sandbox {
         if !self.steps.is_multiple_of(SPAWN_EVERY) || self.streamed >= STREAM_LIMIT {
             return Ok(0);
         }
-        let kind = stream_piece(&mut self.rng);
+        let kind = if self.model.is_some() {
+            stream_piece_with_model(&mut self.rng)
+        } else {
+            stream_piece(&mut self.rng)
+        };
         let at = drop_point(&mut self.rng);
         let spawned = u32::from(self.spawn_piece(kind, at)?);
         self.streamed += spawned;
@@ -271,7 +290,11 @@ impl Sandbox {
         if requests.reset {
             self.restart()?;
         }
-        if let Some(kind) = requests.drop {
+        // A model drop without a model does nothing, not even draw a random point.
+        let wanted = requests
+            .drop
+            .filter(|kind| *kind != Piece::Model || self.model.is_some());
+        if let Some(kind) = wanted {
             let at = drop_point(&mut self.rng);
             report.spawned += u32::from(self.spawn_piece(kind, at)?);
         }
@@ -347,6 +370,12 @@ impl Sandbox {
         self.scene.set_camera(self.orbit.camera(aspect));
         self.view = view;
         Ok(())
+    }
+
+    /// Makes `model` the piece that key 4 and the stream drop. Its mesh must be uploaded to the
+    /// renderer as mesh [`MODEL`] (see `Renderer::with_model`).
+    pub fn set_model(&mut self, model: Model) {
+        self.model = Some(model);
     }
 
     /// Pieces alive.

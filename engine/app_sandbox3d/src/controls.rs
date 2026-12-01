@@ -4,7 +4,7 @@
 //!
 //! | Input | Action |
 //! |---|---|
-//! | `1`, `2`, `3` | choose sphere, box or capsule |
+//! | `1`, `2`, `3`, `4` | choose sphere, box, capsule or the loaded model |
 //! | `Space`, primary button | drop the chosen piece |
 //! | secondary button and drag | orbit the camera |
 //! | wheel | zoom |
@@ -30,6 +30,8 @@ pub enum Piece {
     Box,
     /// A capsule.
     Capsule,
+    /// The model loaded with `--model` and `--hull` (card 9-47); nothing is dropped without one.
+    Model,
 }
 
 /// What the user asked for in a frame.
@@ -51,6 +53,7 @@ struct Actions {
     sphere: ActionId,
     cuboid: ActionId,
     capsule: ActionId,
+    model: ActionId,
     drop: ActionId,
     look: ActionId,
     zoom: ActionId,
@@ -79,6 +82,7 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
     let sphere = button("sphere", Binding::Key(KeyCode::Digit1))?;
     let cuboid = button("box", Binding::Key(KeyCode::Digit2))?;
     let capsule = button("capsule", Binding::Key(KeyCode::Digit3))?;
+    let model = button("model", Binding::Key(KeyCode::Digit4))?;
     let reset = button("reset", Binding::Key(KeyCode::R))?;
     let quit = button("quit", Binding::Key(KeyCode::Escape))?;
     let look = button("look", Binding::MouseButton(SECONDARY))?;
@@ -90,6 +94,7 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
         sphere,
         cuboid,
         capsule,
+        model,
         drop,
         look,
         zoom,
@@ -137,6 +142,7 @@ impl Controls {
             (actions.sphere, Piece::Sphere),
             (actions.cuboid, Piece::Box),
             (actions.capsule, Piece::Capsule),
+            (actions.model, Piece::Model),
         ]
         .into_iter()
         .find(|(action, _)| self.input.pressed(*action))

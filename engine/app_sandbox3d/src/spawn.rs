@@ -4,7 +4,7 @@
 use crate::controls::Piece;
 use base::math::{Quat, Vec3};
 use base::rng::Pcg32;
-use physics::d3::{BodyDesc, BodyKind, Shape3};
+use physics::d3::{BodyDesc, BodyKind, Hull, Shape3};
 
 /// Half the inner width and depth of the box, metres.
 pub const ARENA_HALF: f32 = 6.0;
@@ -87,10 +87,12 @@ fn tilt(rng: &mut Pcg32) -> Quat {
         .unwrap_or(Quat::IDENTITY)
 }
 
-/// A piece of the given kind at `at`, of a random size and tilt.
+/// A piece of the given kind at `at`, of a random size and tilt; the model piece is `hull` at
+/// full size, so `None` when there is no hull to make it from.
 #[must_use]
-pub fn piece(rng: &mut Pcg32, kind: Piece, at: Vec3) -> Made {
+pub fn piece(rng: &mut Pcg32, kind: Piece, at: Vec3, hull: Option<Hull>) -> Option<Made> {
     let (shape, scale) = match kind {
+        Piece::Model => (Shape3::Hull(hull?), Vec3::ONE),
         Piece::Sphere => {
             let radius = size(rng);
             (Shape3::Sphere { radius }, Vec3::splat(radius))
@@ -112,7 +114,7 @@ pub fn piece(rng: &mut Pcg32, kind: Piece, at: Vec3) -> Made {
     };
     let mut desc = BodyDesc::new(BodyKind::Dynamic, at, shape);
     desc.rotation = tilt(rng);
-    Made { desc, scale }
+    Some(Made { desc, scale })
 }
 
 /// A random point at [`DROP_HEIGHT`] over the floor, [`MARGIN`] away from the walls.
@@ -123,6 +125,17 @@ pub fn drop_point(rng: &mut Pcg32) -> Vec3 {
     let x = along();
     let z = along();
     Vec3::new(x, DROP_HEIGHT, z)
+}
+
+/// The piece the stream drops next when a model is loaded: any of the four, evenly.
+#[must_use]
+pub fn stream_piece_with_model(rng: &mut Pcg32) -> Piece {
+    match rng.next_u32() % 4 {
+        0 => Piece::Sphere,
+        1 => Piece::Box,
+        2 => Piece::Capsule,
+        _ => Piece::Model,
+    }
 }
 
 /// The piece the stream drops next: any of the three, evenly.

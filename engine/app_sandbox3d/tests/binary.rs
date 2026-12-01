@@ -4,7 +4,10 @@
 //! with code 3 and the test reports `not run`; `DUCK_REQUIRE_GL=1` (OpenGL window), `DUCK_REQUIRE_VK=1`
 //! (Vulkan window) or `DUCK_REQUIRE_GLFW=1` (both) makes that a failure.
 
+use std::path::PathBuf;
 use std::process::{Command, Output};
+
+const EXIT_FAILED: i32 = 1;
 
 const EXIT_USAGE: i32 = 2;
 const EXIT_NO_DEVICE: i32 = 3;
@@ -32,6 +35,8 @@ fn a_bad_command_line_exits_two_with_the_usage_of_this_program() {
         &["--null"][..],
         &["--vulkan", "--null", "--frames", "3"][..],
         &["--scene", "pyramid"][..],
+        &["--model", "a.dmesh"][..],
+        &["--hull", "a.hull"][..],
     ] {
         let output = run(bad);
         assert_eq!(output.status.code(), Some(EXIT_USAGE), "{bad:?}");
@@ -87,4 +92,109 @@ fn three_frames_are_drawn_in_a_vulkan_window_where_a_device_exists() {
         }
         other => panic!("exit {other:?}: {stdout} {stderr}"),
     }
+}
+
+/// A folder of this test's own files, empty at the start.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("duck-9-47-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(std::fs::create_dir_all(&dir).is_ok());
+    dir
+}
+
+/// A `dmesh` of one triangle and a hull file of a unit box: valid files, a model that is not
+/// the same shape (the loader checks each, not their match).
+fn write_box_model(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    use assets::dmesh::{IndexType, Vertex, encode_into, encoded_len};
+    let vertex = |x: f32, y: f32| Vertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.0, 0.0],
+    };
+    let vertices = [vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(0.0, 1.0)];
+    let len = encoded_len(3, 3, IndexType::U16).unwrap_or(0);
+    let mut bytes = vec![0_u8; len];
+    assert!(encode_into(&mut bytes, &vertices, &[0, 1, 2], IndexType::U16).is_ok());
+    let (mesh, hull) = (dir.join("m.dmesh"), dir.join("m.hull"));
+    assert!(std::fs::write(&mesh, bytes).is_ok());
+    let corners = (0..8)
+        .map(|k| {
+            let side = |bit: u32| if (k >> bit) & 1 == 1 { 0.5 } else { -0.5 };
+            format!("v {} {} {}", side(0), side(1), side(2))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(std::fs::write(&hull, corners).is_ok());
+    (mesh, hull)
+}
+
+fn path(p: &std::path::Path) -> &str {
+    p.to_str().unwrap_or_default()
+}
+
+#[test]
+fn a_model_is_dropped_by_the_headless_run_and_changes_the_hash() {
+    let dir = scratch("good");
+    let (mesh, hull) = write_box_model(&dir);
+    let plain = stdout(&run(&["--null", "--frames", "900"]));
+    let with = run(&[
+        "--null",
+        "--frames",
+        "900",
+        "--model",
+        path(&mesh),
+        "--hull",
+        path(&hull),
+    ]);
+    assert_eq!(with.status.code(), Some(0), "{with:?}");
+    let line = stdout(&with);
+    assert!(line.starts_with("drew 900 frames, state hash "), "{line}");
+    assert_ne!(line, plain, "the stream drops the model too");
+    let again = run(&[
+        "--null",
+        "--frames",
+        "900",
+        "--model",
+        path(&mesh),
+        "--hull",
+        path(&hull),
+    ]);
+    assert_eq!(stdout(&again), line);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_model_that_cannot_be_read_exits_one_naming_the_file_before_any_window() {
+    let dir = scratch("bad");
+    let (mesh, hull) = write_box_model(&dir);
+    let missing = dir.join("nothing.hull");
+    let junk = dir.join("junk.dmesh");
+    let flat = dir.join("flat.hull");
+    let binary = dir.join("binary.hull");
+    assert!(std::fs::write(&junk, b"not a mesh").is_ok());
+    assert!(std::fs::write(&flat, "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n").is_ok());
+    assert!(std::fs::write(&binary, [0xff_u8, 0xfe, 0x00]).is_ok());
+    let cases: [(&PathBuf, &PathBuf, &PathBuf); 5] = [
+        (&mesh, &missing, &missing),
+        (&junk, &hull, &junk),
+        (&mesh, &flat, &flat),
+        (&mesh, &binary, &binary),
+        (&dir, &hull, &dir),
+    ];
+    for (mesh, hull, named) in cases {
+        let output = run(&[
+            "--null",
+            "--frames",
+            "3",
+            "--model",
+            path(mesh),
+            "--hull",
+            path(hull),
+        ]);
+        assert_eq!(output.status.code(), Some(EXIT_FAILED), "{mesh:?} {hull:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(path(named)), "{stderr}");
+        assert!(output.stdout.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

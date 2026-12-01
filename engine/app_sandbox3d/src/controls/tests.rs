@@ -79,6 +79,7 @@ fn the_number_keys_choose_the_piece_the_next_drop_makes() {
     for (key, piece) in [
         (KeyCode::Digit2, Piece::Box),
         (KeyCode::Digit3, Piece::Capsule),
+        (KeyCode::Digit4, Piece::Model),
         (KeyCode::Digit1, Piece::Sphere),
     ] {
         let chosen = frame(&mut controls, &[press(key)]);

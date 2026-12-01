@@ -4,16 +4,17 @@
 //! codes and the error type are those of `app_sprite_sample`.
 
 use core::fmt;
+use std::path::PathBuf;
 
 pub use app_sprite_sample::cli::{EXIT_FAILED, EXIT_NO_DEVICE, EXIT_OK, EXIT_USAGE, RunError};
 
 /// The most frames `--frames` accepts.
 pub const MAX_FRAMES: u32 = 1_000_000;
 /// The usage line, printed after an argument error.
-pub const USAGE: &str = "usage: app_sandbox3d [--frames N] [--null] [--vulkan]  (--null: no window, needs --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5)";
+pub const USAGE: &str = "usage: app_sandbox3d [--frames N] [--null] [--vulkan] [--model FILE.dmesh --hull FILE.hull]  (--null: no window, needs --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --model and --hull together: key 4 drops that model)";
 
 /// What the command line asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Args {
     /// Frames to draw; `None` runs until the window is closed.
     pub frames: Option<u32>,
@@ -21,6 +22,17 @@ pub struct Args {
     pub null: bool,
     /// Draw in the window with the Vulkan 1.3 device instead of the OpenGL 4.5 one.
     pub vulkan: bool,
+    /// The `dmesh` and the `.hull` file of a model to drop with key 4 (card 9-47).
+    pub model: Option<ModelFiles>,
+}
+
+/// The two files of a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelFiles {
+    /// The `dmesh` file.
+    pub mesh: PathBuf,
+    /// The hull file written by `assetc`.
+    pub hull: PathBuf,
 }
 
 /// A command line the sandbox refuses.
@@ -36,6 +48,8 @@ pub enum ArgsError {
     NullNeedsFrames,
     /// `--vulkan` together with `--null` (the Null device has no graphics API to choose).
     VulkanWithNull,
+    /// `--model` or `--hull` without the other, without a value, or given twice.
+    ModelFiles,
 }
 
 impl fmt::Display for ArgsError {
@@ -51,6 +65,9 @@ impl fmt::Display for ArgsError {
             }
             Self::NullNeedsFrames => f.write_str("`--null` needs `--frames N`"),
             Self::VulkanWithNull => f.write_str("`--vulkan` cannot be combined with `--null`"),
+            Self::ModelFiles => {
+                f.write_str("`--model FILE.dmesh` and `--hull FILE.hull` come together, once each")
+            }
         }
     }
 }
@@ -92,12 +109,15 @@ impl Args {
     /// without `--frames`, or `--null` together with `--vulkan`.
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Self, ArgsError> {
         let mut parsed = Self::default();
+        let (mut mesh, mut hull) = (None, None);
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             match flag.as_str() {
                 "--frames" => parsed.frames = Some(frames_value(args.next())?),
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
+                "--model" => set_path(&mut mesh, args.next())?,
+                "--hull" => set_path(&mut hull, args.next())?,
                 _ => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -107,7 +127,23 @@ impl Args {
         if parsed.null && parsed.vulkan {
             return Err(ArgsError::VulkanWithNull);
         }
+        parsed.model = match (mesh, hull) {
+            (Some(mesh), Some(hull)) => Some(ModelFiles { mesh, hull }),
+            (None, None) => None,
+            _ => return Err(ArgsError::ModelFiles),
+        };
         Ok(parsed)
+    }
+}
+
+/// Stores the path of a flag, once.
+fn set_path(slot: &mut Option<PathBuf>, value: Option<String>) -> Result<(), ArgsError> {
+    match (slot.is_some(), value) {
+        (false, Some(path)) => {
+            *slot = Some(PathBuf::from(path));
+            Ok(())
+        }
+        _ => Err(ArgsError::ModelFiles),
     }
 }
 
@@ -162,7 +198,8 @@ mod tests {
             Ok(Args {
                 frames: Some(5),
                 null: true,
-                vulkan: false
+                vulkan: false,
+                model: None
             })
         );
         let top = Args::parse(words(&["--frames", "1000000"]));
@@ -178,7 +215,8 @@ mod tests {
             Ok(Args {
                 frames: Some(7),
                 null: false,
-                vulkan: true
+                vulkan: true,
+                model: None
             })
         );
         assert_eq!(
@@ -194,6 +232,43 @@ mod tests {
         let other_order = Args::parse(words(&["--null", "--frames", "3", "--vulkan"]));
         assert_eq!(other_order, Err(ArgsError::VulkanWithNull));
         assert!(ArgsError::VulkanWithNull.to_string().contains("--vulkan"));
+    }
+
+    #[test]
+    fn a_model_is_two_files_that_come_together_once_each() {
+        let ok = Args::parse(words(&["--model", "a.dmesh", "--hull", "a.hull"]));
+        assert_eq!(
+            ok.map(|a| a.model),
+            Ok(Some(ModelFiles {
+                mesh: PathBuf::from("a.dmesh"),
+                hull: PathBuf::from("a.hull")
+            }))
+        );
+        let swapped = Args::parse(words(&["--hull", "a.hull", "--model", "a.dmesh"]));
+        assert!(matches!(swapped, Ok(Args { model: Some(_), .. })));
+        assert_eq!(Args::parse(words(&[])).map(|a| a.model), Ok(None));
+        for bad in [
+            &["--model", "a.dmesh"][..],
+            &["--hull", "a.hull"],
+            &["--model"],
+            &["--model", "a", "--hull"],
+            &["--model", "a", "--model", "b", "--hull", "c"],
+            &["--model", "a", "--hull", "b", "--hull", "c"],
+        ] {
+            assert_eq!(
+                Args::parse(words(bad)),
+                Err(ArgsError::ModelFiles),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_usage_line_names_the_model_flags() {
+        assert!(
+            USAGE.contains("--model") && USAGE.contains("--hull"),
+            "{USAGE}"
+        );
     }
 
     #[test]
@@ -221,6 +296,7 @@ mod tests {
             ArgsError::MissingValue,
             ArgsError::BadValue("b".to_owned()),
             ArgsError::NullNeedsFrames,
+            ArgsError::ModelFiles,
         ] {
             assert!(!error.to_string().is_empty());
         }

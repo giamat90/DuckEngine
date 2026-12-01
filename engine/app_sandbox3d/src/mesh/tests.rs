@@ -185,3 +185,11 @@ fn the_unit_box_stretches_the_texture_on_a_thin_wall_which_is_why_the_scenery_ha
         "the unit box does not stretch: {low} to {high}"
     );
 }
+
+#[test]
+fn the_model_mesh_comes_after_the_scenery() {
+    assert_eq!(
+        MODEL,
+        SCENERY_FIRST + u32::try_from(scenery_meshes().len()).unwrap_or(u32::MAX)
+    );
+}
