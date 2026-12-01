@@ -1,6 +1,9 @@
 //! OBJ bytes in, `dmesh` bytes out (card 8-16).
 //!
-//! Faces become triangles (a polygon is cut as a fan from its first corner, so it must be convex).
+//! Faces become triangles. A polygon is cut as a fan from its first corner, so it must be convex; a
+//! quad is the exception (card 9-43): when the fan winds a triangle against the corner normals, or
+//! against the other triangle when the corners have no normals, it is cut along its other diagonal
+//! if that agrees better, so a bent or concave quad is not cut through its outside.
 //! A corner that names a normal becomes a vertex shared by every face that names the same position,
 //! uv and normal; a corner without one becomes a vertex of its own carrying the flat normal of its
 //! triangle (counter-clockwise seen from the front; a triangle with no area gets the up normal).
@@ -48,6 +51,73 @@ fn flat_normal(corners: [[f32; 3]; 3]) -> [f32; 3] {
     } else {
         UP
     }
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `v` scaled to length one, or the zero vector when it has no length.
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let length = dot(v, v).sqrt();
+    if length > 0.0 {
+        v.map(|c| c / length)
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// The unit normal of a triangle, front counter-clockwise (zero for a triangle with no area).
+fn facing(obj: &Obj, triangle: [Corner; 3]) -> [f32; 3] {
+    let [first, second, third] = triangle.map(|corner| at(&obj.positions, corner.position));
+    unit(cross(sub(first, second), sub(first, third)))
+}
+
+/// How well the two triangles of a cut agree: with the sum of their own corner normals when all
+/// four corners have one (the worse of the two), else with each other.
+fn agreement(obj: &Obj, cut: [[Corner; 3]; 2]) -> f32 {
+    let has_normals = cut.iter().flatten().all(|corner| corner.normal.is_some());
+    if !has_normals {
+        return dot(facing(obj, cut[0]), facing(obj, cut[1]));
+    }
+    cut.map(|triangle| {
+        let sum = triangle
+            .iter()
+            .filter_map(|corner| corner.normal)
+            .fold([0.0; 3], |sum, i| {
+                let n = at(&obj.normals, i);
+                [sum[0] + n[0], sum[1] + n[1], sum[2] + n[2]]
+            });
+        dot(facing(obj, triangle), unit(sum))
+    })
+    .into_iter()
+    .fold(f32::INFINITY, f32::min)
+}
+
+/// The triangles of a face: a fan from the first corner, except that a quad whose fan disagrees
+/// with its normals (score below zero) takes the other diagonal when that agrees better.
+fn cut(obj: &Obj, face: &[Corner]) -> Vec<[Corner; 3]> {
+    if let [a, b, c, d] = *face {
+        let fan = [[a, b, c], [a, c, d]];
+        let other = [[a, b, d], [b, c, d]];
+        let fan_score = agreement(obj, fan);
+        if fan_score < 0.0 && agreement(obj, other) > fan_score {
+            return other.to_vec();
+        }
+        return fan.to_vec();
+    }
+    face.windows(2)
+        .skip(1)
+        .map(|pair| [face[0], pair[0], pair[1]])
+        .collect()
 }
 
 impl Builder {
@@ -100,8 +170,8 @@ pub fn convert_obj(source: &[u8]) -> Result<Vec<u8>, ConvertError> {
     }
     let mut builder = Builder::default();
     for face in &obj.faces {
-        for pair in face.windows(2).skip(1) {
-            builder.triangle(&obj, [face[0], pair[0], pair[1]]);
+        for triangle in cut(&obj, face) {
+            builder.triangle(&obj, triangle);
         }
     }
     let index_type = if builder.vertices.len() <= MAX_VERTICES_U16 {

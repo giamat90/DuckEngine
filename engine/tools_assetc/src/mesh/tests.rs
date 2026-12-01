@@ -153,3 +153,193 @@ fn conversion_is_deterministic() {
         must(convert_obj(TRIANGLE.as_bytes()))
     );
 }
+
+/// The triangles of a converted mesh as three positions and the sum of their vertex normals.
+fn triangles(bytes: &[u8]) -> Vec<([[f32; 3]; 3], [f32; 3])> {
+    let mesh = must(Mesh::parse(bytes));
+    let vertex = |i: u32| mesh.vertex(i);
+    (0..mesh.index_count() / 3)
+        .map(|t| {
+            let corners: Vec<Vertex> = (0..3)
+                .map(|k| must(vertex(mesh.index(3 * t + k).unwrap_or(0)).ok_or(())))
+                .collect();
+            let sum = [0, 1, 2].map(|axis| corners.iter().map(|v| v.normal[axis]).sum::<f32>());
+            (
+                [
+                    corners[0].position,
+                    corners[1].position,
+                    corners[2].position,
+                ],
+                sum,
+            )
+        })
+        .collect()
+}
+
+fn geometric_normal(corners: [[f32; 3]; 3]) -> [f32; 3] {
+    let a = sub(corners[0], corners[1]);
+    let b = sub(corners[0], corners[2]);
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// How many triangles are wound against the sum of their vertex normals.
+fn wound_against_their_normals(bytes: &[u8]) -> usize {
+    triangles(bytes)
+        .into_iter()
+        .filter(|(corners, sum)| {
+            let n = geometric_normal(*corners);
+            n[0] * sum[0] + n[1] * sum[1] + n[2] * sum[2] < 0.0
+        })
+        .count()
+}
+
+/// A quad of Suzanne (Blender's head, card 9-42), corners and vertex normals as the file has them.
+fn suzanne_quad(positions: [&str; 4], normals: [&str; 4]) -> String {
+    let vertices = positions
+        .map(|p| {
+            format!(
+                "v {p}
+"
+            )
+        })
+        .concat();
+    let normals = normals
+        .map(|n| {
+            format!(
+                "vn {n}
+"
+            )
+        })
+        .concat();
+    format!(
+        "{vertices}{normals}f 1//1 2//2 3//3 4//4
+"
+    )
+}
+
+fn quad_162() -> String {
+    suzanne_quad(
+        [
+            "-2.369062 1.025123 4.853892",
+            "-2.330000 1.009498 4.814830",
+            "-2.369062 1.150123 4.916392",
+            "-2.392500 1.103248 4.846080",
+        ],
+        [
+            "0.812713 -0.275017 0.513676",
+            "0.714310 0.072516 0.696062",
+            "0.141702 -0.305627 0.941548",
+            "0.694082 0.165340 0.700652",
+        ],
+    )
+}
+
+fn quad_143() -> String {
+    suzanne_quad(
+        [
+            "-2.494062 1.064186 4.900767",
+            "-2.494062 1.056373 4.853892",
+            "-2.494062 1.111061 4.846080",
+            "-2.533125 1.126686 4.885142",
+        ],
+        [
+            "-0.000001 0.782774 0.622306",
+            "-0.000005 0.713994 0.700152",
+            "-0.000002 0.736985 0.675910",
+            "0.446275 0.799591 0.401863",
+        ],
+    )
+}
+
+fn quad_494() -> String {
+    suzanne_quad(
+        [
+            "-1.673750 1.579811 3.900767",
+            "-1.603437 1.657936 3.869517",
+            "-1.634687 1.634498 3.721080",
+            "-1.720625 1.517311 3.666392",
+        ],
+        [
+            "0.763071 0.353906 0.540807",
+            "-0.460194 0.803504 0.377628",
+            "-0.488877 0.515727 -0.703580",
+            "0.636186 0.103506 -0.764561",
+        ],
+    )
+}
+
+fn quad_158() -> String {
+    suzanne_quad(
+        [
+            "-2.494062 0.962623 4.908580",
+            "-2.415937 1.001686 4.908580",
+            "-2.384687 1.025123 4.932017",
+            "-2.494062 1.048561 4.932017",
+        ],
+        [
+            "0.000000 -0.524078 0.851670",
+            "0.233670 -0.601708 0.763771",
+            "0.474477 -0.086582 0.875999",
+            "0.000000 0.043292 0.999062",
+        ],
+    )
+}
+
+#[test]
+fn a_bent_quad_is_cut_along_the_diagonal_that_agrees_with_its_normals() {
+    for quad in [quad_162(), quad_143(), quad_494()] {
+        let bytes = must(convert_obj(quad.as_bytes()));
+        assert_eq!(wound_against_their_normals(&bytes), 0, "{quad}");
+    }
+}
+
+#[test]
+fn a_bent_quad_that_the_fan_cuts_well_is_cut_by_the_fan() {
+    let bytes = must(convert_obj(quad_158().as_bytes()));
+    let mesh = must(Mesh::parse(&bytes));
+    let indices: Vec<u32> = (0..6).map(|i| mesh.index(i).unwrap_or(u32::MAX)).collect();
+    assert_eq!(indices, [0, 1, 2, 0, 2, 3]);
+    assert_eq!(wound_against_their_normals(&bytes), 0);
+}
+
+#[test]
+fn a_concave_quad_without_normals_is_cut_inside_itself() {
+    // An arrowhead (area 4) whose reflex corner is the second: the fan from the first corner would
+    // cut along the diagonal outside it.
+    let text = "v 4 0 0
+v 1 1 0
+v 0 4 0
+v 0 0 0
+f 1 2 3 4
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let tris = triangles(&bytes);
+    assert_eq!(tris.len(), 2);
+    let mut area = 0.0;
+    for (corners, _) in tris {
+        let n = geometric_normal(corners);
+        assert!(n[2] > 0.0, "a triangle is wound the wrong way: {n:?}");
+        area += 0.5 * n[2];
+    }
+    assert!((area - 4.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_polygon_of_five_corners_is_still_a_fan() {
+    let text = "v 0 0 0
+v 2 0 0
+v 3 1 0
+v 1 2 0
+v -1 1 0
+vn 0 0 1
+f 1//1 2//1 3//1 4//1 5//1
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let mesh = must(Mesh::parse(&bytes));
+    let indices: Vec<u32> = (0..9).map(|i| mesh.index(i).unwrap_or(u32::MAX)).collect();
+    assert_eq!(indices, [0, 1, 2, 0, 2, 3, 0, 3, 4]);
+}
