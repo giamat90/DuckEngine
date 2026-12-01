@@ -196,3 +196,59 @@ f 1 2 3
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+const CUBE_OBJ: &str = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nv 0 0 1\nv 1 0 1\nv 0 1 1\nv 1 1 1\nf 1 2 4 3\nf 5 6 8 7\n";
+
+#[test]
+fn an_output_named_hull_writes_hull_points_of_an_obj_file() {
+    let dir = scratch("hull");
+    let input = dir.join("a.obj");
+    let output = dir.join("a.hull");
+    fs::write(&input, CUBE_OBJ).unwrap_or_else(|_| unreachable!());
+    let result = run(&args(&[
+        input.to_str().unwrap_or(""),
+        output.to_str().unwrap_or(""),
+    ]));
+    assert_eq!(result, Ok(()));
+    let text = fs::read_to_string(&output).unwrap_or_else(|_| unreachable!());
+    assert!(text.starts_with("# assetc hull:"));
+    assert_eq!(text.lines().filter(|l| l.starts_with("v ")).count(), 8);
+    // A flat mesh has no hull and writes nothing.
+    let flat = dir.join("flat.obj");
+    fs::write(&flat, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap_or_else(|_| unreachable!());
+    let flat_out = dir.join("flat.hull");
+    assert_eq!(
+        run(&args(&[
+            flat.to_str().unwrap_or(""),
+            flat_out.to_str().unwrap_or("")
+        ])),
+        Err(CliError::Convert(ConvertError::NoVolume))
+    );
+    assert!(!flat_out.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn texture_flags_with_a_hull_output_are_refused() {
+    let dir = scratch("hullflags");
+    let input = dir.join("a.obj");
+    fs::write(&input, CUBE_OBJ).unwrap_or_else(|_| unreachable!());
+    let output = dir.join("a.hull");
+    assert_eq!(
+        run(&args(&[
+            "--srgb",
+            input.to_str().unwrap_or(""),
+            output.to_str().unwrap_or("")
+        ])),
+        Err(CliError::Usage)
+    );
+    assert!(!output.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_hull_extension_is_matched_in_any_case_and_the_usage_names_it() {
+    assert!(is_hull_output("m.HULL") && is_hull_output("a/b.hull"));
+    assert!(!is_hull_output("m.hullx") && !is_hull_output("hull") && !is_hull_output("m.dmesh"));
+    assert!(USAGE.contains(".hull"));
+}

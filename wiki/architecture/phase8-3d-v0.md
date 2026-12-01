@@ -148,6 +148,8 @@ flowchart LR
   T["app_mesh_sample/tests/dmesh_layout.rs"] -. "pins: same bytes as encode_mesh_vertices and cube_indices" .-> V
 ```
 
+- `assetc model.obj model.hull` (card 9-44) writes the points of a physics hull for a model as text (the exact hull when it has at most 32 corners, else the greedy inner selection of card 9-15); see [mesh-to-hull-reduction](../spikes/mesh-to-hull-reduction.md) section 6.
+
 ## 5. Scene, glue and the sample
 
 - `scene`: `Transform3D` (position `Vec3`, rotation `Quat`, scale `Vec3`) and `WorldTransform3D` (a `Mat4`), with the same parent and child-sibling hierarchy and depth-first update as 2D.

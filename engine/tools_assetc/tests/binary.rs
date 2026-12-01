@@ -34,3 +34,20 @@ fn exits_zero_on_success_and_nonzero_on_failure() {
     assert!(!exit_ok(&["missing-file.ppm", o]));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_output_named_hull_exits_zero_for_a_solid_and_nonzero_for_a_flat_mesh() {
+    let dir = scratch("hull");
+    let cube = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nv 0 0 1\nv 1 0 1\nv 0 1 1\nv 1 1 1\nf 1 2 4 3\nf 5 6 8 7\n";
+    let flat = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    let (solid, plane) = (dir.join("solid.obj"), dir.join("flat.obj"));
+    assert!(fs::write(&solid, cube).is_ok() && fs::write(&plane, flat).is_ok());
+    let out = dir.join("solid.hull");
+    let flat_out = dir.join("flat.hull");
+    let path = |p: &PathBuf| p.to_str().unwrap_or("").to_string();
+    assert!(exit_ok(&[&path(&solid), &path(&out)]));
+    assert!(out.exists());
+    assert!(!exit_ok(&[&path(&plane), &path(&flat_out)]));
+    assert!(!flat_out.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
