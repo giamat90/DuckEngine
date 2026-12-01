@@ -172,7 +172,7 @@ pub fn create_pipeline(
     })
 }
 
-/// A buffer of `usage` holding `bytes`.
+/// A buffer of `usage` holding `bytes`; when the write fails the buffer is destroyed again.
 ///
 /// # Errors
 /// The device's error, or [`RenderError::InvalidDescription`] for a size beyond `u32`.
@@ -183,11 +183,15 @@ pub fn create_buffer(
 ) -> Result<BufferId, RenderError> {
     let size = u32::try_from(bytes.len()).map_err(|_| RenderError::InvalidDescription)?;
     let buffer = device.create_buffer(BufferDesc { size, usage })?;
-    device.write_buffer(buffer, 0, bytes)?;
+    if let Err(error) = device.write_buffer(buffer, 0, bytes) {
+        device.destroy_buffer(buffer);
+        return Err(error);
+    }
     Ok(buffer)
 }
 
-/// An RGBA8 texture of `side` by `side` texels holding `pixels`.
+/// An RGBA8 texture of `side` by `side` texels holding `pixels`; when the write fails the texture is
+/// destroyed again.
 ///
 /// # Errors
 /// The device's error.
@@ -208,7 +212,10 @@ pub fn create_texture(
         width: side,
         height: side,
     };
-    device.write_texture(texture, all, pixels)?;
+    if let Err(error) = device.write_texture(texture, all, pixels) {
+        device.destroy_texture(texture);
+        return Err(error);
+    }
     Ok(texture)
 }
 
