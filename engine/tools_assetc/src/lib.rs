@@ -7,6 +7,7 @@
 
 pub mod cli;
 pub mod convert;
+pub mod hull;
 pub mod mesh;
 pub mod mips;
 pub mod obj;
@@ -37,6 +38,8 @@ pub enum ConvertError {
     NoTriangles,
     /// The `dmesh` writer refused the result.
     Dmesh(DmeshError),
+    /// The points of the mesh have no volume (all on one plane, one line or one point).
+    NoVolume,
 }
 
 impl fmt::Display for ConvertError {
@@ -51,6 +54,7 @@ impl fmt::Display for ConvertError {
             Self::MeshSyntax(line) => write!(f, "line {line}: malformed OBJ statement"),
             Self::NoTriangles => f.write_str("the OBJ file has no faces"),
             Self::Dmesh(e) => write!(f, "dmesh: {e}"),
+            Self::NoVolume => f.write_str("the points of the mesh have no volume"),
         }
     }
 }
@@ -85,6 +89,7 @@ mod tests {
             ConvertError::MeshSyntax(7),
             ConvertError::NoTriangles,
             ConvertError::Dmesh(DmeshError::BadCounts),
+            ConvertError::NoVolume,
         ];
         let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
         for (i, a) in texts.iter().enumerate() {
