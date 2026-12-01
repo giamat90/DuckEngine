@@ -54,6 +54,13 @@ const MIN_THICKNESS: f32 = 5.0e-5;
 /// than this share; the points are then refused. The check against the total area alone cannot see
 /// it, because a plate has a large area and a small volume.
 const CLOSED_VOLUME_SHARE: f32 = 0.01;
+/// How far outside the hull of its corners, in plane tolerances, an input point may be after the fold
+/// rules of cards 9-38 and 9-39 (card 9-40). With them the closed-surface check can pass for a very
+/// thin plate whose noise is as large as its thickness while a corner is missing: a hull with a
+/// volume 9% off and a point 77 tolerances outside was built. Inputs that the plain rules build are
+/// not checked, so everything built before those cards is built the same way; 8 is above the few
+/// tolerances that noise of that size gives (a fuzz case that built before is 3 out), far below 77.
+const ENCLOSE_REACH: f32 = 8.0;
 /// An off-diagonal term of the inertia tensor of a hull below this share of its trace is zero (card
 /// 8-94). The rounding of the tensor of a hull with its points near the origin is of the order of
 /// 1e-7 of its trace (not measured; points far from the origin carry the rounding of their own
@@ -196,6 +203,9 @@ struct Rules {
     /// How far from a plane, in plane tolerances, a corner is still on the face of that plane
     /// (a face's corners, [`Solid::corners_on`], the polygon of a face).
     reach: f32,
+    /// A built solid whose corners leave a point more than [`ENCLOSE_REACH`] tolerances outside
+    /// their hull is refused (card 9-40).
+    enclose: bool,
 }
 
 /// The rules in the order they are tried: the plain ones, then those of a fold, then those of a fold
@@ -204,21 +214,26 @@ struct Rules {
 /// apart) was counted on this one and the face grew by more area than the closed-surface check
 /// allows. The other uses of two tolerances (finding a corner, merging planes) are kept: a corner
 /// that is wrongly left off a face makes the check refuse the points, never accept a wrong hull.
+/// The second and third also refuse a solid whose corners leave a point far outside their hull
+/// (card 9-40, [`ENCLOSE_REACH`]).
 const ATTEMPTS: [Rules; 3] = [
     Rules {
         fold: false,
         min_area: MIN_AREA,
         reach: 2.0,
+        enclose: false,
     },
     Rules {
         fold: true,
         min_area: MIN_AREA,
         reach: 2.0,
+        enclose: true,
     },
     Rules {
         fold: true,
         min_area: FINE_MIN_AREA,
         reach: 1.0,
+        enclose: true,
     },
 ];
 
@@ -381,7 +396,23 @@ impl Solid {
         };
         solid.find_planes(points, size)?;
         solid.find_corners(points)?;
+        if rules.enclose && !solid.encloses(points, size) {
+            return Err(PhysicsError::InvalidShape);
+        }
         Ok(solid)
+    }
+
+    /// Whether no point is outside the hull of the corners by more than [`ENCLOSE_REACH`] tolerances.
+    /// The facets of that hull are found from the corners alone: the face planes cannot show a face
+    /// that is missing, because every point is inside all of them.
+    fn encloses(&self, points: &[Vec3], size: f32) -> bool {
+        let corners = &self.corners[..self.count];
+        let limit = ENCLOSE_REACH * self.tolerance;
+        triples(corners.len()).all(|triple| match self.face_through(corners, triple, size) {
+            Ok(Some(facet)) => points.iter().all(|point| facet.gap(*point) <= limit),
+            Ok(None) => true,
+            Err(_) => false,
+        })
     }
 
     /// The plane through the three points, with the normal pointing out of the solid when all the
