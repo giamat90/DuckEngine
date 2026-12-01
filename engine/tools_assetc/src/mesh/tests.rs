@@ -343,3 +343,34 @@ f 1//1 2//1 3//1 4//1 5//1
     let indices: Vec<u32> = (0..9).map(|i| mesh.index(i).unwrap_or(u32::MAX)).collect();
     assert_eq!(indices, [0, 1, 2, 0, 2, 3, 0, 3, 4]);
 }
+
+#[test]
+fn a_quad_whose_diagonals_both_disagree_with_its_normals_keeps_the_fan() {
+    // The normals point to the back of a flat convex quad: both cuts disagree equally.
+    let text = "v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vn 0 0 -1
+f 1//1 2//1 3//1 4//1
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let mesh = must(Mesh::parse(&bytes));
+    let indices: Vec<u32> = (0..6).map(|i| mesh.index(i).unwrap_or(u32::MAX)).collect();
+    assert_eq!(indices, [0, 1, 2, 0, 2, 3]);
+}
+
+#[test]
+fn a_concave_quad_with_a_normal_on_one_corner_only_is_cut_by_its_shape() {
+    let text = "v 4 0 0
+v 1 1 0
+v 0 4 0
+v 0 0 0
+vn 0 0 1
+f 1 2 3 4//1
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    for (corners, _) in triangles(&bytes) {
+        assert!(geometric_normal(corners)[2] > 0.0, "{corners:?}");
+    }
+}
