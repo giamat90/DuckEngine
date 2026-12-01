@@ -3,6 +3,7 @@
 
 mod common;
 mod frame;
+mod model;
 mod no_allocation;
 mod replay;
 mod session;

@@ -11,6 +11,7 @@ pub mod cli;
 pub mod controls;
 pub mod error;
 pub mod mesh;
+pub mod model;
 pub mod orbit;
 pub mod renderer;
 pub mod sandbox;

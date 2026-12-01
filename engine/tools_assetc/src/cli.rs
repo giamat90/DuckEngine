@@ -1,23 +1,38 @@
 //! The command line: `assetc [--srgb] [--no-mips] <image> <output.dtex>` or
-//! `assetc <input.obj> <output.dmesh>`; the extension of the output picks the conversion.
+//! `assetc <input.obj> <output.dmesh>` or `assetc <input.obj> <output.hull>`; the extension of the
+//! output picks the conversion.
 
 use crate::ConvertError;
 use crate::convert::{Options, convert};
+use crate::hull::convert_obj_hull;
 use crate::mesh::convert_obj;
 use core::fmt;
 use std::fs;
 
 /// Usage text printed on a wrong command line.
-pub const USAGE: &str = "usage: assetc [--srgb] [--no-mips] <input.ppm|input.pam> <output.dtex> | assetc <input.obj> <output.dmesh>";
+pub const USAGE: &str = "usage: assetc [--srgb] [--no-mips] <input.ppm|input.pam> <output.dtex> | assetc <input.obj> <output.dmesh> | assetc <input.obj> <output.hull>";
 
 /// The extension of an output that asks for a mesh conversion.
 const MESH_EXTENSION: &str = "dmesh";
 
-/// Whether `output` asks for a mesh conversion (its extension, in any case).
-fn is_mesh_output(output: &str) -> bool {
+/// The extension of an output that asks for physics hull points (card 9-44).
+const HULL_EXTENSION: &str = "hull";
+
+/// Whether `output` has the extension `wanted` (in any case).
+fn has_extension(output: &str, wanted: &str) -> bool {
     std::path::Path::new(output)
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(MESH_EXTENSION))
+        .is_some_and(|e| e.eq_ignore_ascii_case(wanted))
+}
+
+/// Whether `output` asks for a mesh conversion (its extension, in any case).
+fn is_mesh_output(output: &str) -> bool {
+    has_extension(output, MESH_EXTENSION)
+}
+
+/// Whether `output` asks for hull points (its extension, in any case).
+fn is_hull_output(output: &str) -> bool {
+    has_extension(output, HULL_EXTENSION)
 }
 
 /// Why a run failed.
@@ -89,12 +104,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
 pub fn run(args: &[String]) -> Result<(), CliError> {
     let args = parse_args(args)?;
     let mesh = is_mesh_output(&args.output);
-    if mesh && args.options != Options::DEFAULT {
+    let hull = is_hull_output(&args.output);
+    if (mesh || hull) && args.options != Options::DEFAULT {
         return Err(CliError::Usage);
     }
     let source = fs::read(&args.input).map_err(|_| CliError::Read)?;
     let converted = if mesh {
         convert_obj(&source)
+    } else if hull {
+        convert_obj_hull(&source)
     } else {
         convert(&source, args.options)
     }

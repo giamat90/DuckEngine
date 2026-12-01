@@ -20,6 +20,9 @@ pub const BOX: u32 = 1;
 pub const CAPSULE: u32 = 2;
 /// The [`MeshRef`] number of the first block of the scenery: the floor, then the four walls.
 pub const SCENERY_FIRST: u32 = 3;
+/// The [`MeshRef`] number of the model of card 9-47, uploaded after the scenery when a model is
+/// loaded.
+pub const MODEL: u32 = SCENERY_FIRST + 5;
 /// Metres one tile of the texture covers on the floor and the walls, in both directions (card
 /// 8-31). The whole texture used to be stretched over each face, so a long wall and its thin
 /// rim sampled it at very different rates. 12 m makes the squares 1.5 m, about what the floor
