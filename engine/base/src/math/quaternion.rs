@@ -6,8 +6,9 @@
 //! counter-clockwise about the axis in a right-handed system, like [`Mat3::from_rotation_z`].
 //!
 //! The order of every floating-point operation is fixed and nothing is fused, so results repeat
-//! from run to run. Only `from_axis_angle` and `slerp` use `sin`, `cos` or `acos` from `std`,
-//! which are the platform libm (the same on one machine and build, not across platforms).
+//! from run to run. Only `from_axis_angle` and `slerp` need `sin`, `cos` or `acos`, and they call
+//! the facade [`crate::dmath`]: the platform libm with the feature `cross-platform-determinism`
+//! off (the same on one machine and build, not across platforms), own functions with it on.
 
 use super::{Mat3, Mat4, Scalar, Vec3};
 use crate::dmath;
