@@ -449,3 +449,100 @@ fn a_coordinate_that_is_not_a_finite_number_is_refused() {
     .replace("f 5 6 8 7", "f 6 7 9 8");
     assert!(convert_obj_hull(unused.as_bytes()).is_ok());
 }
+
+/// FNV-1a over a list of numbers.
+fn fnv(numbers: impl IntoIterator<Item = u64>) -> u64 {
+    numbers.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, n| {
+        n.to_le_bytes().into_iter().fold(hash, |h, byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    })
+}
+
+/// A fingerprint of the whole surface the builder makes: every face in its order, its corners and
+/// its volume to the last bit. A faster builder must give the same one (card 9-45).
+fn surface_fingerprint(points: &[[f64; 3]]) -> u64 {
+    let eps = REACH * extent(points);
+    let (faces, inside) = surface(points, eps).unwrap_or_else(|| unreachable!());
+    let corners = faces.iter().flat_map(|f| f.corners.map(|c| c as u64));
+    fnv(corners.chain([volume_of_faces(points, &faces, inside).to_bits()]))
+}
+
+/// A fingerprint of a reduction: the corners kept and the volume ratio to the last bit.
+fn reduction_fingerprint(points: &[[f64; 3]], limit: usize) -> u64 {
+    let reduction = reduce(&single(points), limit).unwrap_or_else(|| unreachable!());
+    let corners = reduction
+        .corners
+        .iter()
+        .flat_map(|c| c.map(|x| u64::from(x.to_bits())));
+    fnv(corners.chain([
+        reduction.volume_ratio.to_bits(),
+        reduction.exact_corners as u64,
+    ]))
+}
+
+/// The values the builder gave before card 9-45 (characterization: written from the slow builder
+/// and kept for the fast one).
+const PINNED: [u64; 14] = [
+    13_293_937_196_357_490_786,
+    16_625_729_438_433_566_085,
+    6_840_777_880_364_926_445,
+    12_627_239_922_071_904_549,
+    14_960_866_568_036_230_502,
+    9_376_471_084_316_596_613,
+    11_684_896_734_751_380_098,
+    7_225_651_788_355_835_971,
+    7_179_764_128_986_971_081,
+    13_755_791_342_488_845_842,
+    3_755_692_922_775_260_859,
+    6_626_493_015_556_118_573,
+    14_203_721_095_832_711_719,
+    13_754_756_821_149_580_845,
+];
+
+#[test]
+fn the_surfaces_and_reductions_are_bit_for_bit_what_the_first_builder_made() {
+    let mut all = vec![
+        surface_fingerprint(&sphere(300)),
+        surface_fingerprint(&cube_with_surface_points()),
+        reduction_fingerprint(&sphere(400), 32),
+        reduction_fingerprint(&sphere(200), 12),
+    ];
+    for (seed, amp) in [
+        (138, 2.0),
+        (212, 2.0),
+        (265, 2.0),
+        (80, 2.0),
+        (382, 1.5),
+        (7, 1.0),
+    ] {
+        all.push(surface_fingerprint(&noisy_cube(seed, 150, amp)));
+    }
+    for seed in 1..=4 {
+        all.push(reduction_fingerprint(&noisy_cube(seed, 200, 1.0), 16));
+    }
+    assert_eq!(all, PINNED.to_vec());
+}
+
+/// The seconds `work` takes.
+fn seconds<T>(work: impl FnOnce() -> T) -> (T, f64) {
+    let start = std::time::Instant::now();
+    let result = work();
+    (result, start.elapsed().as_secs_f64())
+}
+
+#[test]
+fn a_hull_of_two_thousand_corners_and_its_reduction_take_seconds_not_minutes() {
+    let points = sphere(2_000);
+    let (hull, hull_time) = seconds(|| convex_hull(&points, REACH * extent(&points)));
+    assert_eq!(hull.map(|h| h.corners.len()), Some(2_000));
+    let (reduction, reduction_time) = seconds(|| reduce(&single(&points), 32));
+    assert!(reduction.is_some());
+    // Seconds in a debug build, several times what a release build needs; the slow builder took
+    // 8.8 and 42 here.
+    assert!(hull_time < 3.0, "the hull took {hull_time:.1} s");
+    assert!(
+        reduction_time < 15.0,
+        "the hull and its reduction took {reduction_time:.1} s"
+    );
+}

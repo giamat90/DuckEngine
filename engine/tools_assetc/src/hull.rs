@@ -157,26 +157,23 @@ fn tetrahedron(points: &[Vec3], eps: f64) -> Option<[usize; 4]> {
     (off_plane(points[d]) > eps).then_some([a, b, c, d])
 }
 
-/// For each face, the faces on the other side of its three edges (the face that holds the
-/// reverse of the edge), `None` where there is none.
-fn adjacency(faces: &[Face]) -> Vec<[Option<usize>; 3]> {
-    let owner: BTreeMap<(usize, usize), usize> = faces
-        .iter()
-        .enumerate()
-        .flat_map(|(at, f)| f.edges().map(move |edge| (edge, at)))
-        .collect();
+/// The directed edges of the faces for which `keep` is true, each with the face that holds it.
+fn edge_owners(faces: &[Face], keep: impl Fn(usize) -> bool) -> BTreeMap<(usize, usize), usize> {
     faces
         .iter()
-        .map(|f| f.edges().map(|(a, b)| owner.get(&(b, a)).copied()))
+        .enumerate()
+        .filter(|&(at, _)| keep(at))
+        .flat_map(|(at, f)| f.edges().map(move |edge| (edge, at)))
         .collect()
 }
 
 /// The part of `seen` that is connected to the face that sits highest above the new point, with
 /// the holes filled: a face that is not seen but has a seen face across every edge is taken too.
 /// Without this a point that sees two separate patches (possible when the surface is flat to
-/// within the reach) would pinch the surface.
-fn visible_region(faces: &[Face], seen: &[bool], top: usize) -> Vec<bool> {
-    let next = adjacency(faces);
+/// within the reach) would pinch the surface. Only the seen faces and what touches them are
+/// looked at, so a new point costs a pass over the faces, not an index of all their edges.
+fn visible_region(faces: &[Face], seen: &[bool], top: usize, vertices: usize) -> Vec<bool> {
+    let across_seen = edge_owners(faces, |at| seen[at]);
     let mut region = vec![false; faces.len()];
     let mut open = vec![top];
     while let Some(at) = open.pop() {
@@ -184,21 +181,40 @@ fn visible_region(faces: &[Face], seen: &[bool], top: usize) -> Vec<bool> {
             continue;
         }
         region[at] = true;
-        open.extend(next[at].into_iter().flatten().filter(|&k| seen[k]));
+        let neighbours = faces[at].edges().map(|(a, b)| across_seen.get(&(b, a)));
+        open.extend(neighbours.into_iter().flatten().copied());
     }
-    while fill_holes(&next, &mut region) || fill_pinches(faces, &mut region) {}
+    let mut edges = edge_owners(faces, |at| region[at]);
+    while fill_holes(faces, &mut region, &mut edges, vertices) || fill_pinches(faces, &mut region) {
+        edges = edge_owners(faces, |at| region[at]);
+    }
     region
 }
 
-/// Takes in every face that is not in `region` but has a face of it across each of its edges.
-/// Whether it took any.
-fn fill_holes(next: &[[Option<usize>; 3]], region: &mut [bool]) -> bool {
+/// Takes in every face that is not in `region` but has a face of it across each of its edges
+/// (`edges` holds the directed edges of the region). Whether it took any.
+fn fill_holes(
+    faces: &[Face],
+    region: &mut [bool],
+    edges: &mut BTreeMap<(usize, usize), usize>,
+    vertices: usize,
+) -> bool {
+    let mut touched = vec![false; vertices];
+    for (&(a, b), _) in edges.iter() {
+        touched[a] = true;
+        touched[b] = true;
+    }
     let mut changed = false;
-    for (at, across) in next.iter().enumerate() {
-        let enclosed = across.iter().all(|k| k.is_some_and(|k| region[k]));
+    for (at, face) in faces.iter().enumerate() {
+        let enclosed = face.corners.iter().all(|&c| touched[c])
+            && face
+                .edges()
+                .iter()
+                .all(|&(a, b)| edges.contains_key(&(b, a)));
         if !region[at] && enclosed {
             region[at] = true;
             changed = true;
+            edges.extend(face.edges().map(|edge| (edge, at)));
         }
     }
     changed
@@ -229,6 +245,9 @@ fn fill_pinches(faces: &[Face], region: &mut [bool]) -> bool {
         .copied()
         .filter(|v| starts.iter().filter(|w| *w == v).count() > 1)
         .collect();
+    if pinched.is_empty() {
+        return false;
+    }
     let mut changed = false;
     for (at, face) in faces.iter().enumerate() {
         if !region[at] && face.corners.iter().any(|c| pinched.contains(c)) {
@@ -257,7 +276,7 @@ fn add_point(points: &[Vec3], faces: &mut Vec<Face>, i: usize, inside: Vec3, eps
     let Some(top) = farthest_face(faces, &seen, points[i]) else {
         return;
     };
-    let seen = visible_region(faces, &seen, top);
+    let seen = visible_region(faces, &seen, top, points.len());
     let cone: Option<Vec<Face>> = rim(faces, &seen)
         .into_iter()
         .map(|(a, b)| Face::wound(points, [a, b, i], inside))
