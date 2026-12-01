@@ -6,7 +6,7 @@
 //! selection of card 9-15: start from the extreme corners and add, one at a time, the corner that
 //! adds the most volume. The result lies inside the model, so a body is a little smaller than its
 //! picture; the volume it loses is reported in the first line of the output. Points within a
-//! millionth of the model's size of a face of the hull are not corners.
+//! hundred-thousandth of the model's size of a face of the hull are not corners.
 //!
 //! The output is text: a `#` report line and one `v x y z` line per corner.
 
@@ -22,7 +22,7 @@ pub const MAX_CORNERS: usize = 32;
 type Vec3 = [f64; 3];
 
 /// A point within this fraction of the model's size of a face is not a corner.
-const REACH: f64 = 1.0e-6;
+const REACH: f64 = 1.0e-5;
 
 /// The axis extremes that seed the greedy selection: two per axis.
 const SEED_MAX: usize = 6;
@@ -351,19 +351,13 @@ fn volume_of(points: &[Vec3], eps: f64) -> f64 {
     })
 }
 
-/// Corners to start the selection from: the extremes of each axis, plus a spanning tetrahedron
-/// when the extremes alone lie flat.
-fn seed(corners: &[Vec3], eps: f64) -> Vec<usize> {
+/// Corners to start the selection from: the extremes of each axis (they may lie flat; the first
+/// corner that adds volume then comes from the selection itself).
+fn seed(corners: &[Vec3]) -> Vec<usize> {
     let mut chosen: Vec<usize> = Vec::with_capacity(SEED_MAX);
     let directions = (0..3).flat_map(|axis| [(axis, -1.0), (axis, 1.0)]);
     for (axis, sign) in directions {
         push_new(&mut chosen, farthest(corners, |p| sign * p[axis]));
-    }
-    let picked: Vec<Vec3> = chosen.iter().map(|&i| corners[i]).collect();
-    if convex_hull(&picked, eps).is_none() {
-        for i in tetrahedron(corners, eps).unwrap_or_default() {
-            push_new(&mut chosen, i);
-        }
     }
     chosen
 }
@@ -394,7 +388,7 @@ fn best_addition(corners: &[Vec3], chosen: &[usize], eps: f64) -> Option<usize> 
 /// volume.
 fn greedy(exact: &Solid, limit: usize, eps: f64) -> Option<Solid> {
     let corners = &exact.corners;
-    let mut chosen = seed(corners, eps);
+    let mut chosen = seed(corners);
     while chosen.len() < limit.min(corners.len()) {
         chosen.push(best_addition(corners, &chosen, eps)?);
     }

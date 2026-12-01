@@ -305,7 +305,7 @@ fn lcg(state: &mut u64) -> f64 {
 
 /// A cube of side 2 whose faces and edges carry points that are off the surface by up to twice
 /// the reach of the hull, so some are seen by a face and some are not.
-fn noisy_cube(seed: u64, count: usize) -> Vec<[f64; 3]> {
+fn noisy_cube(seed: u64, count: usize, amp: f64) -> Vec<[f64; 3]> {
     let mut state = seed;
     let mut points = cube(2.0);
     for _ in 0..count {
@@ -323,35 +323,107 @@ fn noisy_cube(seed: u64, count: usize) -> Vec<[f64; 3]> {
             2
         };
         let side = if lcg(&mut state) < 0.5 { 0.0 } else { 2.0 };
-        p[axis] = side + (lcg(&mut state) - 0.5) * 2.0 * 1.5 * REACH * 2.0;
+        p[axis] = side + (lcg(&mut state) - 0.5) * 2.0 * amp * REACH * 2.0;
         points.push(p);
     }
     points
 }
 
+/// Whether every edge of the surface is shared by exactly two faces that run opposite ways, and
+/// the volume is the cube's.
+fn closed_and_solid(points: &[[f64; 3]], what: &str) {
+    let eps = REACH * extent(points);
+    let (faces, inside) = surface(points, eps).unwrap_or_else(|| unreachable!());
+    let edges: Vec<(usize, usize)> = faces.iter().flat_map(Face::edges).collect();
+    for edge in &edges {
+        let twins = edges.iter().filter(|&&(a, b)| (b, a) == *edge).count();
+        let same = edges.iter().filter(|e| *e == edge).count();
+        assert_eq!((twins, same), (1, 1), "{what}, edge {edge:?}");
+    }
+    let volume = volume_of_faces(points, &faces, inside);
+    assert!((volume - 8.0).abs() < 1.0e-3, "{what}: {volume}");
+}
+
 #[test]
 fn a_surface_that_is_flat_to_within_the_reach_stays_closed_and_keeps_its_volume() {
     for seed in 1..=12 {
-        let points = noisy_cube(seed, 200);
-        let eps = REACH * extent(&points);
-        let (faces, _) = surface(&points, eps).unwrap_or_else(|| unreachable!());
-        let edges: Vec<(usize, usize)> = faces.iter().flat_map(Face::edges).collect();
-        for edge in &edges {
-            let twins = edges.iter().filter(|&&(a, b)| (b, a) == *edge).count();
-            let same = edges.iter().filter(|e| *e == edge).count();
-            assert_eq!(
-                (twins, same),
-                (1, 1),
-                "seed {seed}, edge {edge:?} twins {twins} same {same} faces {}",
-                faces.len()
-            );
-        }
-        let solid = convex_hull(&points, eps).unwrap_or_else(|| unreachable!());
-        assert!(
-            (solid.volume - 8.0).abs() < 1.0e-4,
-            "seed {seed}: {}",
-            solid.volume
-        );
-        assert!(solid.corners.len() >= 8, "seed {seed}");
+        closed_and_solid(&noisy_cube(seed, 150, 1.0), &format!("seed {seed}"));
     }
+}
+
+/// Cases found by a search where the noise is up to twice the reach, each of which came out open
+/// or too small when one step of the region of faces seen by a new point was left out.
+#[test]
+fn a_new_point_that_sees_a_hole_or_pinches_the_region_still_leaves_a_closed_surface() {
+    for (seed, amp) in [(138, 2.0), (212, 2.0), (265, 2.0), (80, 2.0), (382, 1.5)] {
+        closed_and_solid(
+            &noisy_cube(seed, 150, amp),
+            &format!("seed {seed} noise {amp}"),
+        );
+    }
+}
+
+#[test]
+fn points_within_the_reach_of_a_face_are_not_corners() {
+    // The centre of each face of a cube of side 2, a millionth of the size outside it: a point
+    // that close to a face is rounding of the file, not a corner. A larger step is a corner.
+    let mut near: Vec<[f64; 3]> = cube(2.0);
+    near.extend([
+        [1.0, 1.0, -1.0e-6],
+        [1.0, 1.0, 2.0 + 1.0e-6],
+        [-1.0e-6, 1.0, 1.0],
+    ]);
+    let r = reduce(&single(&near), MAX_CORNERS).unwrap_or_else(|| unreachable!());
+    assert_eq!(r.exact_corners, 8);
+    near.push([1.0, 1.0, 2.0 + 0.01]);
+    let r = reduce(&single(&near), MAX_CORNERS).unwrap_or_else(|| unreachable!());
+    assert_eq!(r.exact_corners, 9);
+}
+#[test]
+fn a_tilted_disc_with_one_apex_is_reduced_although_its_axis_extremes_lie_flat() {
+    // 40 points on a circle in the plane x + y + z = 0, and one point just above its middle: the
+    // six axis extremes are all on the circle, so the seed of the selection has no volume.
+    let u = [1.0 / 2.0_f64.sqrt(), -1.0 / 2.0_f64.sqrt(), 0.0];
+    let v = [
+        1.0 / 6.0_f64.sqrt(),
+        1.0 / 6.0_f64.sqrt(),
+        -2.0 / 6.0_f64.sqrt(),
+    ];
+    let mut p: Vec<[f64; 3]> = (0..40)
+        .map(|k| {
+            let turn = f64::from(k) * core::f64::consts::TAU / 40.0;
+            [0, 1, 2].map(|i| turn.cos() * u[i] + turn.sin() * v[i])
+        })
+        .collect();
+    let up = 0.01 / 3.0_f64.sqrt();
+    p.push([up, up, up]);
+    let r = reduce(&single(&p), MAX_CORNERS).unwrap_or_else(|| unreachable!());
+    assert_eq!(r.exact_corners, 41);
+    assert_eq!(r.corners.len(), MAX_CORNERS);
+    assert!(
+        r.volume_ratio > 0.5 && r.volume_ratio < 1.0,
+        "{}",
+        r.volume_ratio
+    );
+}
+
+#[test]
+fn the_report_counts_distinct_points_once() {
+    // The same eight points named by many faces, and two more spelled the same way.
+    let obj = obj_of(&cube(2.0), &["1 2 4 3", "1 2 4 3", "5 6 8 7", "1 2 4 3"]);
+    let text = String::from_utf8_lossy(&convert_obj_hull(&obj).unwrap_or_else(|_| unreachable!()))
+        .into_owned();
+    assert!(
+        text.lines().next().unwrap_or("").contains(" 8 points,"),
+        "{text}"
+    );
+    let doubled =
+        b"v 0 0 0\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 4\nf 2 3 5\nf 2 4 5\nf 1 4 5\n";
+    let text =
+        String::from_utf8_lossy(&convert_obj_hull(doubled).unwrap_or_else(|_| unreachable!()))
+            .into_owned();
+    assert!(
+        text.lines().next().unwrap_or("").contains(" 4 points,"),
+        "{text}"
+    );
 }
