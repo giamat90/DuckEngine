@@ -79,6 +79,8 @@ So the physics hull takes 27 of the 153 real models as they come. For the others
 
 Board cards for the follow-ups: 9-37 (the vertex colour, C2), 9-15 (the step from a mesh to a hull, C3), 9-38 (the overhang, C4).
 
+**Owner decision (2026-12-01):** all four recommendations were taken: C1 A (the own OBJ path), C2 drop the colour (done in 9-37), C3 the tool step (card 9-44, with the choices H1 to H4 of [mesh-to-hull-reduction](mesh-to-hull-reduction.md) taken as recommended), C4 find the cause (done in 9-38, 9-39 and 9-40).
+
 ## 6. Not verified
 
 - **No importer was built or run.** Section 3 is crates.io metadata read through a helper, partly unreliable; the code size and the behaviour on this pack of either crate are unknown, and the size of an own glTF reader was not estimated.
