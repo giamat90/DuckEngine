@@ -464,7 +464,28 @@ fn a_concave_polygon_in_another_plane_is_cut_inside_itself() {
 
 #[test]
 fn a_polygon_that_crosses_itself_is_still_cut_into_triangles() {
-    let text = "v 0 0 0\nv 2 2 0\nv 2 0 0\nv 0 2 0\nv 1 3 0\nf 1 2 3 4 5\n";
+    // Found by a search: no corner of it is an ear, so ear clipping gives up and the fan is used.
+    let text = "v 3 3 0\nv 4 6 0\nv 6 0 0\nv 5 3 0\nv 2 5 0\nf 1 2 3 4 5\n";
     let bytes = must(convert_obj(text.as_bytes()));
     assert_eq!(triangles(&bytes).len(), 3);
+}
+
+#[test]
+fn a_concave_hexagon_that_starts_at_its_reflex_corner_is_cut_inside_itself() {
+    // The L again, listed from the inner corner: the first corner is not an ear.
+    let text = "v 1 1 0\nv 1 2 0\nv 0 2 0\nv 0 0 0\nv 2 0 0\nv 2 1 0\nf 1 2 3 4 5 6\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 3.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_concave_pentagon_is_cut_without_covering_its_notch() {
+    // A square with a dent: the corner at (0, 0) is convex but its triangle contains the dent's tip.
+    let text = "v 0 0 0\nv 4 0 0\nv 4 4 0\nv 2 1 0\nv 0 4 0\nf 1 2 3 4 5\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 10.0).abs() < 1.0e-5, "{area}");
 }
