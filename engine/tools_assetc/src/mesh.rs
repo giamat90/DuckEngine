@@ -4,6 +4,8 @@
 //! quad is the exception (card 9-43): when the fan winds a triangle against the corner normals, or
 //! against the other triangle when the corners have no normals, it is cut along its other diagonal
 //! if that agrees better, so a bent or concave quad is not cut through its outside.
+//! A polygon of five corners or more whose fan is wound against it (a concave one) is cut by ear
+//! clipping (card 9-42).
 //! A corner that names a normal becomes a vertex shared by every face that names the same position,
 //! uv and normal; a corner without one becomes a vertex of its own carrying the flat normal of its
 //! triangle (counter-clockwise seen from the front; a triangle with no area gets the up normal).
@@ -102,8 +104,106 @@ fn agreement(obj: &Obj, cut: [[Corner; 3]; 2]) -> f32 {
     .fold(f32::INFINITY, f32::min)
 }
 
+/// The summed outward area vector of a polygon (twice its area along its normal).
+fn newell(points: &[[f32; 3]]) -> [f32; 3] {
+    let mut sum = [0.0; 3];
+    for (i, from) in points.iter().enumerate() {
+        let c = cross(*from, points[(i + 1) % points.len()]);
+        sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
+    }
+    sum
+}
+
+/// Whether no triangle of the fan from the first point is wound against the polygon.
+fn fan_is_sound(points: &[[f32; 3]], normal: [f32; 3]) -> bool {
+    points.windows(2).skip(1).all(|pair| {
+        let area = cross(sub(points[0], pair[0]), sub(points[0], pair[1]));
+        dot(area, normal) >= 0.0
+    })
+}
+
+type Flat = [f32; 2];
+
+/// Twice the signed area of the triangle `a`, `b`, `c` (positive when counter-clockwise).
+fn turn(a: Flat, b: Flat, c: Flat) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// A polygon flattened along the axis its normal points along the most; `sign` is positive when
+/// the flattened polygon runs counter-clockwise.
+struct Flattened {
+    points: Vec<Flat>,
+    sign: f32,
+}
+
+fn flatten(points: &[[f32; 3]], normal: [f32; 3]) -> Flattened {
+    let axis = (0..3).fold(0, |best, i| {
+        if normal[i].abs() > normal[best].abs() {
+            i
+        } else {
+            best
+        }
+    });
+    Flattened {
+        points: points
+            .iter()
+            .map(|p| [p[(axis + 1) % 3], p[(axis + 2) % 3]])
+            .collect(),
+        sign: if normal[axis] < 0.0 { -1.0 } else { 1.0 },
+    }
+}
+
+impl Flattened {
+    /// Whether the corner `at` of the polygon `rest` is an ear: it turns the way the polygon does
+    /// and no other corner is inside the triangle it cuts off.
+    fn is_ear(&self, rest: &[usize], at: usize) -> bool {
+        let n = rest.len();
+        let corner = |k: usize| self.points[rest[k % n]];
+        let [before, here, after] = [at + n - 1, at, at + 1].map(corner);
+        if self.sign * turn(before, here, after) <= 0.0 {
+            return false;
+        }
+        let own = [(at + n - 1) % n, at, (at + 1) % n];
+        !(0..n).filter(|k| !own.contains(k)).any(|k| {
+            let point = corner(k);
+            [
+                turn(before, here, point),
+                turn(here, after, point),
+                turn(after, before, point),
+            ]
+            .iter()
+            .all(|side| self.sign * side > 0.0)
+        })
+    }
+}
+
+/// The triangles of a polygon of at least five corners by ear clipping, or `None` when no ear is
+/// found (a polygon that crosses itself).
+fn ear_clip(obj: &Obj, face: &[Corner]) -> Option<Vec<[Corner; 3]>> {
+    let points: Vec<[f32; 3]> = face
+        .iter()
+        .map(|corner| at(&obj.positions, corner.position))
+        .collect();
+    let flat = flatten(&points, newell(&points));
+    let mut rest: Vec<usize> = (0..face.len()).collect();
+    let mut out = Vec::with_capacity(face.len() - 2);
+    while rest.len() > 3 {
+        let ear = (0..rest.len()).find(|&k| flat.is_ear(&rest, k))?;
+        let n = rest.len();
+        out.push([
+            face[rest[(ear + n - 1) % n]],
+            face[rest[ear]],
+            face[rest[(ear + 1) % n]],
+        ]);
+        rest.remove(ear);
+    }
+    out.push([face[rest[0]], face[rest[1]], face[rest[2]]]);
+    Some(out)
+}
+
 /// The triangles of a face: a fan from the first corner, except that a quad whose fan disagrees
-/// with its normals (score below zero) takes the other diagonal when that agrees better.
+/// with its normals (score below zero) takes the other diagonal when that agrees better, and a
+/// polygon of five corners or more whose fan is wound against the polygon is ear-clipped.
 fn cut(obj: &Obj, face: &[Corner]) -> Vec<[Corner; 3]> {
     if let [a, b, c, d] = *face {
         let fan = [[a, b, c], [a, c, d]];
@@ -114,10 +214,21 @@ fn cut(obj: &Obj, face: &[Corner]) -> Vec<[Corner; 3]> {
         }
         return fan.to_vec();
     }
-    face.windows(2)
+    let fan: Vec<[Corner; 3]> = face
+        .windows(2)
         .skip(1)
         .map(|pair| [face[0], pair[0], pair[1]])
-        .collect()
+        .collect();
+    if face.len() > 4 {
+        let points: Vec<[f32; 3]> = face
+            .iter()
+            .map(|corner| at(&obj.positions, corner.position))
+            .collect();
+        if !fan_is_sound(&points, newell(&points)) {
+            return ear_clip(obj, face).unwrap_or(fan);
+        }
+    }
+    fan
 }
 
 impl Builder {

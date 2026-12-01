@@ -374,3 +374,129 @@ f 1 2 3 4//1
         assert!(geometric_normal(corners)[2] > 0.0, "{corners:?}");
     }
 }
+
+/// The summed area of the triangles in the z = 0 plane, and whether all are wound counter-clockwise.
+fn flat_area_and_winding(bytes: &[u8]) -> (f32, bool) {
+    let tris = triangles(bytes);
+    let up = tris
+        .iter()
+        .all(|(corners, _)| geometric_normal(*corners)[2] > 0.0);
+    let area = tris
+        .iter()
+        .map(|(corners, _)| 0.5 * geometric_normal(*corners)[2])
+        .sum();
+    (area, up)
+}
+
+#[test]
+fn a_concave_hexagon_is_cut_into_triangles_inside_it() {
+    // An L (area 3) that starts at (2, 0): the fan from there winds the third triangle the wrong way.
+    let text = "v 2 0 0
+v 2 1 0
+v 1 1 0
+v 1 2 0
+v 0 2 0
+v 0 0 0
+f 1 2 3 4 5 6
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    assert_eq!(triangles(&bytes).len(), 4);
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 3.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_concave_hexagon_listed_clockwise_keeps_its_winding() {
+    // The same L listed clockwise from a corner whose fan fails: every triangle is wound clockwise.
+    let text = "v 2 1 0
+v 2 0 0
+v 0 0 0
+v 0 2 0
+v 1 2 0
+v 1 1 0
+f 1 2 3 4 5 6
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let tris = triangles(&bytes);
+    assert_eq!(tris.len(), 4);
+    let (mut area, mut down) = (0.0, true);
+    for (corners, _) in tris {
+        let z = geometric_normal(corners)[2];
+        down &= z < 0.0;
+        area -= 0.5 * z;
+    }
+    assert!(down && (area - 3.0).abs() < 1.0e-5, "{down} {area}");
+}
+
+#[test]
+fn a_convex_hexagon_is_still_a_fan() {
+    let text = "v 1 0 0
+v 2 0 0
+v 3 1 0
+v 2 2 0
+v 1 2 0
+v 0 1 0
+vn 0 0 1
+f 1//1 2//1 3//1 4//1 5//1 6//1
+";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let mesh = must(Mesh::parse(&bytes));
+    let indices: Vec<u32> = (0..12).map(|i| mesh.index(i).unwrap_or(u32::MAX)).collect();
+    assert_eq!(indices, [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5]);
+}
+
+#[test]
+fn a_concave_polygon_in_another_plane_is_cut_inside_itself() {
+    // The L of the first test standing in the plane x = 0 (y, z as its two axes), seen from +x.
+    let text = "v 0 2 0\nv 0 2 1\nv 0 1 1\nv 0 1 2\nv 0 0 2\nv 0 0 0\nf 1 2 3 4 5 6\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let tris = triangles(&bytes);
+    assert_eq!(tris.len(), 4);
+    let mut area = 0.0;
+    for (corners, _) in tris {
+        let x = geometric_normal(corners)[0];
+        assert!(x > 0.0, "a triangle is wound the wrong way: {corners:?}");
+        area += 0.5 * x;
+    }
+    assert!((area - 3.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_polygon_that_crosses_itself_is_still_cut_into_triangles() {
+    // Found by a search: no corner of it is an ear, so ear clipping gives up and the fan is used.
+    let text = "v 3 3 0\nv 4 6 0\nv 6 0 0\nv 5 3 0\nv 2 5 0\nf 1 2 3 4 5\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    assert_eq!(triangles(&bytes).len(), 3);
+}
+
+#[test]
+fn a_concave_hexagon_that_starts_at_its_reflex_corner_is_cut_inside_itself() {
+    // The L again, listed from the inner corner: the first corner is not an ear.
+    let text = "v 1 1 0\nv 1 2 0\nv 0 2 0\nv 0 0 0\nv 2 0 0\nv 2 1 0\nf 1 2 3 4 5 6\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 3.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_concave_pentagon_is_cut_without_covering_its_notch() {
+    // A square with a dent: the corner at (0, 0) is convex but its triangle contains the dent's tip.
+    let text = "v 0 0 0\nv 4 0 0\nv 4 4 0\nv 2 1 0\nv 0 4 0\nf 1 2 3 4 5\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 10.0).abs() < 1.0e-5, "{area}");
+}
+
+#[test]
+fn a_pentagon_with_a_reflex_corner_in_the_middle_is_cut_inside_itself() {
+    // Found by a search among simple pentagons: the fan is wrong, and clipping a corner that turns
+    // the wrong way would give a triangle wound against the polygon.
+    let text = "v 0 3 0\nv 4 5 0\nv 1 1 0\nv 6 5 0\nv 6 8 0\nf 1 2 3 4 5\n";
+    let bytes = must(convert_obj(text.as_bytes()));
+    let (area, up) = flat_area_and_winding(&bytes);
+    assert!(up, "a triangle is wound the wrong way");
+    assert!((area - 11.0).abs() < 1.0e-4, "{area}");
+}
