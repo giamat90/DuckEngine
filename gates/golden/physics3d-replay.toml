@@ -1,10 +1,10 @@
-# D2 golden hashes of the 3D scenes of the physics crate (card 8-13, re-recorded in cards 8-81, 9-4 and 9-11). Protected path (gates/): a change is a governance change.
+# D2 golden hashes of the 3D scenes of the physics crate (card 8-13, re-recorded in cards 8-81, 9-4, 9-11 and 9-51). Protected path (gates/): a change is a governance change.
 # State hash (FNV-1a 64 bit, World::state_hash) after the listed steps of each scene, scalar serial reference,
 # feature cross-platform-determinism on. Regenerate only in a governance task: see wiki/architecture/physics.md section 3.
 format = 1
 feature = "cross-platform-determinism"
 toolchain = "1.94.1"
-recorded = "2026-11-26, Windows x86-64 and a local Linux x86-64 run (WSL2) printed the same hashes for every scene and step (develop e13686a; the physics crate is unchanged at c4ab6eb); the hosted comparison is the ci run on the release PR"
+recorded = "2026-12-01, Windows x86-64 and a local Linux x86-64 run (WSL2) printed the same hashes for every scene and step (main 2d34463 plus card 9-51; only the scene mixed pile 3d changed)"
 recorder = "cargo test -p physics --features cross-platform-determinism --test golden3d -- print_the_golden_lines --nocapture --test-threads=1"
 
 [[scene]]
@@ -87,27 +87,27 @@ name = "mixed pile 3d"
 steps = 200
 stride = 10
 [scene.hash]
-1 = "f6f4573dcb202972"
-10 = "84c05f7c4af789c5"
-20 = "7fef038a6e275942"
-30 = "c223412d4ee5e729"
-40 = "2524290c50554d22"
-50 = "64219ce1aaccd7eb"
-60 = "7eb913f46d611a62"
-70 = "be952e9f3ddf058f"
-80 = "a3d4086ec93d8dcd"
-90 = "e1904895b2fb59be"
-100 = "7c2552e3eaa70c30"
-110 = "5d6dc284e95c5da9"
-120 = "9bede64f918371e9"
-130 = "1362f5d9696129b1"
-140 = "4bc9e85676e37a7f"
-150 = "4632eaade27d2f82"
-160 = "5211da87fc63f20e"
-170 = "22260b18a6ff4e54"
-180 = "ee3e41a6064a2617"
-190 = "8bd7d9bdcca05b91"
-200 = "c76fc2ad315df3b7"
+1 = "e551c161654e5128"
+10 = "7124927f5f1eb683"
+20 = "55e40b882f4f402b"
+30 = "8c9f68d448bc4869"
+40 = "21d6beb8847b1f86"
+50 = "8ef35356ea85c3ad"
+60 = "2dd3adbac6893761"
+70 = "5b10c251eb5d1c06"
+80 = "8e28e7dc9d914ec5"
+90 = "595406539125ca67"
+100 = "71e57ef05c6f1329"
+110 = "e0d3e067214015e7"
+120 = "5bb76fb6a124b3ca"
+130 = "262e70f05cdcda9e"
+140 = "c946d4964d8ac419"
+150 = "0011daa52ebb5312"
+160 = "63099eadee05446a"
+170 = "45e3c0cfa7be78b2"
+180 = "b731f06d435d5ae8"
+190 = "468a03a008f733ef"
+200 = "4dd1b6e470c76dd0"
 
 [[scene]]
 name = "joint chain 3d"

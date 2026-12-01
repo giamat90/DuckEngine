@@ -10,12 +10,13 @@
 //! the margin from the reference plane are dropped, more than four are cut down to the four that
 //! spread most, and when nothing is left the single point of GJK stands.
 //!
-//! Two more tries serve a contact that is no deeper than [`FACE_WINDOW`] of the reach (card 8-71):
-//! when the normal of EPA leans past [`MIN_FACE_COSINE`] from every face, the nearest face within
-//! about 45 degrees is tried ([`widened`]); and when the other shape has no face, every corner
-//! within the margin of its farthest plane is a candidate, so a slightly tilted edge keeps both
-//! ends. The first is accepted only when its deepest point and gap agree with GJK ([`agrees`]); the
-//! second only adds points to a manifold that the first rule already gave.
+//! Two more tries serve a contact (card 8-71): when the normal of EPA leans past
+//! [`MIN_FACE_COSINE`] from every face, the nearest face within about 45 degrees is tried
+//! ([`widened`], only for a contact no deeper than [`FACE_WINDOW`] of the reach); and when the other
+//! shape has no face, every corner within the margin of its farthest plane is a candidate, so a
+//! slightly tilted edge keeps both ends, at any depth (card 9-51: a hull that lands fast is deep at
+//! its first contact). The first is accepted only when its deepest point and gap agree with GJK
+//! ([`agrees`]); the second only adds points to a manifold that the first rule already gave.
 //!
 //! A sphere is a point and a capsule a segment, so a capsule that lies on a face gets two points and
 //! a sphere one. Only `+ - * /` and `sqrt` are used, in a fixed order.
@@ -794,13 +795,15 @@ pub(super) fn contact(first: &Convex, second: &Convex, margin: f32) -> Option<Ma
         band: margin,
     };
     // The answer of a fitted reference stands as it was (the corners on the farthest plane of the
-    // other shape); when that shape has no face and the contact is shallow, the corners within the
-    // margin of that plane are added (card 8-71): a tilted edge keeps both ends. The normal and the
-    // reference are the same, so only points beyond the old ones can appear.
+    // other shape); when that shape has no face, the corners within the margin of that plane are
+    // added (card 8-71): a tilted edge keeps both ends. This holds for a deep contact as well (card
+    // 9-51): a hull that lands fast is deep at the first step of contact, and with the one corner
+    // that EPA names the push-out hops from corner to corner and never wins against the fall. The
+    // normal and the reference are the same, so only points beyond the old ones can appear.
     let narrow = clip_manifold(pair, which, faces, Ask { band: 0.0, ..ask });
     // Only a manifold of one point can gain: two points are an edge or a face already.
     let lone = narrow.is_some_and(|m| m.count == 1);
-    let wider = (lone && faces.1.normal.is_none() && is_shallow(first, second, &single))
+    let wider = (lone && faces.1.normal.is_none())
         .then(|| clip_manifold(pair, which, faces, ask))
         .flatten();
     let manifold = wider.or(narrow);
@@ -1888,6 +1891,19 @@ mod tests {
         // Level, and with the ends 0.2 mm, 5 mm and 15 mm apart (inside the margin): two points.
         for rise in [0.0, 0.0002, 0.005, 0.015] {
             let found = prism_on_the_floor(rise, 0.001);
+            assert!(
+                found.is_some_and(|m| m.count == 2),
+                "rise {rise}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prism_with_an_edge_down_keeps_both_ends_of_the_edge_when_it_lands_deep() {
+        // Card 9-51: 0.1 m inside the floor is deeper than the window of the prism (0.05 of its
+        // reach), and the edge still keeps both ends, with the lower end at the depth of GJK.
+        for rise in [0.0, 0.005, 0.015] {
+            let found = prism_on_the_floor(rise, 0.1);
             assert!(
                 found.is_some_and(|m| m.count == 2),
                 "rise {rise}: {found:?}"
