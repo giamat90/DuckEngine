@@ -30,6 +30,13 @@ fn a_bad_frame_count_exits_two_with_the_usage() {
 }
 
 #[test]
+fn a_refused_shared_argument_prints_the_usage_that_names_mesh() {
+    let output = run(&["--frames", "0"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--mesh FILE.dmesh"), "{stderr}");
+}
+
+#[test]
 fn an_unknown_backend_exits_two() {
     let output = run(&["--backend", "metal"]);
     assert_eq!(output.status.code(), Some(EXIT_USAGE));

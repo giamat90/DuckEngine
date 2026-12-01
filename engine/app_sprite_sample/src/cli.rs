@@ -58,12 +58,22 @@ where
     I: IntoIterator<Item = String>,
     F: FnOnce(&Args) -> Result<RunReport, RunError>,
 {
+    execute_with_usage(args, USAGE, run)
+}
+
+/// As [`execute`], with `usage` printed after a refused argument: a sample that takes more options
+/// than the shared parser (card 9-41) names them there.
+pub fn execute_with_usage<I, F>(args: I, usage: &str, run: F) -> Outcome
+where
+    I: IntoIterator<Item = String>,
+    F: FnOnce(&Args) -> Result<RunReport, RunError>,
+{
     let args = match Args::parse(args) {
         Ok(args) => args,
         Err(error) => {
             return Outcome {
                 code: EXIT_USAGE,
-                message: format!("error: {error}\n{USAGE}"),
+                message: format!("error: {error}\n{usage}"),
             };
         }
     };
@@ -138,6 +148,19 @@ mod tests {
             outcome.message
         );
         assert!(outcome.message.ends_with(USAGE), "{}", outcome.message);
+    }
+
+    #[test]
+    fn another_usage_line_is_the_one_printed() {
+        let outcome = execute_with_usage(words(&["--frames", "0"]), "usage: other", |_| {
+            panic!("the sample must not run with a refused command line")
+        });
+        assert_eq!(outcome.code, EXIT_USAGE);
+        assert!(
+            outcome.message.ends_with("usage: other"),
+            "{}",
+            outcome.message
+        );
     }
 
     #[test]

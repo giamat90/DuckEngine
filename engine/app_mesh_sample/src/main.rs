@@ -9,7 +9,7 @@
 
 use app_mesh_sample::app;
 use app_mesh_sample::mesh_arg::{USAGE, split_mesh_arg};
-use app_sprite_sample::cli::{EXIT_OK, EXIT_USAGE, execute};
+use app_sprite_sample::cli::{EXIT_OK, EXIT_USAGE, execute_with_usage};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    let outcome = execute(rest, |args| {
+    let outcome = execute_with_usage(rest, USAGE, |args| {
         app::run_with_mesh(args, mesh.as_deref().map(Path::new))
     });
     if outcome.code == EXIT_OK {
