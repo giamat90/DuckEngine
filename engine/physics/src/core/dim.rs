@@ -187,6 +187,23 @@ pub trait Dim: Sized {
         true
     }
 
+    /// The distance, in metres, a body of linear velocity `velocity` moves in a step of `dt` seconds,
+    /// which the broadphase adds to the box of the body and the contact reach adds to the speculative
+    /// margin, so that a body that is faster than the margin per step meets what it is about to hit
+    /// (card 9-52). The default is zero: a dimension that has not taken the card keeps the fixed
+    /// margins and its pair lists and hashes are those of before.
+    fn sweep(_velocity: Self::Vec, _dt: f32) -> f32 {
+        0.0
+    }
+
+    /// The thinnest size of `shape`, in metres: a body that moves farther than this in one step can
+    /// end the step on the far side of a shape that thin without ever having touched it, so the
+    /// reach of [`Dim::sweep`] is used only past it (card 9-54). The default is infinite: a
+    /// dimension that has not taken the card never uses the sweep.
+    fn thickness(_shape: &Self::Shape) -> f32 {
+        f32::INFINITY
+    }
+
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid
     /// orientation (normalised) without calling `sin`, `cos` or `atan2`.
     fn advance_rotation(rot: Self::Rot, angular_velocity: Self::Ang, dt: f32) -> Self::Rot;

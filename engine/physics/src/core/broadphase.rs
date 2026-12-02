@@ -100,14 +100,18 @@ impl<D: Dim> Broadphase<D> {
 
     /// Tells the dynamic tree where the dynamic bodies of `slots` are now. The caller has checked
     /// every box with [`Broadphase::can_hold`], so no update fails.
-    pub(super) fn move_proxies(&mut self, slots: &[Option<Slot<D>>]) -> Result<(), PhysicsError> {
+    pub(super) fn move_proxies(
+        &mut self,
+        slots: &[Option<Slot<D>>],
+        dt: f32,
+    ) -> Result<(), PhysicsError> {
         slots
             .iter()
             .flatten()
             .filter(|slot| slot.body.kind() == BodyKind::Dynamic)
             .try_for_each(|slot| {
                 self.dynamic_tree
-                    .update(slot.proxy, &slot.body.bounds())
+                    .update(slot.proxy, &slot.body.swept_bounds(dt))
                     .map(drop)
             })
     }
