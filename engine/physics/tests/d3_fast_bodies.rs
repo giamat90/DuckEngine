@@ -932,3 +932,183 @@ fn the_bouncier_body_decides_the_bounce_of_a_caught_hit() -> Result<(), PhysicsE
     assert!((up - 96.0).abs() < 5.0, "it left at {up} m/s, not about 96");
     Ok(())
 }
+
+/// The world of these tests with the solver's restitution threshold set to `threshold`.
+fn world_with_threshold(threshold: f32) -> Result<World, PhysicsError> {
+    World::new(WorldConfig {
+        max_bodies: 8,
+        gravity: Vec3::ZERO,
+        max_pairs: 256,
+        broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+        max_manifolds: 256,
+        max_joints: 0,
+        speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+        solver: SolverConfig {
+            restitution_threshold: threshold,
+            ..SolverConfig::DEFAULT
+        },
+        sleep: SleepConfig::DEFAULT,
+    })
+}
+
+#[test]
+fn a_caught_hit_slower_than_the_restitution_threshold_does_not_bounce() -> Result<(), PhysicsError>
+{
+    // Card 9-63: the parting at a time of impact keeps the solver's threshold, as a contact does.
+    let mut world = world_with_threshold(200.0)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 12.0, 0.0),
+        Shape3::Sphere { radius: 0.5 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    ball.restitution = 0.8;
+    let handle = world.create_body(&ball)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+    }
+    let body = world.body(handle)?;
+    assert!(body.position().y > 0.0, "the ball passed the wall");
+    let left = body.linear_velocity().y;
+    assert!(left.abs() < 1.0, "it left at {left} m/s");
+    Ok(())
+}
+
+/// The speeds along y of a light ball that falls on a heavy plate rising to a ledge, after the step
+/// in which the plate meets the ledge first and the ball meets the plate, and the energy of the two
+/// before and after.
+fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    let mut ledge = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.9, 0.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(0.2, 0.05, 0.2),
+        },
+    );
+    ledge.restitution = 1.0;
+    world.create_body(&ledge)?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, height, 0.0),
+        Shape3::Sphere { radius: 0.1 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -100.0, 0.0);
+    ball.restitution = 1.0;
+    let ball = world.create_body(&ball)?;
+    let mut plate = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(1.0, 0.05, 1.0),
+        },
+    );
+    plate.linear_velocity = Vec3::new(0.0, 100.0, 0.0);
+    plate.restitution = 1.0;
+    let plate = world.create_body(&plate)?;
+    let energy = |world: &World| -> Result<f32, PhysicsError> {
+        [ball, plate].iter().try_fold(0.0, |sum, &handle| {
+            let body = world.body(handle)?;
+            let speed = body.linear_velocity();
+            Ok(sum + 0.5 * speed.dot(speed) / body.inverse_mass())
+        })
+    };
+    let before = energy(&world)?;
+    world.step(DT)?;
+    let after = energy(&world)?;
+    let ball_v = world.body(ball)?.linear_velocity().y;
+    let plate_v = world.body(plate)?.linear_velocity().y;
+    Ok((ball_v, plate_v, before, after))
+}
+
+#[test]
+fn a_body_whose_first_hit_is_another_body_takes_the_push_of_what_met_it_and_no_energy_is_added()
+-> Result<(), PhysicsError> {
+    // Card 9-63: the plate meets the ledge first, the ball meets the plate; each meeting is one
+    // push on both bodies, so the energy of a fully elastic step stays what it was.
+    for k in 0..6_u8 {
+        let (ball_v, plate_v, before, after) =
+            ball_on_a_plate_under_a_ledge(1.5 + 0.05 * f32::from(k))?;
+        assert!(ball_v > 250.0, "start {k}: the ball left at {ball_v} m/s");
+        assert!(plate_v < 0.0, "start {k}: the plate left at {plate_v} m/s");
+        assert!(
+            after <= before * 1.001,
+            "start {k}: the energy went from {before} to {after}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sleeping_body_that_a_fast_one_meets_wakes_and_moves() -> Result<(), PhysicsError> {
+    // Card 9-63: the push of a time of impact wakes what it pushes; a sleeping body is at rest.
+    let mut world = world(Vec3::ZERO)?;
+    let resting = world.create_body(&BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, cube(0.5)))?;
+    for _ in 0..60 {
+        world.step(DT)?;
+    }
+    assert!(world.body(resting)?.is_asleep(), "the cube fell asleep");
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(-5.0, 0.0, 0.0),
+        Shape3::Sphere { radius: 0.25 },
+    );
+    ball.linear_velocity = Vec3::new(120.0, 0.0, 0.0);
+    world.create_body(&ball)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+    }
+    let cube = world.body(resting)?;
+    assert!(
+        cube.position().x > 0.5,
+        "the cube is at x {} and asleep: {}",
+        cube.position().x,
+        cube.is_asleep()
+    );
+    Ok(())
+}
+
+/// The speed along y a ball of restitution 0.8 leaves a wall with after it hit it at 120 m/s,
+/// with the solver's restitution threshold at `threshold`.
+fn bounce_with_threshold(threshold: f32) -> Result<f32, PhysicsError> {
+    let mut world = world_with_threshold(threshold)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 12.0, 0.0),
+        Shape3::Sphere { radius: 0.5 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    ball.restitution = 0.8;
+    let handle = world.create_body(&ball)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.linear_velocity().y)
+}
+
+#[test]
+fn a_caught_hit_exactly_at_the_restitution_threshold_bounces() -> Result<(), PhysicsError> {
+    // As in the solver, a pair that closes at the threshold itself bounces.
+    let at = bounce_with_threshold(120.0)?;
+    assert!(
+        (at - 96.0).abs() < 5.0,
+        "at the threshold it left at {at} m/s"
+    );
+    let above = bounce_with_threshold(120.01)?;
+    assert!(above.abs() < 1.0, "just above it left at {above} m/s");
+    Ok(())
+}

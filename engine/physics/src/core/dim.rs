@@ -241,15 +241,6 @@ pub trait Dim: Sized {
         0.0
     }
 
-    /// `velocity` with its part along the unit vector `normal` brought down to `target` when it is
-    /// above it, the rest kept (a body held back to its time of impact leaves what it met as the
-    /// contact solver would part the two, cards 9-61 and 9-62; `target` is negative for a
-    /// bounce). The default keeps the velocity.
-    #[must_use]
-    fn approach_limited(velocity: Self::Vec, _normal: Self::Vec, _target: f32) -> Self::Vec {
-        velocity
-    }
-
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid
     /// orientation (normalised) without calling `sin`, `cos` or `atan2`.
     fn advance_rotation(rot: Self::Rot, angular_velocity: Self::Ang, dt: f32) -> Self::Rot;

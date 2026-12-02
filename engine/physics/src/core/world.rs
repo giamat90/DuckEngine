@@ -96,6 +96,8 @@ pub struct World<D: Dim> {
     manifolds: ManifoldList<D>,
     joints: JointTable<D>,
     speculative_margin: f32,
+    /// The solver's restitution threshold, which the parting at a time of impact uses too (card 9-63).
+    restitution_threshold: f32,
     /// The step time of the last step, which the contacts made after it were reached with (card
     /// 9-52); zero until the first step.
     step_dt: f32,
@@ -211,9 +213,9 @@ fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
 }
 
 /// A body's first meeting in a step with a followed body (or a followed body's with any other): the
-/// fraction of the step, the normal (from it to what it met) and the speed along the normal it
-/// leaves with (cards 9-61, 9-62).
-type Hit<D> = (f32, <D as Dim>::Vec, f32);
+/// fraction of the step, the normal (from it to what it met) and the slot of what it met (cards
+/// 9-61, 9-63).
+type Hit<D> = (f32, <D as Dim>::Vec, usize);
 
 /// How far a body went in the step, from `begun` to `ended`.
 fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
@@ -229,23 +231,32 @@ fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
     ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
 }
 
-/// The speed along `normal` that the body `ended` leaves with after it met `other` at its time of
-/// impact (cards 9-61, 9-62): the two part as the contact solver would part them, from the speed
-/// they share (weighed by their masses; the other's own speed for a static body) by the larger of
-/// their restitutions times the speed they closed at, so momentum along the normal is kept and a
-/// bouncy body bounces.
-fn kept_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
-    let mine = D::along(ended.linear_velocity(), normal);
-    let theirs = D::along(other.linear_velocity(), normal);
-    let (inv_mine, inv_theirs) = (ended.inverse_mass(), other.inverse_mass());
-    let both = inv_mine + inv_theirs;
-    let shared = if both > 0.0 {
-        (mine * inv_theirs + theirs * inv_mine) / both
+/// The speed that `first` loses and `second` gains along `normal` (from `first` to `second`) when
+/// two bodies held back to their time of impact are parted (cards 9-61 to 9-63): one push, equal
+/// and opposite, worked out from the speeds they have now, as the contact solver would part them
+/// (the larger of their restitutions when they close at least `threshold`, none below it); `None`
+/// when they do not close or neither can move. Momentum is kept and no energy is added; a pair
+/// whose two hits name each other is parted once (after the first push they no longer close).
+fn parting_push<D: Dim>(
+    first: &Body<D>,
+    second: &Body<D>,
+    normal: D::Vec,
+    threshold: f32,
+) -> Option<(f32, f32)> {
+    let closing =
+        D::along(first.linear_velocity(), normal) - D::along(second.linear_velocity(), normal);
+    let (inv_first, inv_second) = (first.inverse_mass(), second.inverse_mass());
+    let both = inv_first + inv_second;
+    if !(closing > 0.0 && both > 0.0) {
+        return None;
+    }
+    let bounce = if closing >= threshold {
+        first.restitution().max(second.restitution())
     } else {
-        theirs
+        0.0
     };
-    let bounce = ended.restitution().max(other.restitution());
-    shared - bounce * (mine - shared)
+    let push = (1.0 + bounce) * closing / both;
+    Some((push * inv_first, push * inv_second))
 }
 
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
@@ -254,7 +265,7 @@ fn kept_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
 /// [`Dim::follow_limit`] in the step (bodies that move together are left to their contacts).
 fn impact_with<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
-    (other_begun, other_ended): (&Body<D>, &Body<D>),
+    (slot, other_begun, other_ended): (usize, &Body<D>, &Body<D>),
     margin: f32,
 ) -> Option<Hit<D>> {
     if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
@@ -275,7 +286,7 @@ fn impact_with<D: Dim>(
     );
     let (at, normal) =
         distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
-    (at < length).then(|| (at / length, normal, kept_speed(ended, other_ended, normal)))
+    (at < length).then_some((at / length, normal, slot))
 }
 
 /// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
@@ -320,7 +331,7 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
         })
         .filter_map(|other| {
             let begun = &travel.slots.get(other)?.as_ref()?.body;
-            Some((begun, travel.scratch.get(other)?.as_ref()?))
+            Some((other, begun, travel.scratch.get(other)?.as_ref()?))
         })
         .filter_map(|other| impact_with::<D>((begun, ended), other, travel.margin))
         .reduce(earlier::<D>)
@@ -483,6 +494,7 @@ impl<D: Dim> World<D> {
             manifolds,
             joints,
             speculative_margin: config.speculative_margin,
+            restitution_threshold: config.solver.restitution_threshold,
             step_dt: 0.0,
             grown_thinnest: f32::INFINITY,
             grown_dt: 0.0,
@@ -1188,8 +1200,8 @@ impl<D: Dim> World<D> {
 
     /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
     /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
-    /// rest of its velocity, and along the normal leaves as the contact solver would part the two:
-    /// momentum kept, bouncing by their restitution (card 9-62).
+    /// rest of its velocity, and the two are parted along the normal as the contact solver would
+    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63).
     fn limit_travel(&mut self) {
         self.held.fill(None);
         if !D::follow_limit().is_finite() {
@@ -1212,16 +1224,42 @@ impl<D: Dim> World<D> {
         for index in 0..self.scratch.len() {
             self.hold_back(index);
         }
+        for index in 0..self.scratch.len() {
+            self.part(index);
+        }
     }
 
     /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
     fn hold_back(&mut self, index: usize) {
         let start = self.slots[index].as_ref().map(|slot| slot.body.position());
-        if let (Some((fraction, normal, keep)), Some(start), Some(copy)) =
+        if let (Some((fraction, _, _)), Some(start), Some(copy)) =
             (self.held[index], start, self.scratch[index].as_mut())
         {
             copy.retreat(start, fraction);
-            copy.stop_approach(normal, keep);
+        }
+    }
+
+    /// Parts the copy in `index` from what it met at its time of impact, if the two still close
+    /// (card 9-63: one push on both, in slot order, from the speeds they have by then).
+    fn part(&mut self, index: usize) {
+        let Some(&Some((_, normal, other))) = self.held.get(index) else {
+            return;
+        };
+        let pushes = match (self.scratch.get(index), self.scratch.get(other)) {
+            (Some(Some(first)), Some(Some(second))) => {
+                parting_push(first, second, normal, self.restitution_threshold)
+            }
+            _ => None,
+        };
+        let Some((first, second)) = pushes else {
+            return;
+        };
+        // A body that cannot move (static, kinematic) is not pushed, so its state stays as it was.
+        if let Some(Some(body)) = self.scratch.get_mut(index).filter(|_| first > 0.0) {
+            body.push_along(normal, -first);
+        }
+        if let Some(Some(body)) = self.scratch.get_mut(other).filter(|_| second > 0.0) {
+            body.push_along(normal, second);
         }
     }
 
