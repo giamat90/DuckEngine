@@ -222,15 +222,6 @@ impl Dim for D3 {
         velocity.dot(normal)
     }
 
-    fn approach_limited(velocity: Vec3, normal: Vec3, target: f32) -> Vec3 {
-        let along = velocity.dot(normal);
-        if along > target {
-            velocity - normal * (along - target)
-        } else {
-            velocity
-        }
-    }
-
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {
         narrowphase::collide(a, b, margin)
     }

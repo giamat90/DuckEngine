@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.145** - Card 9-63 (Class 2): bodies held back to their time of impact are parted by one push on both, with the restitution threshold, so no energy is added (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-63.md`).
 > - **v1.143** - Card 9-62 (Class 2): a hit caught by the time of impact bounces by the restitution of the pair (owner's choice), and the search looks only at the pairs with a followed body (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-62.md`).
 > - **v1.142** - Card 9-61 (Class 2): the time of impact follows two bodies together, and a held-back body stops going into what it met (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-61.md`).
 > - **v1.141** - Card 9-60 (Class 2): the boxes of the broadphase are grown again at the start of a step when bodies or the step time changed, and a hull's thinnest width takes the widths across its edges (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-60.md`).

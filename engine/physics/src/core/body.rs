@@ -403,10 +403,10 @@ impl<D: Dim> Body<D> {
         self.position = start + (self.position + start * -1.0) * fraction;
     }
 
-    /// Brings the velocity along `normal`, towards what the body met at its time of impact, down
-    /// to `target` (card 9-61).
-    pub(crate) fn stop_approach(&mut self, normal: D::Vec, target: f32) {
-        self.linear_velocity = D::approach_limited(self.linear_velocity, normal, target);
+    /// Adds `amount` along `normal` to the linear velocity (card 9-63: the push that parts two
+    /// bodies at their time of impact).
+    pub(crate) fn push_along(&mut self, normal: D::Vec, amount: f32) {
+        self.linear_velocity = self.linear_velocity + normal * amount;
     }
 
     /// The shape at the body's position and orientation, as the narrowphase reads it.
