@@ -139,6 +139,16 @@ fn store<D: Dim>(slot: &mut Option<Slot<D>>, copy: Option<&Body<D>>) {
     }
 }
 
+/// The thinnest size of any shape in the world ([`Dim::thickness`]): a body that moves more than this
+/// in one step can pass some shape of the world, so its box is grown (card 9-58).
+fn thinnest_shape<D: Dim>(slots: &[Option<Slot<D>>]) -> f32 {
+    slots
+        .iter()
+        .flatten()
+        .map(|slot| D::thickness(&slot.body.shape()))
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
 fn contact_of<D: Dim>(
     slots: &[Option<Slot<D>>],
@@ -855,10 +865,12 @@ impl<D: Dim> World<D> {
             self.joints.live(),
             frame,
         );
+        let thinnest = thinnest_shape(&self.slots);
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
-                body.motion_is_finite() && broadphase.can_hold(body.kind(), &body.swept_bounds(dt))
+                body.motion_is_finite()
+                    && broadphase.can_hold(body.kind(), &body.swept_bounds(dt, thinnest))
             });
         if !stays_finite {
             self.note_unfit();
@@ -878,7 +890,7 @@ impl<D: Dim> World<D> {
         self.clamped = clamped;
         // `can_hold` was checked above for every body, so this cannot fail on a committed step; the
         // check and the move must stay equivalent for the step to remain atomic.
-        self.broadphase.move_proxies(&self.slots, dt)?;
+        self.broadphase.move_proxies(&self.slots, dt, thinnest)?;
         self.step_dt = dt;
         self.steps += 1;
         if self.sleep.enabled {
