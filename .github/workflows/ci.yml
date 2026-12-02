@@ -185,7 +185,8 @@ jobs:
     name: metrics (${{ matrix.os }})
     if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'   # report only and costly: skip on main and tags
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # 40 minutes since card 8-141: the Coverage step alone takes 23 to 25 minutes on Windows now.
+    timeout-minutes: 40
     env:
       # cargo-mutants must not see -D warnings: a mutant that trips a warning
       # would be counted as unviable instead of caught.
