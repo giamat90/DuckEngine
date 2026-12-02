@@ -84,7 +84,12 @@ struct TempFile(std::path::PathBuf);
 
 impl TempFile {
     fn with(name: &str, bytes: &[u8]) -> Self {
-        let path = std::env::temp_dir().join(format!("duck-mesh-{}-{name}", std::process::id()));
+        // A counter in the name: tests of one process run at the same time and each removes its
+        // file when it is dropped (card 9-55).
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("duck-mesh-{}-{number}-{name}", std::process::id()));
         assert!(std::fs::write(&path, bytes).is_ok());
         Self(path)
     }
@@ -98,6 +103,19 @@ impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+#[test]
+fn two_temp_files_of_one_name_do_not_share_a_path() {
+    // Card 9-55: the two device tests that write "wide.dmesh" run in one process at the same time;
+    // one that shared the path of the other lost its file when the other finished.
+    let first = TempFile::with("same.dmesh", b"one");
+    let second = TempFile::with("same.dmesh", b"two");
+    assert_ne!(first.path(), second.path());
+    assert_eq!(
+        std::fs::read(first.path()).ok().as_deref(),
+        Some(&b"one"[..])
+    );
 }
 
 #[test]
