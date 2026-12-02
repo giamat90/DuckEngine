@@ -281,9 +281,8 @@ fn two_boxes_that_meet_flat_part_at_their_restitution_times_their_closing_speed(
     Ok(())
 }
 
-// ---- friction -----------------------------------------------------------------------------
+// ---- three bodies at once -----------------------------------------------------------------
 
-/// A box on the floor under gravity tilted by `angle` radians: the same as a box on a slope.
 /// Kinetic energy of a body, of its motion and of its turn.
 fn kinetic_energy(world: &World, handle: BodyHandle) -> Result<f32, PhysicsError> {
     let body = world.body(handle)?;
@@ -350,7 +349,7 @@ fn an_elastic_cube_and_plate_that_meet_while_the_plate_bounces_off_the_floor_gai
     // Card 9-68, an observation of a known limit (not a promise): each contact point is aimed at
     // minus the restitution times its own closing speed (Newton's rule, as Box2D and Jolt do).
     // When the cube meets the plate in the step where the plate bounces off the floor, the two
-    // contacts' aims cannot both be met without adding energy: the scene of card 9-66 gains 22.0%
+    // contacts' aims, when met, add energy: the scene of card 9-66 gains 22.0%
     // in that one step (0.2 points of it in spin), and the worst of 567 scenes 31.1%.
     let scene = three_bodies(1.0, 20.0, 100.0)?;
     assert!((1.21..1.23).contains(&scene), "{scene}");
@@ -360,10 +359,21 @@ fn an_elastic_cube_and_plate_that_meet_while_the_plate_bounces_off_the_floor_gai
 }
 
 #[test]
+fn at_restitution_0_9_three_bodies_that_meet_at_once_gain_up_to_a_twentieth_in_a_step()
+-> Result<(), PhysicsError> {
+    // Card 9-68: the gain rises steeply above 0.8 (worst of the grid: 0.85 0.19%, 0.9 5.5%, 0.95
+    // 18.0%, 0.99 28.4%), so a game that wants no gain keeps restitution at 0.8 or lower.
+    let (worst, plate, cube) = largest_over_the_grid(0.9)?;
+    assert!((1.05..1.06).contains(&worst), "{worst} at {plate}, {cube}");
+    Ok(())
+}
+
+#[test]
 fn below_full_restitution_three_bodies_that_meet_at_once_do_not_gain_more_than_a_fifth_of_a_percent()
 -> Result<(), PhysicsError> {
     // Card 9-68: the same 567 scenes at restitution 0.8 and 0.5 gained at most 0.15% and 0.17% in
-    // a step (one scene each); the bound leaves some room for that.
+    // a step (one scene each, the same in debug and release builds); the bound is tight on purpose,
+    // so that a change of the solver that adds energy here shows.
     for restitution in [0.8, 0.5] {
         let (worst, plate, cube) = largest_over_the_grid(restitution)?;
         assert!(worst < 1.002, "e {restitution}: {worst} at {plate}, {cube}");
@@ -371,6 +381,9 @@ fn below_full_restitution_three_bodies_that_meet_at_once_do_not_gain_more_than_a
     Ok(())
 }
 
+// ---- friction -----------------------------------------------------------------------------
+
+/// A box on the floor under gravity tilted by `angle` radians: the same as a box on a slope.
 fn box_on_a_slope(angle: f32, friction: f32, seconds: u32) -> Result<f32, PhysicsError> {
     let g = 9.806_65_f32;
     let mut w = world(Vec3::new(g * sin(angle), -g * cos(angle), 0.0))?;
