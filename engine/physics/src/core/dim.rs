@@ -198,7 +198,8 @@ pub trait Dim: Sized {
 
     /// The thinnest size of `shape`, in metres: a body that moves farther than this in one step can
     /// end the step on the far side of a shape that thin without ever having touched it, so the
-    /// reach of [`Dim::sweep`] is used only past it (card 9-54). The default is infinite: a
+    /// reach of [`Dim::sweep`] is used only past it (card 9-54), and the box of a body that moves
+    /// more than the thinnest shape of the world grows (card 9-58). The default is infinite: a
     /// dimension that has not taken the card never uses the sweep.
     fn thickness(_shape: &Self::Shape) -> f32 {
         f32::INFINITY

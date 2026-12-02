@@ -257,3 +257,63 @@ fn the_thinnest_size_of_a_sheared_slab_is_the_distance_between_its_big_faces()
     assert!(thickness > 0.09, "thickness {thickness}");
     Ok(())
 }
+
+/// A cube of a metre that moves along y at `speed` towards a static wall `thick` metres thick that
+/// lies flat at the origin, `gap` metres above it once the step is done. How many manifolds the
+/// world holds after one step.
+fn manifolds_against_wall(speed: f32, thick: f32, gap: f32) -> Result<usize, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, thick * 0.5, 10.0),
+        },
+    ))?;
+    let start = 0.5 + thick * 0.5 + gap + speed * DT;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, start, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    world.create_body(&falling)?;
+    world.step(DT)?;
+    Ok(world.manifolds().as_slice().len())
+}
+
+#[test]
+fn a_thick_cube_that_moves_more_than_a_thin_wall_has_a_contact_before_it_touches()
+-> Result<(), PhysicsError> {
+    // 30 m/s is half a metre per step: less than the cube, more than a wall of 0.1 m. It ends the
+    // step 0.15 m above the wall, outside the broadphase margin of 0.1 m.
+    assert_eq!(manifolds_against_wall(30.0, 0.1, 0.15)?, 1);
+    Ok(())
+}
+
+/// The height of a cube of a metre after it fell at 55 m/s from `drop_y` towards a wall 0.1 m thick.
+fn height_after_landing_on_wall(drop_y: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::new(0.0, -9.81, 0.0))?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, drop_y, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -55.0, 0.0);
+    let handle = world.create_body(&falling)?;
+    for _ in 0..120 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.position().y)
+}
+
+#[test]
+fn a_thick_cube_that_lands_at_55_metres_a_second_stays_on_a_thin_wall() -> Result<(), PhysicsError>
+{
+    // Twenty heights, 0.05 m apart: together they cover a whole step of the cube (0.92 m), so some
+    // of them put the cube on the far side of the wall at the end of a step. It rests at 0.55 m.
+    for k in 0..20_u8 {
+        let y = height_after_landing_on_wall(12.0 + f32::from(k) * 0.05)?;
+        assert!(y > 0.5, "drop {k}: the cube went through the wall, y = {y}");
+    }
+    Ok(())
+}

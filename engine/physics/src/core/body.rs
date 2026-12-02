@@ -386,9 +386,11 @@ impl<D: Dim> Body<D> {
     /// ([`Dim::sweep`]): what the broadphase stores, so that a pair is found before the bodies touch
     /// (card 9-52). Equal to [`Body::bounds`] where the sweep is zero.
     #[must_use]
-    pub fn swept_bounds(&self, dt: f32) -> D::Bounds {
+    /// `thinnest` is the thinnest shape of the whole world: the box grows when the body moves more
+    /// than it or more than the body's own thickness (card 9-58).
+    pub fn swept_bounds(&self, dt: f32, thinnest: f32) -> D::Bounds {
         let reach = D::sweep(self.linear_velocity, dt);
-        if reach > D::thickness(&self.shape) {
+        if reach > D::thickness(&self.shape).min(thinnest) {
             self.bounds().fattened(reach)
         } else {
             self.bounds()
