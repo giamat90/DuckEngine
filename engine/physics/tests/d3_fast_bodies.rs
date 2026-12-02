@@ -464,3 +464,143 @@ fn a_turned_cube_faster_than_the_bound_does_not_pass_a_thin_wall() -> Result<(),
     }
     Ok(())
 }
+
+/// A cube of a metre made `gap` metres above a wall 0.1 m thick and moving at `speed` towards it,
+/// stepped at once: its height after `steps` steps (card 9-60).
+fn height_of_cube_made_near_wall(speed: f32, gap: f32, steps: u32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut falling = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 0.55 + gap, 0.0),
+        cube(0.5),
+    );
+    falling.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    let handle = world.create_body(&falling)?;
+    for _ in 0..steps {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.position().y)
+}
+
+#[test]
+fn a_fast_cube_made_just_above_a_thin_wall_does_not_pass_it_in_its_first_step()
+-> Result<(), PhysicsError> {
+    // 55 m/s is 0.92 m a step; made 0.15 to 0.6 m above the wall, it reaches it in the first step.
+    for k in 0..10_u8 {
+        let y = height_of_cube_made_near_wall(55.0, 0.15 + 0.05 * f32::from(k), 30)?;
+        assert!(y > 0.5, "gap {k}: the cube went through the wall, y = {y}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fast_cube_whose_step_time_grows_does_not_pass_a_thin_wall() -> Result<(), PhysicsError> {
+    // Stepped at 1/240 s first, so its box is grown for a quarter step; then at 1/60 s it moves
+    // 0.92 m in the next step.
+    for k in 0..10_u8 {
+        let mut world = world(Vec3::ZERO)?;
+        world.create_body(&BodyDesc::new(
+            BodyKind::Static,
+            Vec3::ZERO,
+            Shape3::Box {
+                half_extents: Vec3::new(10.0, 0.05, 10.0),
+            },
+        ))?;
+        let start = 0.55 + 55.0 / 240.0 + 0.15 + 0.05 * f32::from(k);
+        let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, start, 0.0), cube(0.5));
+        falling.linear_velocity = Vec3::new(0.0, -55.0, 0.0);
+        let handle = world.create_body(&falling)?;
+        world.step(1.0 / 240.0)?;
+        for _ in 0..30 {
+            world.step(DT)?;
+        }
+        let y = world.body(handle)?.position().y;
+        assert!(y > 0.5, "gap {k}: the cube went through the wall, y = {y}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_thin_shape_anywhere_grows_the_box_of_a_fast_thick_body() -> Result<(), PhysicsError> {
+    // A cube of a metre at 30 m/s (0.5 m a step) towards a thick floor that it ends 0.3 m above:
+    // the pair is in the list only when a thin shape is somewhere else in the world (card 9-58;
+    // a guard of 9-58's rule that 9-60's review asked for, not a test of 9-60's change).
+    let pairs_with = |thin: bool| -> Result<usize, PhysicsError> {
+        let mut world = world(Vec3::ZERO)?;
+        world.create_body(&BodyDesc::new(
+            BodyKind::Static,
+            Vec3::new(0.0, -0.5, 0.0),
+            Shape3::Box {
+                half_extents: Vec3::new(10.0, 0.5, 10.0),
+            },
+        ))?;
+        if thin {
+            world.create_body(&BodyDesc::new(
+                BodyKind::Static,
+                Vec3::new(50.0, 0.0, 0.0),
+                Shape3::Sphere { radius: 0.05 },
+            ))?;
+        }
+        let mut falling =
+            BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, 0.8 + 0.5, 0.0), cube(0.5));
+        falling.linear_velocity = Vec3::new(0.0, -30.0, 0.0);
+        world.create_body(&falling)?;
+        world.step(DT)?;
+        Ok(world.pairs().as_slice().len())
+    };
+    assert_eq!(pairs_with(false)?, 0);
+    assert_eq!(pairs_with(true)?, 1);
+    Ok(())
+}
+
+#[test]
+fn the_thinnest_size_of_a_hull_thin_between_two_edges() -> Result<(), PhysicsError> {
+    use physics::core::Dim;
+    use physics::d3::D3;
+    // Two crossed edges 0.2 m apart, the upper one turned and shifted: the thinnest width is
+    // between the edges (along z), not along a face normal or a principal axis.
+    let (c, s) = (0.5_f32, 0.866_025_4_f32);
+    let corners = [
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.3 - c, -s, 0.2),
+        Vec3::new(0.3 + c, s, 0.2),
+    ];
+    let thickness = D3::thickness(&Shape3::Hull(Hull::new(&corners)?));
+    assert!((thickness - 0.2).abs() < 1.0e-4, "thickness {thickness}");
+    Ok(())
+}
+
+#[test]
+fn a_resting_cube_given_55_metres_a_second_does_not_pass_a_thin_wall() -> Result<(), PhysicsError> {
+    // Resting 0.3 m above the wall with no gravity, then sent at it: its box was not grown when
+    // the last step ended (card 9-60, review).
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let handle = world.create_body(&BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 0.85, 0.0),
+        cube(0.5),
+    ))?;
+    world.step(DT)?;
+    world.set_linear_velocity(handle, Vec3::new(0.0, -55.0, 0.0))?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    let y = world.body(handle)?.position().y;
+    assert!(y > 0.5, "the cube went through the wall, y = {y}");
+    Ok(())
+}
