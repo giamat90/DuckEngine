@@ -2,9 +2,9 @@
 //! fast hits another box; the corner of a spinning box moves faster than its centre, so a contact
 //! can throw a speed past the bound. The refusals depend on speed and spin together: at the
 //! largest given speed they begin at a spin of a few hundred radians per second, at a fifth of that
-//! speed only near the largest given spin, and nothing was refused at a spin of 250 or less (card
-//! 9-69: except the 2D head-on scene at ratio 10, at a spin of 200 alone, at the largest given
-//! speed).
+//! speed only near the largest given spin, and nothing was refused at a spin of 250 or less (since
+//! card 9-69 with one single refusal: the 2D head-on scene at ratio 10 at a spin of 200, at the
+//! largest given speed, not pinned).
 //! Observations of the solver in two scenes, in 2D and 3D, pinned at a few points (not promises).
 //! Card 9-66 (the 3D bounce goes over the contact points four times, 2026-12-02) moved two pins in
 //! 3D: at the largest given speed the two scenes with a mass ratio of 10 now step at every spin
@@ -147,8 +147,9 @@ fn at_the_largest_given_speed_and_a_spin_of_750_the_scenes_at_ratio_1000_are_ref
     // In the order of [`grid`]: thrown at ratio 10 in 2D and 3D, thrown at ratio 1000, head-on at
     // ratio 10, head-on at ratio 1000. Card 9-66 found the 3D scenes at ratio 10 stepping at every
     // spin from 600 to 1000, card 9-69 the 2D ones at ratio 10 too (the head-on one is refused at
-    // 200 alone) and the 2D ones at ratio 1000 refused from 550 and 650; 750 keeps two scan steps
-    // from 650. Before card 9-66 every scene was refused at a spin of 600.
+    // 200 alone) and the 2D ones at ratio 1000 refused from 550 and 650; the 3D ones at ratio 1000
+    // are refused from 600 (scan of card 9-69, steps of 50). 750 keeps two scan steps from 650.
+    // Before card 9-66 every scene was refused at a spin of 600.
     let outcomes = grid(d2::MAX_GIVEN_SPEED, 750.0)?;
     assert_eq!(
         outcomes,
