@@ -15,7 +15,7 @@
 
 use super::box_box;
 use super::face_clip;
-use super::gjk::{Convex, Core};
+use super::gjk::{self, Convex, Core};
 use super::manifold::{ContactPoint3, Manifold3};
 use super::{D3, Shape3};
 use crate::core::{Placed, Quantity};
@@ -628,7 +628,9 @@ const HEADING: f32 = 0.01;
 
 /// See [`crate::core::Dim::gap_ahead`]: the smallest gap of the manifold of the two shapes within
 /// `limit` and its normal (from `moving` to `other`), when the normal is turned the way `moving`
-/// goes.
+/// goes. The gap is at most the gap of the two shapes along that normal, which is never more than
+/// their distance (card 9-67: the clipped points of the box-box manifold could report more, by up
+/// to 0.17 m, so a body moved by it went into the other box).
 pub(super) fn gap_ahead(
     moving: &Placed<D3>,
     other: &Placed<D3>,
@@ -639,12 +641,25 @@ pub(super) fn gap_ahead(
     if direction.dot(manifold.normal) <= HEADING {
         return None;
     }
+    let along = gjk::gap_along(&convex_of(moving), &convex_of(other), manifold.normal);
     let gap = manifold
         .active()
         .iter()
         .map(|p| p.separation)
-        .fold(f32::INFINITY, f32::min);
+        .fold(along, f32::min);
     gap.is_finite().then_some((gap.max(0.0), manifold.normal))
+}
+
+/// See [`crate::core::Dim::depth`]: the largest overlap of the points of the manifold of the two
+/// shapes, zero when they have none.
+pub(super) fn depth(a: &Placed<D3>, b: &Placed<D3>) -> f32 {
+    collide(a, b, 0.0).map_or(0.0, |manifold| {
+        manifold
+            .active()
+            .iter()
+            .map(|p| -p.separation)
+            .fold(0.0, f32::max)
+    })
 }
 
 /// The manifold of two placed 3D shapes, normal from `a` to `b` (see [`crate::core::Dim::collide`]).
