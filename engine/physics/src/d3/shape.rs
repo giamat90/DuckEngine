@@ -124,6 +124,16 @@ fn hull_reach(hull: &Hull, rot: Quat) -> Vec3 {
     })
 }
 
+/// The thinnest size of the shape: the diameter of a ball or a capsule, the smallest side of a box,
+/// the thinnest extent of a hull in its own frame (card 9-54).
+pub(super) fn thickness(shape: &Shape3) -> f32 {
+    match shape {
+        Shape3::Sphere { radius } | Shape3::Capsule { radius, .. } => 2.0 * radius,
+        Shape3::Box { half_extents: h } => 2.0 * h.x.min(h.y).min(h.z),
+        Shape3::Hull(hull) => hull.thinnest_extent(),
+    }
+}
+
 pub(super) fn bounds(shape: &Shape3, position: Vec3, rot: Quat) -> Aabb3 {
     let r = reach(shape, rot);
     Aabb3::new(position - r, position + r)

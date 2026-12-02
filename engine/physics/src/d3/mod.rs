@@ -116,6 +116,11 @@ fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
     rot.rotate(Vec3::new(inv.x * local.x, inv.y * local.y, inv.z * local.z))
 }
 
+/// The most a body is followed in one step, in metres (card 9-54): 60 m/s at 60 steps a second.
+/// A body that moves farther has the fixed margins, as before the card: such speeds are the speed
+/// bound's business, and the recorded observations at the largest given speeds stay what they were.
+const MAX_SWEEP: f32 = 1.0;
+
 impl Dim for D3 {
     type Vec = Vec3;
     type Ang = Vec3;
@@ -180,6 +185,15 @@ impl Dim for D3 {
 
     fn shape_bounds(shape: &Shape3, position: Vec3, rot: Quat) -> Aabb3 {
         shape::bounds(shape, position, rot)
+    }
+
+    fn sweep(velocity: Vec3, dt: f32) -> f32 {
+        let moved = velocity.dot(velocity).sqrt() * dt;
+        if moved <= MAX_SWEEP { moved } else { 0.0 }
+    }
+
+    fn thickness(shape: &Shape3) -> f32 {
+        shape::thickness(shape)
     }
 
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {

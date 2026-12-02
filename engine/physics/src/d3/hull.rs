@@ -138,6 +138,14 @@ impl Hull {
 
     /// Calls `visit` with the two ends of each edge of the hull (in the principal frame), once each.
     /// Works the faces out again, so it is for drawing, not for every step.
+    /// The smallest extent of the corners along the three axes of the principal frame: the thickness
+    /// of a plate, whose normal is one of those axes (card 9-54).
+    pub(super) fn thinnest_extent(&self) -> f32 {
+        extent_along(self.vertices(), |v| v.x)
+            .min(extent_along(self.vertices(), |v| v.y))
+            .min(extent_along(self.vertices(), |v| v.z))
+    }
+
     pub(super) fn for_each_edge(&self, mut visit: impl FnMut(Vec3, Vec3)) {
         let Ok(solid) = Solid::of_corners(self.vertices()) else {
             return;
@@ -348,6 +356,13 @@ fn thinnest_width(points: &[Vec3]) -> f32 {
             high - low
         })
         .fold(f32::MAX, f32::min)
+}
+
+/// How far the points reach along one coordinate, from the lowest to the highest.
+fn extent_along(points: &[Vec3], coordinate: fn(&Vec3) -> f32) -> f32 {
+    let low = points.iter().map(coordinate).fold(f32::MAX, f32::min);
+    let high = points.iter().map(coordinate).fold(f32::MIN, f32::max);
+    high - low
 }
 
 fn size_of(points: &[Vec3]) -> f32 {
