@@ -547,10 +547,12 @@ fn a_hull_of_two_thousand_corners_and_its_reduction_take_seconds_not_minutes() {
     let (reduction, reduction_time) = seconds(|| reduce(&single(&points), 32));
     assert!(reduction.is_some());
     // Seconds in a debug build, several times what a release build needs; the slow builder took
-    // 8.8 and 42 here.
+    // 8.8 and 42 here (a laptop), the builder of today 15 s for both on the laptop and 30.9 s on the
+    // hosted ARM64 runner (card 9-53), so 60 s passes the slowest runner seen and fails a builder
+    // as slow as the old one on it.
     assert!(hull_time < 3.0, "the hull took {hull_time:.1} s");
     assert!(
-        reduction_time < 30.0,
+        reduction_time < 60.0,
         "the hull and its reduction took {reduction_time:.1} s"
     );
 }
