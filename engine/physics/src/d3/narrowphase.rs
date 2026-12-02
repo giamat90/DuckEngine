@@ -622,6 +622,30 @@ fn dispatch(a: &Placed<D3>, b: &Placed<D3>, margin: f32) -> Option<Manifold3> {
     }
 }
 
+/// A normal that points less than this much along the way a body moves is not in its way (a body
+/// that slides along a surface does not stop).
+const HEADING: f32 = 0.01;
+
+/// See [`crate::core::Dim::gap_ahead`]: the smallest gap of the manifold of the two shapes within
+/// `limit`, when its normal (from `moving` to `other`) is turned the way `moving` goes.
+pub(super) fn gap_ahead(
+    moving: &Placed<D3>,
+    other: &Placed<D3>,
+    direction: Vec3,
+    limit: f32,
+) -> Option<f32> {
+    let manifold = collide(moving, other, limit)?;
+    if direction.dot(manifold.normal) <= HEADING {
+        return None;
+    }
+    let gap = manifold
+        .active()
+        .iter()
+        .map(|p| p.separation)
+        .fold(f32::INFINITY, f32::min);
+    gap.is_finite().then_some(gap.max(0.0))
+}
+
 /// The manifold of two placed 3D shapes, normal from `a` to `b` (see [`crate::core::Dim::collide`]).
 pub(super) fn collide(a: &Placed<D3>, b: &Placed<D3>, margin: f32) -> Option<Manifold3> {
     if !(is_valid(a) && is_valid(b) && margin >= 0.0) {

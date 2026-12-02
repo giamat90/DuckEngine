@@ -397,6 +397,12 @@ impl<D: Dim> Body<D> {
         }
     }
 
+    /// Moves the body back along the way it came: to `start` plus `fraction` of the way to where it
+    /// is (card 9-59). The velocity is not changed.
+    pub(crate) fn retreat(&mut self, start: D::Vec, fraction: f32) {
+        self.position = start + (self.position + start * -1.0) * fraction;
+    }
+
     /// The shape at the body's position and orientation, as the narrowphase reads it.
     #[must_use]
     pub fn placed(&self) -> Placed<D> {

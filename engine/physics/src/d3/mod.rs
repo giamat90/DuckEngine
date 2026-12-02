@@ -121,6 +121,11 @@ fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
 /// bound's business, and the recorded observations at the largest given speeds stay what they were.
 const MAX_SWEEP: f32 = 1.0;
 
+/// The most a body is followed by its time of impact, in metres of one step (card 9-59): 180 m/s at
+/// 60 steps a second. Faster bodies are left as they were: the recorded observations of the speed
+/// edge start at 200 m/s, and with the path followed some of those scenes are refused.
+const MAX_FOLLOW: f32 = 3.0;
+
 impl Dim for D3 {
     type Vec = Vec3;
     type Ang = Vec3;
@@ -194,6 +199,23 @@ impl Dim for D3 {
 
     fn thickness(shape: &Shape3) -> f32 {
         shape::thickness(shape)
+    }
+
+    fn follow_limit() -> f32 {
+        MAX_SWEEP
+    }
+
+    fn follow_cap() -> f32 {
+        MAX_FOLLOW
+    }
+
+    fn gap_ahead(
+        moving: &Placed<Self>,
+        other: &Placed<Self>,
+        direction: Vec3,
+        limit: f32,
+    ) -> Option<f32> {
+        narrowphase::gap_ahead(moving, other, direction, limit)
     }
 
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {
