@@ -102,34 +102,76 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A `dmesh` of one triangle and a hull file of a unit box: valid files, a model that is not
-/// the same shape (the loader checks each, not their match).
-fn write_box_model(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+/// The 12 triangles of an indexed box of 8 corners.
+const BOX_TRIANGLES: [u32; 36] = [
+    0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5,
+    7, 1, 7, 3,
+];
+
+/// The corner `k` of a unit box, moved by `shift` along x.
+fn corner(k: u32, shift: f32) -> [f32; 3] {
+    let side = |bit: u32| if (k >> bit) & 1 == 1 { 0.5 } else { -0.5 };
+    [side(0) + shift, side(1), side(2)]
+}
+
+/// A `dmesh` of a unit box and a hull file of the same box moved by `shift` along x: with no shift
+/// they belong together (card 9-56), with one they do not.
+fn write_box_model_shifted(dir: &std::path::Path, shift: f32) -> (PathBuf, PathBuf) {
     use assets::dmesh::{IndexType, Vertex, encode_into, encoded_len};
-    let vertex = |x: f32, y: f32| Vertex {
-        position: [x, y, 0.0],
-        normal: [0.0, 0.0, 1.0],
-        uv: [0.0, 0.0],
-    };
-    let vertices = [vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(0.0, 1.0)];
-    let len = encoded_len(3, 3, IndexType::U16).unwrap_or(0);
+    let vertices: Vec<Vertex> = (0..8)
+        .map(|k| Vertex {
+            position: corner(k, 0.0),
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+        })
+        .collect();
+    let len = encoded_len(8, BOX_TRIANGLES.len(), IndexType::U16).unwrap_or(0);
     let mut bytes = vec![0_u8; len];
-    assert!(encode_into(&mut bytes, &vertices, &[0, 1, 2], IndexType::U16).is_ok());
+    assert!(encode_into(&mut bytes, &vertices, &BOX_TRIANGLES, IndexType::U16).is_ok());
     let (mesh, hull) = (dir.join("m.dmesh"), dir.join("m.hull"));
     assert!(std::fs::write(&mesh, bytes).is_ok());
     let corners = (0..8)
         .map(|k| {
-            let side = |bit: u32| if (k >> bit) & 1 == 1 { 0.5 } else { -0.5 };
-            format!("v {} {} {}", side(0), side(1), side(2))
+            let [x, y, z] = corner(k, shift);
+            format!("v {x} {y} {z}")
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join(
+            "
+",
+        );
     assert!(std::fs::write(&hull, corners).is_ok());
     (mesh, hull)
 }
 
+/// A `dmesh` of a unit box and the hull file of the same box.
+fn write_box_model(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    write_box_model_shifted(dir, 0.0)
+}
+
 fn path(p: &std::path::Path) -> &str {
     p.to_str().unwrap_or_default()
+}
+
+#[test]
+fn a_hull_that_does_not_belong_to_the_mesh_exits_one_before_any_window() {
+    // Card 9-56: the same box a metre away along x.
+    let dir = scratch("mismatch");
+    let (mesh, hull) = write_box_model_shifted(&dir, 1.0);
+    let output = run(&[
+        "--null",
+        "--frames",
+        "2",
+        "--model",
+        path(&mesh),
+        "--hull",
+        path(&hull),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("does not belong to the mesh"), "{stderr}");
+    assert!(stderr.contains("x axis"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
