@@ -3,6 +3,13 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.143** - Card 9-62 (Class 2): a hit caught by the time of impact bounces by the restitution of the pair (owner's choice), and the search looks only at the pairs with a followed body (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-62.md`).
+> - **v1.142** - Card 9-61 (Class 2): the time of impact follows two bodies together, and a held-back body stops going into what it met (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-61.md`).
+> - **v1.141** - Card 9-60 (Class 2): the boxes of the broadphase are grown again at the start of a step when bodies or the step time changed, and a hull's thinnest width takes the widths across its edges (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-60.md`).
+> - **v1.140** - Card 9-59 (Class 2): a body that moves 1 to 3 m in a step is held back to its time of impact (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-59.md`).
+> - **v1.139** - Card 9-58 (Class 2): the box of a fast body grows against the thinnest shape of the world, so a thick body finds a thin wall (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-58.md`).
+> - **v1.138** - Card 9-54 (Class 2): the contact reach of a fast thin body is grown only for a pair that can pass through, up to a bound (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-54.md`).
+> - **v1.137** - Card 9-56 (Class 1 or 2, see the report): the sandbox refuses a hull file that does not belong to its `dmesh` (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-56.md`); card 9-57: model pieces were added to the zero-allocation tests (`reviews/9-57.md`).
 > - **v1.136** - Documentation only (card 9-52, Class 2 finding, no code): a thin body that lands faster than about 10 m/s on a thick floor can pass it; the cause, the numbers and the engine change that was tried and not taken are in `wiki/architecture/phase8-3d-v0.md` (`reviews/9-52.md`).
 > - **v1.135** - Documentation only (card 9-50, Class 1): the second pack's hulls and the reduced hulls were checked in the sandbox and the physics core; a sinking-into-the-floor defect of six exact hulls is card 9-51 (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-50.md`).
 > - **v1.134** - Card 9-46 (Class 1): `assetc` hull: no patch lost on a noisy flat surface, no corner in the middle of a straight edge (`wiki/spikes/mesh-to-hull-reduction.md`, `reviews/9-46.md`).

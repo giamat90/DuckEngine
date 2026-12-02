@@ -187,6 +187,69 @@ pub trait Dim: Sized {
         true
     }
 
+    /// The distance, in metres, a body of linear velocity `velocity` moves in a step of `dt` seconds,
+    /// which the broadphase adds to the box of the body and the contact reach adds to the speculative
+    /// margin, so that a body that is faster than the margin per step meets what it is about to hit
+    /// (card 9-52). The default is zero: a dimension that has not taken the card keeps the fixed
+    /// margins and its pair lists and hashes are those of before.
+    fn sweep(_velocity: Self::Vec, _dt: f32) -> f32 {
+        0.0
+    }
+
+    /// The thinnest size of `shape`, in metres: a body that moves farther than this in one step can
+    /// end the step on the far side of a shape that thin without ever having touched it, so the
+    /// reach of [`Dim::sweep`] is used only past it (card 9-54), and the box of a body that moves
+    /// more than the thinnest shape of the world grows (card 9-58). The default is infinite: a
+    /// dimension that has not taken the card never uses the sweep.
+    fn thickness(_shape: &Self::Shape) -> f32 {
+        f32::INFINITY
+    }
+
+    /// The distance, in metres, a body may move in one step before the world looks for the time of
+    /// impact of its path (card 9-59): a body that moves farther is held back to where it would
+    /// first meet a shape on its way. The default is infinite: a dimension that has not taken the
+    /// card never does.
+    #[must_use]
+    fn follow_limit() -> f32 {
+        f32::INFINITY
+    }
+
+    /// The farthest a body may move in one step for its path to be followed (card 9-59); a body that
+    /// moves farther is left as it was before the card. The default is zero.
+    #[must_use]
+    fn follow_cap() -> f32 {
+        0.0
+    }
+
+    /// How far `moving` can still go along the unit vector `direction` before it touches `other`,
+    /// when the two are within `limit` and `moving` is closing in on `other`, with the normal of
+    /// the contact (from `moving` to `other`): `None` when they are farther apart, or `moving` is
+    /// not heading for `other` (a body that slides along a surface does not stop), a gap of zero
+    /// when they already overlap (cards 9-59, 9-61). The default finds nothing.
+    fn gap_ahead(
+        _moving: &Placed<Self>,
+        _other: &Placed<Self>,
+        _direction: Self::Vec,
+        _limit: f32,
+    ) -> Option<(f32, Self::Vec)> {
+        None
+    }
+
+    /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.
+    #[must_use]
+    fn along(_velocity: Self::Vec, _normal: Self::Vec) -> f32 {
+        0.0
+    }
+
+    /// `velocity` with its part along the unit vector `normal` brought down to `target` when it is
+    /// above it, the rest kept (a body held back to its time of impact leaves what it met as the
+    /// contact solver would part the two, cards 9-61 and 9-62; `target` is negative for a
+    /// bounce). The default keeps the velocity.
+    #[must_use]
+    fn approach_limited(velocity: Self::Vec, _normal: Self::Vec, _target: f32) -> Self::Vec {
+        velocity
+    }
+
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid
     /// orientation (normalised) without calling `sin`, `cos` or `atan2`.
     fn advance_rotation(rot: Self::Rot, angular_velocity: Self::Ang, dt: f32) -> Self::Rot;

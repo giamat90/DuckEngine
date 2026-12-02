@@ -284,3 +284,50 @@ fn asking_for_the_deepest_overlap_makes_no_allocator_call() -> Result<(), Physic
     );
     Ok(())
 }
+
+#[test]
+fn a_step_that_follows_a_fast_body_to_its_impact_makes_no_allocator_call()
+-> Result<(), PhysicsError> {
+    // Card 9-62: a ball at 120 m/s (2 m a step) is held back to its time of impact on a thin
+    // wall; the list of followed bodies has its room from the start.
+    let mut world = World::new(WorldConfig {
+        max_bodies: 16,
+        gravity: Vec3::ZERO,
+        max_pairs: 64,
+        broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+        max_manifolds: 64,
+        max_joints: 0,
+        speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+        solver: SolverConfig::DEFAULT,
+        sleep: SleepConfig::DEFAULT,
+    })?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 12.0, 0.0),
+        Shape3::Sphere { radius: 0.5 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    ball.restitution = 1.0;
+    let handle = world.create_body(&ball)?;
+    world.step(1.0 / 60.0)?; // the first step grows the boxes
+    let (result, counts) = count_allocations(|| {
+        for _ in 0..12 {
+            world.step(1.0 / 60.0)?;
+        }
+        Ok::<(), PhysicsError>(())
+    });
+    result?;
+    assert!(
+        world.body(handle)?.linear_velocity().y > 0.0,
+        "the ball met the wall in the measured steps"
+    );
+    assert_eq!(counts.calls(), 0, "allocator calls in a followed step");
+    Ok(())
+}

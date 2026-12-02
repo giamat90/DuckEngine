@@ -3,7 +3,7 @@
 //! the physics steps, the transform update and the extraction.
 
 use crate::common::{Failure, Recorder, STEP_TICKS, sandbox};
-use app_sandbox3d::controls::Requests;
+use app_sandbox3d::controls::{Piece, Requests};
 use base::alloc::{CountingAllocator, count_allocations};
 use std::alloc::System;
 
@@ -40,6 +40,22 @@ impl app_sandbox3d::sandbox::Draw for NoDraw {
     }
 }
 
+/// One recorded frame that shows a model piece is in the box, so the measured frames above were not
+/// all spheres, boxes and capsules (card 9-57).
+fn assert_a_model_is_in_the_box(
+    sandbox: &mut app_sandbox3d::sandbox::Sandbox,
+) -> Result<(), Failure> {
+    let mut draw = Recorder::default();
+    sandbox.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    assert!(
+        draw.instances
+            .iter()
+            .any(|i| i.mesh.0 == app_sandbox3d::mesh::MODEL),
+        "no model piece is drawn"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failure> {
     let (mut device, mut session) = crate::common::null_session(24)?;
@@ -59,11 +75,11 @@ fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failur
 fn drop_until_full(
     sandbox: &mut app_sandbox3d::sandbox::Sandbox,
     first: bool,
+    kinds: &[app_sandbox3d::controls::Piece],
 ) -> Result<usize, Failure> {
-    use app_sandbox3d::controls::Piece;
     let mut measured = 0;
     for n in 0..app_sandbox3d::sandbox::MAX_PIECES {
-        let kind = [Piece::Sphere, Piece::Box, Piece::Capsule][n % 3];
+        let kind = kinds[n % kinds.len()];
         let requests = Requests {
             drop: Some(kind),
             reset: first && n == 0,
@@ -88,9 +104,77 @@ fn frames_that_drop_a_piece_make_no_allocator_call_up_to_a_full_box() -> Result<
         sandbox.frame(Requests::default(), STEP_TICKS, &mut draw)?;
     }
     // A reset first, so the box holds no piece and the drops fill it from the start.
-    let measured = drop_until_full(&mut sandbox, true)?;
+    let kinds = [Piece::Sphere, Piece::Box, Piece::Capsule];
+    let measured = drop_until_full(&mut sandbox, true, &kinds)?;
     assert!(measured >= 100, "too few measured frames: {measured}");
     assert_eq!(sandbox.pieces(), app_sandbox3d::sandbox::MAX_PIECES);
+    Ok(())
+}
+
+#[test]
+fn frames_that_drop_a_model_make_no_allocator_call_up_to_a_full_box() -> Result<(), Failure> {
+    // Card 9-57: a model is a hull body with its own mesh; a third of the pieces are models.
+    let mut sandbox = sandbox(24)?;
+    sandbox.set_model(crate::model::model());
+    let mut draw = Recorder::default();
+    for _ in 0..200 {
+        sandbox.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    }
+    let kinds = [
+        Piece::Model,
+        Piece::Box,
+        Piece::Model,
+        Piece::Sphere,
+        Piece::Capsule,
+    ];
+    let measured = drop_until_full(&mut sandbox, true, &kinds)?;
+    assert!(measured >= 100, "too few measured frames: {measured}");
+    assert_eq!(sandbox.pieces(), app_sandbox3d::sandbox::MAX_PIECES);
+    assert_a_model_is_in_the_box(&mut sandbox)?;
+    Ok(())
+}
+
+#[test]
+fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates_with_a_model()
+-> Result<(), Failure> {
+    let mut sandbox = sandbox(24)?;
+    sandbox.set_model(crate::model::model());
+    let mut allocating = Vec::new();
+    for frame_no in 0..1200 {
+        let (frame, counts) =
+            count_allocations(|| sandbox.frame(Requests::default(), STEP_TICKS, &mut NoDraw));
+        frame?;
+        if counts.calls() > 0 {
+            allocating.push(frame_no);
+        }
+    }
+    assert!(
+        allocating.iter().all(|frame_no| *frame_no == 0),
+        "frames that allocated: {allocating:?}"
+    );
+    assert!(sandbox.pieces() >= 40, "the stream did not run");
+    assert_a_model_is_in_the_box(&mut sandbox)?;
+    Ok(())
+}
+
+#[test]
+fn after_the_frame_of_the_first_piece_no_frame_of_the_stream_allocates_with_a_model_and_the_renderer()
+-> Result<(), Failure> {
+    let loaded = crate::model::model();
+    let (mut device, mut session) = crate::common::null_session_with(24, Some(&loaded))?;
+    let mut allocating = Vec::new();
+    for frame_no in 0..1200 {
+        let (frame, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        frame?;
+        if counts.calls() > 0 {
+            allocating.push(frame_no);
+        }
+    }
+    assert!(
+        allocating.iter().all(|frame_no| *frame_no < WARM_UP_FRAMES),
+        "frames that allocated: {allocating:?}"
+    );
+    assert!(session.sandbox().pieces() >= 40, "the stream did not run");
     Ok(())
 }
 

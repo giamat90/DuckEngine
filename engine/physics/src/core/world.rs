@@ -7,9 +7,10 @@
 
 use super::MAX_BODIES;
 use super::body::{Body, BodyDesc, BodyHandle, BodyKind, BodyTag};
+use super::bounds::Bounds;
 use super::broadphase::Broadphase;
 use super::contact_run::ContactRun;
-use super::dim::{Dim, Quantity};
+use super::dim::{Dim, Magnitude, Placed, Quantity};
 use super::error::PhysicsError;
 use super::execution::SolverExecution;
 use super::hash::{HashBits, StateHasher};
@@ -95,6 +96,16 @@ pub struct World<D: Dim> {
     manifolds: ManifoldList<D>,
     joints: JointTable<D>,
     speculative_margin: f32,
+    /// The step time of the last step, which the contacts made after it were reached with (card
+    /// 9-52); zero until the first step.
+    step_dt: f32,
+    /// The thinnest shape the boxes of the broadphase were last grown against (card 9-60).
+    grown_thinnest: f32,
+    /// The step time the boxes of the broadphase were last grown for (card 9-60).
+    grown_dt: f32,
+    /// True when a body was made, destroyed or given a velocity since the boxes were grown, so
+    /// that the next step grows them again first (card 9-60).
+    boxes_stale: bool,
     solver: D::Solver,
     /// Whether bodies keep their angular momentum ([`SolverConfig::gyroscopic`], card 8-26).
     gyroscopic: bool,
@@ -111,6 +122,11 @@ pub struct World<D: Dim> {
     islands: Islands,
     /// Copies of the bodies the solver advances; the step commits them only when all are valid.
     scratch: Vec<Option<Body<D>>>,
+    /// The fraction of its way each copy of `scratch` keeps (card 9-59); kept so that the order of
+    /// the bodies does not change what a body meets.
+    held: Vec<Option<Hit<D>>>,
+    /// The slots of the bodies the time of impact follows in this step (card 9-62).
+    followed: Vec<usize>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -136,19 +152,223 @@ fn store<D: Dim>(slot: &mut Option<Slot<D>>, copy: Option<&Body<D>>) {
     }
 }
 
+/// The thinnest size of any shape in the world ([`Dim::thickness`]): a body that moves more than this
+/// in one step can pass some shape of the world, so its box is grown (card 9-58).
+fn thinnest_shape<D: Dim>(slots: &[Option<Slot<D>>]) -> f32 {
+    slots
+        .iter()
+        .flatten()
+        .map(|slot| D::thickness(&slot.body.shape()))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// A slot index as the joint table names it.
+fn slot_number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// The most steps of the search for the time of impact of one pair.
+const IMPACT_STEPS: usize = 16;
+
+/// The search stops when the gap is down to this part of the speculative margin.
+const IMPACT_REACHED: f32 = 0.9;
+
+/// Each step of the search leaves this part of the speculative margin before the other shape.
+const IMPACT_LEFT: f32 = 0.5;
+
+/// How far along `direction` the body `start` may go before it meets `other`, as a distance from
+/// the start of the step, and the normal there; `None` when it does not within `length` (card
+/// 9-59). Conservative advancement: the body moves by the gap less half a margin each time, at most
+/// sixteen times; if that is not enough it stops where it got to.
+fn distance_to_impact<D: Dim>(
+    start: &Placed<D>,
+    direction: D::Vec,
+    length: f32,
+    other: &Placed<D>,
+    margin: f32,
+) -> Option<(f32, D::Vec)> {
+    let mut at = 0.0_f32;
+    let mut normal = None;
+    for _ in 0..IMPACT_STEPS {
+        let moving = Placed::new(start.shape, start.position + direction * at, start.rotation);
+        let (gap, seen) = D::gap_ahead(&moving, other, direction, length - at + margin)?;
+        normal = Some(seen);
+        // Inside the speculative margin the next step's contact takes over.
+        if gap <= margin * IMPACT_REACHED {
+            return Some((at, seen));
+        }
+        if at >= length {
+            return None;
+        }
+        at = (at + gap - margin * IMPACT_LEFT).min(length);
+    }
+    normal.map(|seen| (at, seen))
+}
+
+/// The box a body covers from where it began a step (`begun`) to where it ended it (`ended`).
+fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
+    begun.bounds().union(&ended.bounds())
+}
+
+/// A body's first meeting in a step with a followed body (or a followed body's with any other): the
+/// fraction of the step, the normal (from it to what it met) and the speed along the normal it
+/// leaves with (cards 9-61, 9-62).
+type Hit<D> = (f32, <D as Dim>::Vec, f32);
+
+/// How far a body went in the step, from `begun` to `ended`.
+fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
+    (ended.position() + begun.position() * -1.0)
+        .length_squared()
+        .sqrt()
+}
+
+/// True when the body that went from `begun` to `ended` is followed by its time of impact: dynamic,
+/// and farther than [`Dim::follow_limit`] but not farther than [`Dim::follow_cap`] (card 9-59).
+fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
+    let length = way_length(begun, ended);
+    ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
+}
+
+/// The speed along `normal` that the body `ended` leaves with after it met `other` at its time of
+/// impact (cards 9-61, 9-62): the two part as the contact solver would part them, from the speed
+/// they share (weighed by their masses; the other's own speed for a static body) by the larger of
+/// their restitutions times the speed they closed at, so momentum along the normal is kept and a
+/// bouncy body bounces.
+fn kept_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
+    let mine = D::along(ended.linear_velocity(), normal);
+    let theirs = D::along(other.linear_velocity(), normal);
+    let (inv_mine, inv_theirs) = (ended.inverse_mass(), other.inverse_mass());
+    let both = inv_mine + inv_theirs;
+    let shared = if both > 0.0 {
+        (mine * inv_theirs + theirs * inv_mine) / both
+    } else {
+        theirs
+    };
+    let bounce = ended.restitution().max(other.restitution());
+    shared - bounce * (mine - shared)
+}
+
+/// Where in the step the body that went from `begun` to `ended` first meets the one that went
+/// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
+/// from where both began, so two bodies that cross meet; only when they close more than
+/// [`Dim::follow_limit`] in the step (bodies that move together are left to their contacts).
+fn impact_with<D: Dim>(
+    (begun, ended): (&Body<D>, &Body<D>),
+    (other_begun, other_ended): (&Body<D>, &Body<D>),
+    margin: f32,
+) -> Option<Hit<D>> {
+    if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
+        return None;
+    }
+    let mine = ended.position() + begun.position() * -1.0;
+    let theirs = other_ended.position() + other_begun.position() * -1.0;
+    let way = mine + theirs * -1.0;
+    let length = way.length_squared().sqrt();
+    if !(length > D::follow_limit() && length <= 2.0 * D::follow_cap()) {
+        return None;
+    }
+    let start = Placed::new(ended.shape(), begun.position(), ended.rotation());
+    let other = Placed::new(
+        other_ended.shape(),
+        other_begun.position(),
+        other_ended.rotation(),
+    );
+    let (at, normal) =
+        distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
+    (at < length).then(|| (at / length, normal, kept_speed(ended, other_ended, normal)))
+}
+
+/// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
+/// slot order, and every body's hit is worked out before any is held back).
+fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
+    if first.0 <= second.0 { first } else { second }
+}
+
+/// The bodies of a step and the rule it searches by, for [`travel_fraction`].
+struct Travel<'a, D: Dim> {
+    slots: &'a [Option<Slot<D>>],
+    scratch: &'a [Option<Body<D>>],
+    joints: &'a JointTable<D>,
+    /// The slots of the followed bodies, in order.
+    followed: &'a [usize],
+    margin: f32,
+}
+
+/// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
+/// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
+/// body that a fast one meets does not go on into it. A followed body looks at every other body,
+/// any other body only at the followed ones (card 9-62: the cost grows with the followed bodies).
+fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D>> {
+    let begun = &travel.slots.get(index)?.as_ref()?.body;
+    let ended = travel.scratch.get(index)?.as_ref()?;
+    if ended.kind() != BodyKind::Dynamic {
+        return None;
+    }
+    let mut all = 0..travel.slots.len();
+    let mut few = travel.followed.iter().copied();
+    let others: &mut dyn Iterator<Item = usize> = if travel.followed.binary_search(&index).is_ok() {
+        &mut all
+    } else {
+        &mut few
+    };
+    others
+        .filter(|&other| {
+            other != index
+                && !travel
+                    .joints
+                    .forbids_contact(slot_number(index), slot_number(other))
+        })
+        .filter_map(|other| {
+            let begun = &travel.slots.get(other)?.as_ref()?.body;
+            Some((begun, travel.scratch.get(other)?.as_ref()?))
+        })
+        .filter_map(|other| impact_with::<D>((begun, ended), other, travel.margin))
+        .reduce(earlier::<D>)
+}
+
+/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact.
+fn list_followed<D: Dim>(
+    slots: &[Option<Slot<D>>],
+    scratch: &[Option<Body<D>>],
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let followed = slots
+        .iter()
+        .zip(scratch)
+        .enumerate()
+        .filter_map(|(index, pair)| match pair {
+            (Some(slot), Some(copy)) => is_followed(&slot.body, copy).then_some(index),
+            _ => None,
+        });
+    out.extend(followed);
+}
+
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
 fn contact_of<D: Dim>(
     slots: &[Option<Slot<D>>],
     joints: &JointTable<D>,
     pair: &Pair<D>,
     margin: f32,
+    dt: f32,
 ) -> Option<ContactManifold<D>> {
     if joints.forbids_contact(pair.first.index(), pair.second.index()) {
         return None;
     }
     let first = live_slot(slots, pair.first).ok()?;
     let second = live_slot(slots, pair.second).ok()?;
-    let manifold = D::collide(&first.body.placed(), &second.body.placed(), margin)?;
+    // A pair that closes more than the margin in one step gets a contact at the distance it closes
+    // (card 9-52); the relative velocity, so two bodies that move together keep the margin.
+    let closing = first.body.linear_velocity() + second.body.linear_velocity() * -1.0;
+    let moved = D::sweep(closing, dt);
+    let thinner = D::thickness(&first.body.shape()).min(D::thickness(&second.body.shape()));
+    // Only a pair that closes by more than the thinner of the two can pass through (card 9-54).
+    let reach = if moved > thinner {
+        margin.max(moved)
+    } else {
+        margin
+    };
+    let manifold = D::collide(&first.body.placed(), &second.body.placed(), reach)?;
     Some(ContactManifold {
         first: first.handle,
         second: second.handle,
@@ -263,6 +483,10 @@ impl<D: Dim> World<D> {
             manifolds,
             joints,
             speculative_margin: config.speculative_margin,
+            step_dt: 0.0,
+            grown_thinnest: f32::INFINITY,
+            grown_dt: 0.0,
+            boxes_stale: true,
             solver,
             gyroscopic: config.solver.gyroscopic,
             sleep: config.sleep,
@@ -271,6 +495,8 @@ impl<D: Dim> World<D> {
             diverged: Vec::with_capacity(config.max_bodies as usize),
             islands: Islands::new(config.max_bodies as usize),
             scratch,
+            held: vec![None; config.max_bodies as usize],
+            followed: Vec::with_capacity(config.max_bodies as usize),
             contacts_stale: false,
             contact_run: None,
         })
@@ -342,6 +568,7 @@ impl<D: Dim> World<D> {
             self.wake_all();
         }
         self.contacts_stale = true;
+        self.boxes_stale = true;
         Ok(handle)
     }
 
@@ -383,6 +610,7 @@ impl<D: Dim> World<D> {
         }
         self.islands.reset_slot(handle.index() as usize);
         self.contacts_stale = true;
+        self.boxes_stale = true;
         Ok(())
     }
 
@@ -566,13 +794,18 @@ impl<D: Dim> World<D> {
     /// now. [`World::step`] does this after finding the pairs; call it after [`World::find_pairs`]
     /// to see the contacts of a scene without a step. Applies no force. Allocates nothing.
     pub fn collide(&mut self) {
+        self.collide_for(self.step_dt);
+    }
+
+    /// [`World::collide`] with the contacts reached for a step of `dt` seconds.
+    fn collide_for(&mut self, dt: f32) {
         // The same floating-point state on every path: a scheduled chunk takes it, so the serial
         // loop must too, whatever the caller left in the control registers.
         let _guard = FpGuard::deterministic();
         self.manifolds.clear();
         let (slots, joints, margin) = (&self.slots, &self.joints, self.speculative_margin);
         let pairs = self.broadphase.pairs().as_slice();
-        let contact = |pair: &Pair<D>| contact_of(slots, joints, pair, margin);
+        let contact = |pair: &Pair<D>| contact_of(slots, joints, pair, margin, dt);
         let parallel = self
             .contact_run
             .as_ref()
@@ -732,6 +965,7 @@ impl<D: Dim> World<D> {
             .body
             .set_linear_velocity(velocity)?;
         self.rouse(handle.index() as usize);
+        self.boxes_stale = true;
         Ok(())
     }
 
@@ -813,9 +1047,10 @@ impl<D: Dim> World<D> {
             return Err(PhysicsError::InvalidTimeStep);
         }
         self.diverged.clear();
+        self.regrow_boxes(dt);
         if self.contacts_stale {
             self.find_pairs();
-            self.collide();
+            self.collide_for(dt);
         }
         for (copy, slot) in self.scratch.iter_mut().zip(&self.slots) {
             *copy = slot.as_ref().map(|slot| slot.body);
@@ -834,10 +1069,13 @@ impl<D: Dim> World<D> {
             self.joints.live(),
             frame,
         );
+        let thinnest = thinnest_shape(&self.slots);
+        self.limit_travel();
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
-                body.motion_is_finite() && broadphase.can_hold(body.kind(), &body.bounds())
+                body.motion_is_finite()
+                    && broadphase.can_hold(body.kind(), &body.swept_bounds(dt, thinnest))
             });
         if !stays_finite {
             self.note_unfit();
@@ -857,7 +1095,9 @@ impl<D: Dim> World<D> {
         self.clamped = clamped;
         // `can_hold` was checked above for every body, so this cannot fail on a committed step; the
         // check and the move must stay equivalent for the step to remain atomic.
-        self.broadphase.move_proxies(&self.slots)?;
+        self.broadphase.move_proxies(&self.slots, dt, thinnest)?;
+        self.mark_grown(dt, thinnest);
+        self.step_dt = dt;
         self.steps += 1;
         if self.sleep.enabled {
             self.islands.tick(&self.slots, &self.sleep, dt);
@@ -909,6 +1149,80 @@ impl<D: Dim> World<D> {
     #[must_use]
     pub fn diverged_bodies(&self) -> &[BodyHandle<D>] {
         &self.diverged
+    }
+
+    /// Grows the boxes of the broadphase for the step time `dt` and the thinnest shape of the world
+    /// now, when a body was made, destroyed or given a velocity since then or either of the two
+    /// changed (a refused step keeps the boxes it grew, and says so in `grown_dt`), and
+    /// marks the pairs to be found again (card 9-60): a fast body made just before the step, or a
+    /// step longer than the last, would otherwise be looked for with a box grown for another step.
+    /// A box the broadphase cannot hold leaves all of them as they are.
+    fn regrow_boxes(&mut self, dt: f32) {
+        let thinnest = thinnest_shape(&self.slots);
+        let same = dt.to_bits() == self.grown_dt.to_bits()
+            && thinnest.to_bits() == self.grown_thinnest.to_bits();
+        if same && !self.boxes_stale && !self.contacts_stale {
+            return;
+        }
+        let broadphase = &self.broadphase;
+        let fits = self.slots.iter().flatten().all(|slot| {
+            broadphase.can_hold(slot.body.kind(), &slot.body.swept_bounds(dt, thinnest))
+        });
+        if fits
+            && self
+                .broadphase
+                .move_proxies(&self.slots, dt, thinnest)
+                .is_ok()
+        {
+            self.mark_grown(dt, thinnest);
+            self.contacts_stale = true;
+        }
+    }
+
+    /// Records that the boxes were grown for the step time `dt` and the thinnest shape `thinnest`.
+    fn mark_grown(&mut self, dt: f32, thinnest: f32) {
+        self.grown_dt = dt;
+        self.grown_thinnest = thinnest;
+        self.boxes_stale = false;
+    }
+
+    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
+    /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
+    /// rest of its velocity, and along the normal leaves as the contact solver would part the two:
+    /// momentum kept, bouncing by their restitution (card 9-62).
+    fn limit_travel(&mut self) {
+        self.held.fill(None);
+        if !D::follow_limit().is_finite() {
+            return;
+        }
+        list_followed(&self.slots, &self.scratch, &mut self.followed);
+        if self.followed.is_empty() {
+            return;
+        }
+        let travel = Travel {
+            slots: &self.slots,
+            scratch: &self.scratch,
+            joints: &self.joints,
+            followed: &self.followed,
+            margin: self.speculative_margin,
+        };
+        for (index, held) in self.held.iter_mut().enumerate() {
+            *held = travel_fraction(&travel, index);
+        }
+        for index in 0..self.scratch.len() {
+            self.hold_back(index);
+        }
+    }
+
+    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
+    fn hold_back(&mut self, index: usize) {
+        let start = self.slots[index].as_ref().map(|slot| slot.body.position());
+        if let (Some((fraction, normal, keep)), Some(start), Some(copy)) =
+            (self.held[index], start, self.scratch[index].as_mut())
+        {
+            copy.retreat(start, fraction);
+            copy.stop_approach(normal, keep);
+        }
     }
 
     /// Clamps the dynamic bodies of the step's copies to the limits of the policy and returns how

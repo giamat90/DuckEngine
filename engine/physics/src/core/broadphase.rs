@@ -99,15 +99,21 @@ impl<D: Dim> Broadphase<D> {
     }
 
     /// Tells the dynamic tree where the dynamic bodies of `slots` are now. The caller has checked
-    /// every box with [`Broadphase::can_hold`], so no update fails.
-    pub(super) fn move_proxies(&mut self, slots: &[Option<Slot<D>>]) -> Result<(), PhysicsError> {
+    /// every box with [`Broadphase::can_hold`], so no update fails. `thinnest` is the thinnest shape
+    /// of the world (card 9-58).
+    pub(super) fn move_proxies(
+        &mut self,
+        slots: &[Option<Slot<D>>],
+        dt: f32,
+        thinnest: f32,
+    ) -> Result<(), PhysicsError> {
         slots
             .iter()
             .flatten()
             .filter(|slot| slot.body.kind() == BodyKind::Dynamic)
             .try_for_each(|slot| {
                 self.dynamic_tree
-                    .update(slot.proxy, &slot.body.bounds())
+                    .update(slot.proxy, &slot.body.swept_bounds(dt, thinnest))
                     .map(drop)
             })
     }

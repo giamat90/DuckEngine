@@ -83,6 +83,7 @@ pub struct Hull {
     orientation: Quat,
     volume: f32,
     moments: Vec3,
+    thickness: f32,
 }
 
 impl Hull {
@@ -134,6 +135,14 @@ impl Hull {
     #[must_use]
     pub fn orientation(&self) -> Quat {
         self.orientation
+    }
+
+    /// The thinnest width of the hull, in metres: the smallest of its widths along the normal of each
+    /// face, across each two edges (card 9-60) and along the three axes of the principal frame (card
+    /// 9-54). A plate, a wedge and a sheared slab give the distance between their two big faces, a
+    /// twisted wedge the distance between its two edges. Worked out when the hull is built.
+    pub(super) fn thinnest_extent(&self) -> f32 {
+        self.thickness
     }
 
     /// Calls `visit` with the two ends of each edge of the hull (in the principal frame), once each.
@@ -348,6 +357,24 @@ fn thinnest_width(points: &[Vec3]) -> f32 {
             high - low
         })
         .fold(f32::MAX, f32::min)
+}
+
+/// How far the points reach along one coordinate, from the lowest to the highest.
+fn extent_along(points: &[Vec3], coordinate: impl Fn(&Vec3) -> f32) -> f32 {
+    let (low, high) = points
+        .iter()
+        .map(coordinate)
+        .fold((f32::MAX, f32::MIN), |(low, high), v| {
+            (low.min(v), high.max(v))
+        });
+    high - low
+}
+
+/// The smallest extent of the points along the three coordinate axes.
+fn axis_extents(points: &[Vec3]) -> f32 {
+    extent_along(points, |v| v.x)
+        .min(extent_along(points, |v| v.y))
+        .min(extent_along(points, |v| v.z))
 }
 
 fn size_of(points: &[Vec3]) -> f32 {
@@ -688,6 +715,38 @@ impl Solid {
         Ok(())
     }
 
+    /// The smallest width of the corners along the normal of a face (card 9-54).
+    fn thinnest_face_width(&self) -> f32 {
+        let corners = &self.corners[..self.count];
+        self.planes[..self.plane_count]
+            .iter()
+            .map(|plane| extent_along(corners, |c| plane.normal.dot(*c)))
+            .fold(f32::MAX, f32::min)
+    }
+
+    /// The smallest width of the corners across two edges (card 9-60): along the direction
+    /// square to both, which is where a hull thinnest between two edges (a twisted wedge) is
+    /// thinnest; together with the face normals this is the thinnest width of a convex hull.
+    fn thinnest_edge_width(&self) -> f32 {
+        let mut edges = [Vec3::ZERO; MAX_EDGES];
+        let mut count = 0;
+        for plane in &self.planes[..self.plane_count] {
+            let mut polygon = [Vec3::ZERO; MAX_HULL_VERTICES];
+            let len = self.face_polygon(plane, &mut polygon);
+            let mut push = |from: Vec3, to: Vec3| push_edge(&mut edges, &mut count, to - from);
+            report_edges(&polygon[..len], &mut push);
+        }
+        let edges = &edges[..count];
+        let corners = &self.corners[..self.count];
+        edges
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| edges[i + 1..].iter().map(move |b| a.cross(*b)))
+            .filter_map(Vec3::normalized)
+            .map(|across| extent_along(corners, |c| across.dot(*c)))
+            .fold(f32::MAX, f32::min)
+    }
+
     /// The hull, its origin put back by `anchor` (the shift the points were given in).
     fn into_hull(self, anchor: Vec3) -> Result<Hull, PhysicsError> {
         let reference = self.mean();
@@ -710,6 +769,7 @@ impl Solid {
             orientation: quaternion_of(axes),
             volume: sums.volume,
             moments: Vec3::new(moments[0], moments[1], moments[2]),
+            thickness: self.thinnest_face_width().min(self.thinnest_edge_width()),
         };
         for (slot, corner) in hull.vertices.iter_mut().zip(&self.corners[..self.count]) {
             let d = *corner - centre;
@@ -719,6 +779,7 @@ impl Solid {
                 column(axes, 2).dot(d),
             );
         }
+        hull.thickness = hull.thickness.min(axis_extents(hull.vertices()));
         if hull.is_valid() {
             Ok(hull)
         } else {
@@ -726,6 +787,17 @@ impl Solid {
         }
     }
 }
+
+/// Stores `edge` at `count` and counts it, when there is room.
+fn push_edge(edges: &mut [Vec3], count: &mut usize, edge: Vec3) {
+    if let Some(slot) = edges.get_mut(*count) {
+        *slot = edge;
+        *count += 1;
+    }
+}
+
+/// The most edges a hull has: a closed solid of `n` corners has at most `3n - 6`.
+const MAX_EDGES: usize = 3 * MAX_HULL_VERTICES;
 
 /// The edges of a face given in order round it. A shared edge is on two faces that go round it in
 /// opposite directions: only the direction that starts at the smaller point is reported.

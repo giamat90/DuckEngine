@@ -5,6 +5,7 @@
 //! `x_n = x_0 + g dt^2 n (n + 1) / 2`, which is the continuous `x_0 + g t^2 / 2` plus the documented
 //! error `g t dt / 2`: first order in `dt`.
 
+use super::bounds::Bounds;
 use super::dim::{Dim, Magnitude, Placed, Quantity};
 use super::error::PhysicsError;
 use super::hash::{HashBits, StateHasher};
@@ -379,6 +380,33 @@ impl<D: Dim> Body<D> {
     #[must_use]
     pub fn bounds(&self) -> D::Bounds {
         D::shape_bounds(&self.shape, self.position, self.rotation)
+    }
+
+    /// The box of [`Body::bounds`] grown by the distance the body moves in `dt` seconds
+    /// ([`Dim::sweep`]): what the broadphase stores, so that a pair is found before the bodies touch
+    /// (card 9-52). Equal to [`Body::bounds`] where the sweep is zero.
+    #[must_use]
+    /// `thinnest` is the thinnest shape of the whole world: the box grows when the body moves more
+    /// than it or more than the body's own thickness (card 9-58).
+    pub fn swept_bounds(&self, dt: f32, thinnest: f32) -> D::Bounds {
+        let reach = D::sweep(self.linear_velocity, dt);
+        if reach > D::thickness(&self.shape).min(thinnest) {
+            self.bounds().fattened(reach)
+        } else {
+            self.bounds()
+        }
+    }
+
+    /// Moves the body back along the way it came: to `start` plus `fraction` of the way to where it
+    /// is (card 9-59). The velocity is not changed.
+    pub(crate) fn retreat(&mut self, start: D::Vec, fraction: f32) {
+        self.position = start + (self.position + start * -1.0) * fraction;
+    }
+
+    /// Brings the velocity along `normal`, towards what the body met at its time of impact, down
+    /// to `target` (card 9-61).
+    pub(crate) fn stop_approach(&mut self, normal: D::Vec, target: f32) {
+        self.linear_velocity = D::approach_limited(self.linear_velocity, normal, target);
     }
 
     /// The shape at the body's position and orientation, as the narrowphase reads it.
