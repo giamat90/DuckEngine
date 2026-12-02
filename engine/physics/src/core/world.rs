@@ -99,6 +99,13 @@ pub struct World<D: Dim> {
     /// The step time of the last step, which the contacts made after it were reached with (card
     /// 9-52); zero until the first step.
     step_dt: f32,
+    /// The thinnest shape the boxes of the broadphase were last grown against (card 9-60).
+    grown_thinnest: f32,
+    /// The step time the boxes of the broadphase were last grown for (card 9-60).
+    grown_dt: f32,
+    /// True when a body was made, destroyed or given a velocity since the boxes were grown, so
+    /// that the next step grows them again first (card 9-60).
+    boxes_stale: bool,
     solver: D::Solver,
     /// Whether bodies keep their angular momentum ([`SolverConfig::gyroscopic`], card 8-26).
     gyroscopic: bool,
@@ -369,6 +376,9 @@ impl<D: Dim> World<D> {
             joints,
             speculative_margin: config.speculative_margin,
             step_dt: 0.0,
+            grown_thinnest: f32::INFINITY,
+            grown_dt: 0.0,
+            boxes_stale: true,
             solver,
             gyroscopic: config.solver.gyroscopic,
             sleep: config.sleep,
@@ -449,6 +459,7 @@ impl<D: Dim> World<D> {
             self.wake_all();
         }
         self.contacts_stale = true;
+        self.boxes_stale = true;
         Ok(handle)
     }
 
@@ -490,6 +501,7 @@ impl<D: Dim> World<D> {
         }
         self.islands.reset_slot(handle.index() as usize);
         self.contacts_stale = true;
+        self.boxes_stale = true;
         Ok(())
     }
 
@@ -844,6 +856,7 @@ impl<D: Dim> World<D> {
             .body
             .set_linear_velocity(velocity)?;
         self.rouse(handle.index() as usize);
+        self.boxes_stale = true;
         Ok(())
     }
 
@@ -925,6 +938,7 @@ impl<D: Dim> World<D> {
             return Err(PhysicsError::InvalidTimeStep);
         }
         self.diverged.clear();
+        self.regrow_boxes(dt);
         if self.contacts_stale {
             self.find_pairs();
             self.collide_for(dt);
@@ -973,6 +987,7 @@ impl<D: Dim> World<D> {
         // `can_hold` was checked above for every body, so this cannot fail on a committed step; the
         // check and the move must stay equivalent for the step to remain atomic.
         self.broadphase.move_proxies(&self.slots, dt, thinnest)?;
+        self.mark_grown(dt, thinnest);
         self.step_dt = dt;
         self.steps += 1;
         if self.sleep.enabled {
@@ -1025,6 +1040,41 @@ impl<D: Dim> World<D> {
     #[must_use]
     pub fn diverged_bodies(&self) -> &[BodyHandle<D>] {
         &self.diverged
+    }
+
+    /// Grows the boxes of the broadphase for the step time `dt` and the thinnest shape of the world
+    /// now, when a body was made, destroyed or given a velocity since then or either of the two
+    /// changed (a refused step keeps the boxes it grew, and says so in `grown_dt`), and
+    /// marks the pairs to be found again (card 9-60): a fast body made just before the step, or a
+    /// step longer than the last, would otherwise be looked for with a box grown for another step.
+    /// A box the broadphase cannot hold leaves all of them as they are.
+    fn regrow_boxes(&mut self, dt: f32) {
+        let thinnest = thinnest_shape(&self.slots);
+        let same = dt.to_bits() == self.grown_dt.to_bits()
+            && thinnest.to_bits() == self.grown_thinnest.to_bits();
+        if same && !self.boxes_stale && !self.contacts_stale {
+            return;
+        }
+        let broadphase = &self.broadphase;
+        let fits = self.slots.iter().flatten().all(|slot| {
+            broadphase.can_hold(slot.body.kind(), &slot.body.swept_bounds(dt, thinnest))
+        });
+        if fits
+            && self
+                .broadphase
+                .move_proxies(&self.slots, dt, thinnest)
+                .is_ok()
+        {
+            self.mark_grown(dt, thinnest);
+            self.contacts_stale = true;
+        }
+    }
+
+    /// Records that the boxes were grown for the step time `dt` and the thinnest shape `thinnest`.
+    fn mark_grown(&mut self, dt: f32, thinnest: f32) {
+        self.grown_dt = dt;
+        self.grown_thinnest = thinnest;
+        self.boxes_stale = false;
     }
 
     /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`] to

@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.141** - Card 9-60 (Class 2): the boxes of the broadphase are grown again at the start of a step when bodies or the step time changed, and a hull's thinnest width takes the widths across its edges (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-60.md`).
 > - **v1.140** - Card 9-59 (Class 2): a body that moves 1 to 3 m in a step is held back to its time of impact (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-59.md`).
 > - **v1.139** - Card 9-58 (Class 2): the box of a fast body grows against the thinnest shape of the world, so a thick body finds a thin wall (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-58.md`).
 > - **v1.138** - Card 9-54 (Class 2): the contact reach of a fast thin body is grown only for a pair that can pass through, up to a bound (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-54.md`).
