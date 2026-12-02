@@ -83,6 +83,7 @@ pub struct Hull {
     orientation: Quat,
     volume: f32,
     moments: Vec3,
+    thickness: f32,
 }
 
 impl Hull {
@@ -136,16 +137,16 @@ impl Hull {
         self.orientation
     }
 
-    /// Calls `visit` with the two ends of each edge of the hull (in the principal frame), once each.
-    /// Works the faces out again, so it is for drawing, not for every step.
-    /// The smallest extent of the corners along the three axes of the principal frame: the thickness
-    /// of a plate, whose normal is one of those axes (card 9-54).
+    /// The thinnest width of the hull, in metres: the smallest of its widths along the normal of each
+    /// face and along the three axes of the principal frame (card 9-54). A plate, a wedge and a
+    /// sheared slab give the distance between their two big faces; a width that only an edge
+    /// direction would give, smaller still, is not looked for. Worked out when the hull is built.
     pub(super) fn thinnest_extent(&self) -> f32 {
-        extent_along(self.vertices(), |v| v.x)
-            .min(extent_along(self.vertices(), |v| v.y))
-            .min(extent_along(self.vertices(), |v| v.z))
+        self.thickness
     }
 
+    /// Calls `visit` with the two ends of each edge of the hull (in the principal frame), once each.
+    /// Works the faces out again, so it is for drawing, not for every step.
     pub(super) fn for_each_edge(&self, mut visit: impl FnMut(Vec3, Vec3)) {
         let Ok(solid) = Solid::of_corners(self.vertices()) else {
             return;
@@ -359,10 +360,21 @@ fn thinnest_width(points: &[Vec3]) -> f32 {
 }
 
 /// How far the points reach along one coordinate, from the lowest to the highest.
-fn extent_along(points: &[Vec3], coordinate: fn(&Vec3) -> f32) -> f32 {
-    let low = points.iter().map(coordinate).fold(f32::MAX, f32::min);
-    let high = points.iter().map(coordinate).fold(f32::MIN, f32::max);
+fn extent_along(points: &[Vec3], coordinate: impl Fn(&Vec3) -> f32) -> f32 {
+    let (low, high) = points
+        .iter()
+        .map(coordinate)
+        .fold((f32::MAX, f32::MIN), |(low, high), v| {
+            (low.min(v), high.max(v))
+        });
     high - low
+}
+
+/// The smallest extent of the points along the three coordinate axes.
+fn axis_extents(points: &[Vec3]) -> f32 {
+    extent_along(points, |v| v.x)
+        .min(extent_along(points, |v| v.y))
+        .min(extent_along(points, |v| v.z))
 }
 
 fn size_of(points: &[Vec3]) -> f32 {
@@ -703,6 +715,15 @@ impl Solid {
         Ok(())
     }
 
+    /// The smallest width of the corners along the normal of a face (card 9-54).
+    fn thinnest_face_width(&self) -> f32 {
+        let corners = &self.corners[..self.count];
+        self.planes[..self.plane_count]
+            .iter()
+            .map(|plane| extent_along(corners, |c| plane.normal.dot(*c)))
+            .fold(f32::MAX, f32::min)
+    }
+
     /// The hull, its origin put back by `anchor` (the shift the points were given in).
     fn into_hull(self, anchor: Vec3) -> Result<Hull, PhysicsError> {
         let reference = self.mean();
@@ -725,6 +746,7 @@ impl Solid {
             orientation: quaternion_of(axes),
             volume: sums.volume,
             moments: Vec3::new(moments[0], moments[1], moments[2]),
+            thickness: self.thinnest_face_width(),
         };
         for (slot, corner) in hull.vertices.iter_mut().zip(&self.corners[..self.count]) {
             let d = *corner - centre;
@@ -734,6 +756,7 @@ impl Solid {
                 column(axes, 2).dot(d),
             );
         }
+        hull.thickness = hull.thickness.min(axis_extents(hull.vertices()));
         if hull.is_valid() {
             Ok(hull)
         } else {

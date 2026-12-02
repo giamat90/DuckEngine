@@ -62,6 +62,29 @@ fn a_small_cube_that_moves_more_than_its_size_has_a_contact_before_it_touches()
 }
 
 #[test]
+fn the_order_in_which_the_bodies_were_made_does_not_matter() -> Result<(), PhysicsError> {
+    // The small fast cube first and the floor second: the thinner of the two is the first body.
+    let mut world = world(Vec3::ZERO)?;
+    let mut falling = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 0.25 + 0.05 + 40.0 * DT, 0.0),
+        cube(0.25),
+    );
+    falling.linear_velocity = Vec3::new(0.0, -40.0, 0.0);
+    world.create_body(&falling)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -0.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.5, 10.0),
+        },
+    ))?;
+    world.step(DT)?;
+    assert_eq!(world.manifolds().as_slice().len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_body_that_moves_less_than_its_size_keeps_the_fixed_margin() -> Result<(), PhysicsError> {
     // 20 m/s is 0.33 m per step, less than the 0.5 m of the cube: it cannot skip the floor, so the
     // gap of 0.05 m is out of reach, as before the cards. A unit cube at 50 m/s is the same.
@@ -212,5 +235,25 @@ fn the_thinnest_size_of_each_shape() -> Result<(), PhysicsError> {
         D3::thickness(&Shape3::Hull(Hull::new(&plate())?)),
         0.1
     ));
+    Ok(())
+}
+
+#[test]
+fn the_thinnest_size_of_a_sheared_slab_is_the_distance_between_its_big_faces()
+-> Result<(), PhysicsError> {
+    use physics::core::Dim;
+    use physics::d3::D3;
+    // A square of a metre at height 0 and the same square moved half a metre along x at height
+    // 0.1: the inertia axes of this slab are tilted, and no axis extent is as small as 0.1.
+    let corner = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+    let mut points = Vec::new();
+    for (shift, height) in [(0.0, 0.0), (0.5, 0.1)] {
+        for (x, z) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            points.push(corner(x + shift, height, z));
+        }
+    }
+    let thickness = D3::thickness(&Shape3::Hull(Hull::new(&points)?));
+    assert!(thickness <= 0.1 + 1.0e-4, "thickness {thickness}");
+    assert!(thickness > 0.09, "thickness {thickness}");
     Ok(())
 }
