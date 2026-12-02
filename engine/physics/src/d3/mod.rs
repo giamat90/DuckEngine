@@ -214,8 +214,21 @@ impl Dim for D3 {
         other: &Placed<Self>,
         direction: Vec3,
         limit: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Vec3)> {
         narrowphase::gap_ahead(moving, other, direction, limit)
+    }
+
+    fn along(velocity: Vec3, normal: Vec3) -> f32 {
+        velocity.dot(normal)
+    }
+
+    fn approach_limited(velocity: Vec3, normal: Vec3, target: f32) -> Vec3 {
+        let along = velocity.dot(normal);
+        if along > target {
+            velocity - normal * (along - target)
+        } else {
+            velocity
+        }
     }
 
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {

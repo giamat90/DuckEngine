@@ -222,17 +222,31 @@ pub trait Dim: Sized {
     }
 
     /// How far `moving` can still go along the unit vector `direction` before it touches `other`,
-    /// when the two are within `limit` and `moving` is closing in on `other`: `None` when they are
-    /// farther apart, or `moving` is not heading for `other` (a body that slides along a surface
-    /// does not stop), zero when they already overlap. Never more than the true distance (card
-    /// 9-59). The default finds nothing.
+    /// when the two are within `limit` and `moving` is closing in on `other`, with the normal of
+    /// the contact (from `moving` to `other`): `None` when they are farther apart, or `moving` is
+    /// not heading for `other` (a body that slides along a surface does not stop), a gap of zero
+    /// when they already overlap (cards 9-59, 9-61). The default finds nothing.
     fn gap_ahead(
         _moving: &Placed<Self>,
         _other: &Placed<Self>,
         _direction: Self::Vec,
         _limit: f32,
-    ) -> Option<f32> {
+    ) -> Option<(f32, Self::Vec)> {
         None
+    }
+
+    /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.
+    #[must_use]
+    fn along(_velocity: Self::Vec, _normal: Self::Vec) -> f32 {
+        0.0
+    }
+
+    /// `velocity` with its part along the unit vector `normal` brought down to `target` when it is
+    /// above it, the rest kept (a body held back to its time of impact goes no faster into what it
+    /// met than the two would together, card 9-61). The default keeps the velocity.
+    #[must_use]
+    fn approach_limited(velocity: Self::Vec, _normal: Self::Vec, _target: f32) -> Self::Vec {
+        velocity
     }
 
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid

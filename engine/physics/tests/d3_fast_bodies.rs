@@ -604,3 +604,208 @@ fn a_resting_cube_given_55_metres_a_second_does_not_pass_a_thin_wall() -> Result
     assert!(y > 0.5, "the cube went through the wall, y = {y}");
     Ok(())
 }
+
+#[test]
+fn two_fast_bodies_that_cross_in_a_step_meet() -> Result<(), PhysicsError> {
+    // A cube of a metre and a plate 0.1 m thick fly at each other at 90 m/s each (1.5 m a step
+    // each, 3 m together); started 2 to 4 m apart, some meet inside a step and end it apart
+    // (card 9-61).
+    let plate = Shape3::Box {
+        half_extents: Vec3::new(2.0, 0.05, 2.0),
+    };
+    for k in 0..20_u8 {
+        let mut world = world(Vec3::ZERO)?;
+        let mut sheet = BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, plate);
+        sheet.linear_velocity = Vec3::new(0.0, 90.0, 0.0);
+        let sheet = world.create_body(&sheet)?;
+        let gap = 2.0 + 0.1 * f32::from(k);
+        let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, gap, 0.0), cube(0.5));
+        falling.linear_velocity = Vec3::new(0.0, -90.0, 0.0);
+        let cube_handle = world.create_body(&falling)?;
+        for _ in 0..10 {
+            world.step(DT)?;
+        }
+        let (cube_y, sheet_y) = (
+            world.body(cube_handle)?.position().y,
+            world.body(sheet)?.position().y,
+        );
+        assert!(
+            cube_y > sheet_y,
+            "start {k}: they passed each other: {cube_y} against {sheet_y}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cube_that_slides_into_a_floor_at_120_metres_a_second_is_not_frozen() -> Result<(), PhysicsError>
+{
+    // Resting on a floor and sent along it at 120 m/s with 2 m/s into it: the floor is already
+    // touched, so the contact holds it and the time of impact must not stop it (card 9-61).
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -0.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(1000.0, 0.5, 10.0),
+        },
+    ))?;
+    let handle = world.create_body(&BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 0.5, 0.0),
+        cube(0.5),
+    ))?;
+    world.step(DT)?;
+    world.set_linear_velocity(handle, Vec3::new(120.0, -2.0, 0.0))?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    let at = world.body(handle)?.position();
+    assert!(at.x > 50.0, "it was frozen: x = {}", at.x);
+    assert!(at.y > 0.3, "it went into the floor: y = {}", at.y);
+    Ok(())
+}
+
+/// The height of the plate hull turned by `angle` about `axis` after it fell at 150 m/s from
+/// `drop_y` towards the wall of 0.1 m.
+fn plate_height_after_wall(axis: Vec3, angle: f32, drop_y: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut desc = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, drop_y, 0.0),
+        Shape3::Hull(Hull::new(&plate())?),
+    );
+    desc.rotation = Quat::from_axis_angle(axis.normalized().unwrap_or(Vec3::Y), angle)
+        .unwrap_or(Quat::IDENTITY);
+    desc.linear_velocity = Vec3::new(0.0, -150.0, 0.0);
+    let handle = world.create_body(&desc)?;
+    for _ in 0..20 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.position().y)
+}
+
+#[test]
+fn thin_plates_turned_every_way_faster_than_the_bound_do_not_pass_a_thin_wall()
+-> Result<(), PhysicsError> {
+    // The gap of the search is the smallest separation of a clipped manifold; a plate hull turned
+    // so that an edge or a corner leads is where that could be too large (card 9-61). Edge first
+    // at 150 m/s, the contact alone spins the plate and it passed before the stop of card 9-61.
+    let axes = [
+        Vec3::X,
+        Vec3::new(0.2, 1.0, 0.7),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::Z,
+    ];
+    for k in 0..12_u8 {
+        let angle = 0.1 + 0.5 * f32::from(k);
+        for axis in axes {
+            let y = plate_height_after_wall(axis, angle, 12.0 + 0.07 * f32::from(k))?;
+            assert!(y > 0.0, "{axis:?} {angle}: the plate went through, y = {y}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_touching_cubes_that_fall_together_at_100_metres_a_second_keep_falling()
+-> Result<(), PhysicsError> {
+    // 1.67 m a step each; the upper one presses on the lower at 0.5 m/s, so they close by less than
+    // a centimetre a step: no time of impact, they are left to their contact (card 9-61, review).
+    let mut world = world(Vec3::ZERO)?;
+    let mut handles = Vec::new();
+    for (y, speed) in [(0.0, 100.0), (1.0, 100.5)] {
+        let mut desc = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, y, 0.0), cube(0.5));
+        desc.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+        handles.push(world.create_body(&desc)?);
+    }
+    for _ in 0..5 {
+        world.step(DT)?;
+    }
+    for (handle, start) in handles.into_iter().zip([0.0, 1.0]) {
+        let fell = start - world.body(handle)?.position().y;
+        assert!(
+            fell > 8.0,
+            "a cube was held: it fell {fell} m in five steps"
+        );
+    }
+    Ok(())
+}
+
+/// The cube and the plate of `two_fast_bodies_that_cross_in_a_step_meet`, at `cube_speed` and
+/// `plate_speed` towards each other from `gap` apart, after `steps` steps: their heights and
+/// the total momentum along y before and after.
+fn cube_against_plate(
+    cube_speed: f32,
+    plate_speed: f32,
+    gap: f32,
+    steps: u32,
+) -> Result<(f32, f32, f32, f32), PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    let mut sheet = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.05, 2.0),
+        },
+    );
+    sheet.linear_velocity = Vec3::new(0.0, plate_speed, 0.0);
+    let sheet = world.create_body(&sheet)?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, gap, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -cube_speed, 0.0);
+    let cube_handle = world.create_body(&falling)?;
+    let momentum = |world: &World| -> Result<f32, PhysicsError> {
+        let mut total = 0.0;
+        for handle in [sheet, cube_handle] {
+            let body = world.body(handle)?;
+            total += body.linear_velocity().y / body.inverse_mass();
+        }
+        Ok(total)
+    };
+    let before = momentum(&world)?;
+    for _ in 0..steps {
+        world.step(DT)?;
+    }
+    Ok((
+        world.body(cube_handle)?.position().y,
+        world.body(sheet)?.position().y,
+        before,
+        momentum(&world)?,
+    ))
+}
+
+#[test]
+fn a_crossing_pair_keeps_its_momentum() -> Result<(), PhysicsError> {
+    // The stop at the time of impact takes the speed the two share, weighed by their masses.
+    for k in 0..20_u8 {
+        let (_, _, before, after) = cube_against_plate(90.0, 90.0, 2.0 + 0.1 * f32::from(k), 10)?;
+        assert!(
+            (after - before).abs() <= 0.01 * before.abs(),
+            "start {k}: momentum {before} became {after}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fast_cube_and_a_slower_plate_that_comes_at_it_do_not_pass_each_other()
+-> Result<(), PhysicsError> {
+    // The plate goes 0.83 m a step, under the bound: it is not held back, so the cube is searched
+    // against where the plate ended (card 9-61, review).
+    for k in 0..20_u8 {
+        let (cube_y, sheet_y, _, _) =
+            cube_against_plate(100.0, 50.0, 2.0 + 0.1 * f32::from(k), 10)?;
+        assert!(
+            cube_y > sheet_y,
+            "start {k}: they passed each other: {cube_y} against {sheet_y}"
+        );
+    }
+    Ok(())
+}

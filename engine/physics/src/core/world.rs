@@ -124,7 +124,7 @@ pub struct World<D: Dim> {
     scratch: Vec<Option<Body<D>>>,
     /// The fraction of its way each copy of `scratch` keeps (card 9-59); kept so that the order of
     /// the bodies does not change what a body meets.
-    held: Vec<Option<f32>>,
+    held: Vec<Option<Hit<D>>>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -175,65 +175,152 @@ const IMPACT_REACHED: f32 = 0.9;
 const IMPACT_LEFT: f32 = 0.5;
 
 /// How far along `direction` the body `start` may go before it meets `other`, as a distance from
-/// the start of the step; `None` when it does not within `length` (card 9-59). Conservative
-/// advancement: the body moves by the gap less half a margin each time, at most sixteen times; if
-/// that is not enough it stops where it got to.
+/// the start of the step, and the normal there; `None` when it does not within `length` (card
+/// 9-59). Conservative advancement: the body moves by the gap less half a margin each time, at most
+/// sixteen times; if that is not enough it stops where it got to.
 fn distance_to_impact<D: Dim>(
     start: &Placed<D>,
     direction: D::Vec,
     length: f32,
     other: &Placed<D>,
     margin: f32,
-) -> Option<f32> {
+) -> Option<(f32, D::Vec)> {
     let mut at = 0.0_f32;
+    let mut normal = None;
     for _ in 0..IMPACT_STEPS {
         let moving = Placed::new(start.shape, start.position + direction * at, start.rotation);
-        let gap = D::gap_ahead(&moving, other, direction, length - at + margin)?;
+        let (gap, seen) = D::gap_ahead(&moving, other, direction, length - at + margin)?;
+        normal = Some(seen);
         // Inside the speculative margin the next step's contact takes over.
         if gap <= margin * IMPACT_REACHED {
-            return Some(at);
+            return Some((at, seen));
         }
         if at >= length {
             return None;
         }
         at = (at + gap - margin * IMPACT_LEFT).min(length);
     }
-    Some(at)
+    normal.map(|seen| (at, seen))
 }
 
-/// The fraction of its way of this step that the body in `index` may go, or `None` when it moved
-/// no farther than [`Dim::follow_limit`], or nothing is in its way (card 9-59).
+/// The box a body covers from where it began a step (`begun`) to where it ended it (`ended`).
+fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
+    begun.bounds().union(&ended.bounds())
+}
+
+/// A followed body's first meeting in a step: the fraction of the step, the normal (from it to
+/// what it met) and the speed along the normal that it may keep (card 9-61).
+type Hit<D> = (f32, <D as Dim>::Vec, f32);
+
+/// How far a body went in the step, from `begun` to `ended`.
+fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
+    (ended.position() + begun.position() * -1.0)
+        .length_squared()
+        .sqrt()
+}
+
+/// True when the body that went from `begun` to `ended` is followed by its time of impact: dynamic,
+/// and farther than [`Dim::follow_limit`] but not farther than [`Dim::follow_cap`] (card 9-59).
+fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
+    let length = way_length(begun, ended);
+    ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
+}
+
+/// The speed along `normal` that the body `ended` keeps after it met `other` at its time of
+/// impact: the speed the two would share, weighed by their masses (the other's own speed for a
+/// static body), so a stop takes away no momentum along the normal (card 9-61).
+fn shared_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
+    let mine = D::along(ended.linear_velocity(), normal);
+    let theirs = D::along(other.linear_velocity(), normal);
+    let (inv_mine, inv_theirs) = (ended.inverse_mass(), other.inverse_mass());
+    let both = inv_mine + inv_theirs;
+    if both > 0.0 {
+        (mine * inv_theirs + theirs * inv_mine) / both
+    } else {
+        theirs
+    }
+}
+
+/// Where in the step the body that went from `begun` to `ended` first meets the one that went
+/// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
+/// from where both began, so two bodies that cross meet; only when they close more than
+/// [`Dim::follow_limit`] in the step (bodies that move together are left to their contacts).
+fn impact_with<D: Dim>(
+    (begun, ended): (&Body<D>, &Body<D>),
+    (other_begun, other_ended): (&Body<D>, &Body<D>),
+    margin: f32,
+) -> Option<Hit<D>> {
+    if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
+        return None;
+    }
+    let mine = ended.position() + begun.position() * -1.0;
+    let theirs = other_ended.position() + other_begun.position() * -1.0;
+    let way = mine + theirs * -1.0;
+    let length = way.length_squared().sqrt();
+    if !(length > D::follow_limit() && length <= 2.0 * D::follow_cap()) {
+        return None;
+    }
+    let start = Placed::new(ended.shape(), begun.position(), ended.rotation());
+    let other = Placed::new(
+        other_ended.shape(),
+        other_begun.position(),
+        other_ended.rotation(),
+    );
+    let (at, normal) =
+        distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
+    (at < length).then(|| {
+        (
+            at / length,
+            normal,
+            shared_speed(ended, other_ended, normal),
+        )
+    })
+}
+
+/// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
+/// slot order, and every body's hit is worked out before any is held back).
+fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
+    if first.0 <= second.0 { first } else { second }
+}
+
+/// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
+/// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
+/// body that a fast one meets does not go on into it.
 fn travel_fraction<D: Dim>(
     slots: &[Option<Slot<D>>],
     scratch: &[Option<Body<D>>],
     joints: &JointTable<D>,
     index: usize,
     margin: f32,
-) -> Option<f32> {
-    let begun = slots.get(index)?.as_ref()?;
-    let body = scratch.get(index)?.as_ref()?;
-    let way = body.position() + begun.body.position() * -1.0;
-    let length = way.length_squared().sqrt();
-    let followed = length > D::follow_limit() && length <= D::follow_cap();
-    if body.kind() != BodyKind::Dynamic || !followed {
+) -> Option<Hit<D>> {
+    let begun = &slots.get(index)?.as_ref()?.body;
+    let ended = scratch.get(index)?.as_ref()?;
+    if ended.kind() != BodyKind::Dynamic {
         return None;
     }
-    let direction = way * (1.0 / length);
-    let start = Placed::new(body.shape(), begun.body.position(), body.rotation());
-    let path = D::shape_bounds(&start.shape, start.position, start.rotation).union(&body.bounds());
-    let first = scratch
+    let followed = is_followed(begun, ended);
+    slots
         .iter()
+        .zip(scratch)
         .enumerate()
         .filter(|&(other, _)| {
             other != index && !joints.forbids_contact(slot_number(index), slot_number(other))
         })
-        .filter_map(|(_, other)| other.as_ref())
-        .filter(|other| path.overlaps(&other.bounds()))
-        .filter_map(|other| {
-            distance_to_impact::<D>(&start, direction, length, &other.placed(), margin)
+        .filter_map(|(_, (slot, copy))| Some((&slot.as_ref()?.body, copy.as_ref()?)))
+        .filter(|&(other_begun, other_ended)| followed || is_followed(other_begun, other_ended))
+        .filter_map(|other| impact_with::<D>((begun, ended), other, margin))
+        .reduce(earlier::<D>)
+}
+
+/// True when some body of the step is followed by its time of impact.
+fn any_followed<D: Dim>(slots: &[Option<Slot<D>>], scratch: &[Option<Body<D>>]) -> bool {
+    slots
+        .iter()
+        .zip(scratch)
+        .any(|(slot, copy)| match (slot, copy) {
+            (Some(slot), Some(copy)) => is_followed(&slot.body, copy),
+            _ => false,
         })
-        .fold(f32::INFINITY, f32::min);
-    (first < length).then_some(first / length)
 }
 
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
@@ -1077,11 +1164,13 @@ impl<D: Dim> World<D> {
         self.boxes_stale = false;
     }
 
-    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`] to
-    /// where it first meets a shape on its way (card 9-59); its velocity stays, so the contact it
-    /// now has is solved in the next step.
+    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
+    /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
+    /// rest of its velocity but goes no faster into the other than the two would share, weighed by
+    /// their masses: an inelastic stop, with no bounce at that hit.
     fn limit_travel(&mut self) {
-        if !D::follow_limit().is_finite() {
+        if !D::follow_limit().is_finite() || !any_followed(&self.slots, &self.scratch) {
+            self.held.fill(None);
             return;
         }
         let margin = self.speculative_margin;
@@ -1097,10 +1186,11 @@ impl<D: Dim> World<D> {
     /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
     fn hold_back(&mut self, index: usize) {
         let start = self.slots[index].as_ref().map(|slot| slot.body.position());
-        if let (Some(fraction), Some(start), Some(copy)) =
+        if let (Some((fraction, normal, keep)), Some(start), Some(copy)) =
             (self.held[index], start, self.scratch[index].as_mut())
         {
             copy.retreat(start, fraction);
+            copy.stop_approach(normal, keep);
         }
     }
 
