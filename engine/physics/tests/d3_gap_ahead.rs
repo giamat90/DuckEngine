@@ -13,11 +13,12 @@ use physics::d3::{self, D3, Shape3};
 const CASES: u32 = 150;
 /// How far ahead the gap is looked for.
 const LIMIT: f32 = 3.0;
-/// The steps by which the way up to the gap is searched for an overlap.
+/// The steps by which the way up to the gap is searched for an overlap: an overlap thinner than this
+/// along the way can be missed (the error of card 9-67 was up to 0.17 m).
 const PROBE_STEP: f32 = 0.02;
 /// An overlap deeper than this counts (rounding of the narrowphase).
 const DEPTH: f32 = 1.0e-4;
-/// The gap may reach this far into the other shape (the step of the search is coarser).
+/// The gap may reach this far into the other shape: rounding of the narrowphase near contact.
 const SLACK: f32 = 0.002;
 
 /// A seeded xorshift generator: the cases are the same in every run.

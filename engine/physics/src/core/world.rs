@@ -268,7 +268,7 @@ fn parting_push<D: Dim>(
 /// from where both began, so two bodies that cross meet; in the first round of the step only when
 /// they close more than [`Dim::follow_limit`] (bodies that move together are left to their
 /// contacts), in a later round only when the rounds before left them inside each other deeper than
-/// the speculative margin (card 9-67).
+/// the speculative margin and they were not where their search begins (card 9-67).
 fn impact_with<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
     (slot, other_begun, other_ended): (usize, &Body<D>, &Body<D>),
@@ -281,20 +281,23 @@ fn impact_with<D: Dim>(
     let theirs = other_ended.position() + other_begun.position() * -1.0;
     let way = mine + theirs * -1.0;
     let length = way.length_squared().sqrt();
-    let searched = if later {
-        D::depth(&ended.placed(), &other_ended.placed()) > margin
-    } else {
-        length > D::follow_limit()
-    };
-    if !(searched && length > 0.0 && length <= 2.0 * D::follow_cap()) {
-        return None;
-    }
     let start = Placed::new(ended.shape(), begun.position(), ended.rotation());
     let other = Placed::new(
         other_ended.shape(),
         other_begun.position(),
         other_ended.rotation(),
     );
+    // A later round leaves a pair that was already inside each other where its search begins (it
+    // would be held at its start and lose its whole way).
+    let searched = if later {
+        D::depth(&ended.placed(), &other_ended.placed()) > margin
+            && D::depth(&start, &other) <= margin
+    } else {
+        length > D::follow_limit()
+    };
+    if !(searched && length > 0.0 && length <= 2.0 * D::follow_cap()) {
+        return None;
+    }
     let (at, normal) =
         distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
     (at < length).then_some((at / length, normal, slot))
@@ -1214,7 +1217,8 @@ impl<D: Dim> World<D> {
     /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
     /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
     /// rest of its velocity, and the two are parted along the normal as the contact solver would
-    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63).
+    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63). This goes in
+    /// rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing back (card 9-67).
     fn limit_travel(&mut self) {
         self.held.fill(None);
         if !D::follow_limit().is_finite() {

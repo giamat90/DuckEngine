@@ -1145,7 +1145,9 @@ fn chase(behind_speed: f32, ahead_speed: f32) -> Result<(f32, f32), PhysicsError
 #[test]
 fn a_cube_that_chases_a_slower_one_stopped_by_a_wall_does_not_end_inside_it()
 -> Result<(), PhysicsError> {
-    // (behind_speed, ahead_speed) in m/s: both followed (more than 1 m a step), closing less than 1 m.
+    // (behind, ahead) in m/s: both followed (more than 1 m a step), closing less than 1 m. A held
+    // body stops within the speculative margin (0.02 m) of what it met, so a pair apart or touching
+    // is below 0.01 into each other; before card 9-67 it was 0.25 to 1 m.
     for (behind_speed, ahead_speed) in
         [(120.0, 90.0), (150.0, 100.0), (120.0, 70.0), (170.0, 110.0)]
     {
@@ -1201,6 +1203,7 @@ fn row_into_wall(speeds: &[f32]) -> Result<(f32, f32), PhysicsError> {
 #[test]
 fn a_row_of_cubes_each_faster_than_the_one_ahead_does_not_end_inside_itself_at_a_wall()
 -> Result<(), PhysicsError> {
+    // The same bound as the chase above.
     for speeds in [
         [90.0, 120.0, 150.0, 175.0],
         [70.0, 110.0, 140.0, 170.0],
@@ -1223,4 +1226,46 @@ fn the_depth_of_two_cubes_is_how_far_they_go_into_each_other_and_zero_apart() {
     let deep = physics::d3::D3::depth(&at(0.0), &at(0.7));
     assert!((deep - 0.3).abs() < 1.0e-4, "{deep}");
     assert!(physics::d3::D3::depth(&at(0.0), &at(1.2)).abs() < f32::EPSILON);
+}
+
+/// Card 9-67 (review): two cubes that overlap 0.1 m and move together along z at `speed` (both
+/// followed, the first closing a little), and in the same step an unrelated cube stopped by a static wall, so a later round of
+/// holding back runs. Returns how far the pair went along z in the step.
+fn overlapping_pair_beside_a_hit(speed: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(1.2, 0.0, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(0.05, 1.0, 1.0),
+        },
+    ))?;
+    world.create_body(&BodyDesc {
+        linear_velocity: Vec3::new(120.0, 0.0, 0.0),
+        ..BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, cube(0.5))
+    })?;
+    let mut pair = Vec::new();
+    // The first also closes on the second at 3 m/s.
+    for (x, closing) in [(10.0, 3.0), (10.9, 0.0)] {
+        pair.push(world.create_body(&BodyDesc {
+            linear_velocity: Vec3::new(closing, 0.0, speed),
+            ..BodyDesc::new(BodyKind::Dynamic, Vec3::new(x, 0.0, 0.0), cube(0.5))
+        })?);
+    }
+    world.step(DT)?;
+    let first = pair
+        .first()
+        .map_or(Ok(0.0), |&h| world.body(h).map(|b| b.position().z))?;
+    Ok(first)
+}
+
+#[test]
+fn two_cubes_that_overlap_and_move_together_keep_their_way_when_another_body_is_held_back()
+-> Result<(), PhysicsError> {
+    for speed in [90.0, 150.0] {
+        let went = overlapping_pair_beside_a_hit(speed)?;
+        // The solver may change the way a little (the overlap is pushed out sideways).
+        assert!(went > 0.9 * speed * DT, "{speed}: went {went}");
+    }
+    Ok(())
 }
