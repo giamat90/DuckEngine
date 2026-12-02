@@ -125,6 +125,8 @@ pub struct World<D: Dim> {
     /// The fraction of its way each copy of `scratch` keeps (card 9-59); kept so that the order of
     /// the bodies does not change what a body meets.
     held: Vec<Option<Hit<D>>>,
+    /// The slots of the bodies the time of impact follows in this step (card 9-62).
+    followed: Vec<usize>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -208,8 +210,9 @@ fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
     begun.bounds().union(&ended.bounds())
 }
 
-/// A followed body's first meeting in a step: the fraction of the step, the normal (from it to
-/// what it met) and the speed along the normal that it may keep (card 9-61).
+/// A body's first meeting in a step with a followed body (or a followed body's with any other): the
+/// fraction of the step, the normal (from it to what it met) and the speed along the normal it
+/// leaves with (cards 9-61, 9-62).
 type Hit<D> = (f32, <D as Dim>::Vec, f32);
 
 /// How far a body went in the step, from `begun` to `ended`.
@@ -226,19 +229,23 @@ fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
     ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
 }
 
-/// The speed along `normal` that the body `ended` keeps after it met `other` at its time of
-/// impact: the speed the two would share, weighed by their masses (the other's own speed for a
-/// static body), so a stop takes away no momentum along the normal (card 9-61).
-fn shared_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
+/// The speed along `normal` that the body `ended` leaves with after it met `other` at its time of
+/// impact (cards 9-61, 9-62): the two part as the contact solver would part them, from the speed
+/// they share (weighed by their masses; the other's own speed for a static body) by the larger of
+/// their restitutions times the speed they closed at, so momentum along the normal is kept and a
+/// bouncy body bounces.
+fn kept_speed<D: Dim>(ended: &Body<D>, other: &Body<D>, normal: D::Vec) -> f32 {
     let mine = D::along(ended.linear_velocity(), normal);
     let theirs = D::along(other.linear_velocity(), normal);
     let (inv_mine, inv_theirs) = (ended.inverse_mass(), other.inverse_mass());
     let both = inv_mine + inv_theirs;
-    if both > 0.0 {
+    let shared = if both > 0.0 {
         (mine * inv_theirs + theirs * inv_mine) / both
     } else {
         theirs
-    }
+    };
+    let bounce = ended.restitution().max(other.restitution());
+    shared - bounce * (mine - shared)
 }
 
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
@@ -268,13 +275,7 @@ fn impact_with<D: Dim>(
     );
     let (at, normal) =
         distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
-    (at < length).then(|| {
-        (
-            at / length,
-            normal,
-            shared_speed(ended, other_ended, normal),
-        )
-    })
+    (at < length).then(|| (at / length, normal, kept_speed(ended, other_ended, normal)))
 }
 
 /// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
@@ -283,44 +284,64 @@ fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
     if first.0 <= second.0 { first } else { second }
 }
 
+/// The bodies of a step and the rule it searches by, for [`travel_fraction`].
+struct Travel<'a, D: Dim> {
+    slots: &'a [Option<Slot<D>>],
+    scratch: &'a [Option<Body<D>>],
+    joints: &'a JointTable<D>,
+    /// The slots of the followed bodies, in order.
+    followed: &'a [usize],
+    margin: f32,
+}
+
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
 /// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
-/// body that a fast one meets does not go on into it.
-fn travel_fraction<D: Dim>(
-    slots: &[Option<Slot<D>>],
-    scratch: &[Option<Body<D>>],
-    joints: &JointTable<D>,
-    index: usize,
-    margin: f32,
-) -> Option<Hit<D>> {
-    let begun = &slots.get(index)?.as_ref()?.body;
-    let ended = scratch.get(index)?.as_ref()?;
+/// body that a fast one meets does not go on into it. A followed body looks at every other body,
+/// any other body only at the followed ones (card 9-62: the cost grows with the followed bodies).
+fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D>> {
+    let begun = &travel.slots.get(index)?.as_ref()?.body;
+    let ended = travel.scratch.get(index)?.as_ref()?;
     if ended.kind() != BodyKind::Dynamic {
         return None;
     }
-    let followed = is_followed(begun, ended);
-    slots
-        .iter()
-        .zip(scratch)
-        .enumerate()
-        .filter(|&(other, _)| {
-            other != index && !joints.forbids_contact(slot_number(index), slot_number(other))
+    let mut all = 0..travel.slots.len();
+    let mut few = travel.followed.iter().copied();
+    let others: &mut dyn Iterator<Item = usize> = if travel.followed.binary_search(&index).is_ok() {
+        &mut all
+    } else {
+        &mut few
+    };
+    others
+        .filter(|&other| {
+            other != index
+                && !travel
+                    .joints
+                    .forbids_contact(slot_number(index), slot_number(other))
         })
-        .filter_map(|(_, (slot, copy))| Some((&slot.as_ref()?.body, copy.as_ref()?)))
-        .filter(|&(other_begun, other_ended)| followed || is_followed(other_begun, other_ended))
-        .filter_map(|other| impact_with::<D>((begun, ended), other, margin))
+        .filter_map(|other| {
+            let begun = &travel.slots.get(other)?.as_ref()?.body;
+            Some((begun, travel.scratch.get(other)?.as_ref()?))
+        })
+        .filter_map(|other| impact_with::<D>((begun, ended), other, travel.margin))
         .reduce(earlier::<D>)
 }
 
-/// True when some body of the step is followed by its time of impact.
-fn any_followed<D: Dim>(slots: &[Option<Slot<D>>], scratch: &[Option<Body<D>>]) -> bool {
-    slots
+/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact.
+fn list_followed<D: Dim>(
+    slots: &[Option<Slot<D>>],
+    scratch: &[Option<Body<D>>],
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let followed = slots
         .iter()
         .zip(scratch)
-        .any(|(slot, copy)| match (slot, copy) {
-            (Some(slot), Some(copy)) => is_followed(&slot.body, copy),
-            _ => false,
-        })
+        .enumerate()
+        .filter_map(|(index, pair)| match pair {
+            (Some(slot), Some(copy)) => is_followed(&slot.body, copy).then_some(index),
+            _ => None,
+        });
+    out.extend(followed);
 }
 
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
@@ -475,6 +496,7 @@ impl<D: Dim> World<D> {
             islands: Islands::new(config.max_bodies as usize),
             scratch,
             held: vec![None; config.max_bodies as usize],
+            followed: Vec::with_capacity(config.max_bodies as usize),
             contacts_stale: false,
             contact_run: None,
         })
@@ -1166,17 +1188,26 @@ impl<D: Dim> World<D> {
 
     /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
     /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
-    /// rest of its velocity but goes no faster into the other than the two would share, weighed by
-    /// their masses: an inelastic stop, with no bounce at that hit.
+    /// rest of its velocity, and along the normal leaves as the contact solver would part the two:
+    /// momentum kept, bouncing by their restitution (card 9-62).
     fn limit_travel(&mut self) {
-        if !D::follow_limit().is_finite() || !any_followed(&self.slots, &self.scratch) {
-            self.held.fill(None);
+        self.held.fill(None);
+        if !D::follow_limit().is_finite() {
             return;
         }
-        let margin = self.speculative_margin;
-        for index in 0..self.scratch.len() {
-            self.held[index] =
-                travel_fraction(&self.slots, &self.scratch, &self.joints, index, margin);
+        list_followed(&self.slots, &self.scratch, &mut self.followed);
+        if self.followed.is_empty() {
+            return;
+        }
+        let travel = Travel {
+            slots: &self.slots,
+            scratch: &self.scratch,
+            joints: &self.joints,
+            followed: &self.followed,
+            margin: self.speculative_margin,
+        };
+        for (index, held) in self.held.iter_mut().enumerate() {
+            *held = travel_fraction(&travel, index);
         }
         for index in 0..self.scratch.len() {
             self.hold_back(index);

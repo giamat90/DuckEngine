@@ -783,7 +783,8 @@ fn cube_against_plate(
 
 #[test]
 fn a_crossing_pair_keeps_its_momentum() -> Result<(), PhysicsError> {
-    // The stop at the time of impact takes the speed the two share, weighed by their masses.
+    // The stop at the time of impact keeps the momentum along the normal (with no restitution the
+    // two leave with the speed they share, weighed by their masses).
     for k in 0..20_u8 {
         let (_, _, before, after) = cube_against_plate(90.0, 90.0, 2.0 + 0.1 * f32::from(k), 10)?;
         assert!(
@@ -807,5 +808,127 @@ fn a_fast_cube_and_a_slower_plate_that_comes_at_it_do_not_pass_each_other()
             "start {k}: they passed each other: {cube_y} against {sheet_y}"
         );
     }
+    Ok(())
+}
+
+/// The speed along y of a ball of restitution `restitution` that hit the wall of 0.1 m at
+/// `speed`, ten steps after it was dropped 12 m above it.
+fn ball_speed_after_wall(speed: f32, restitution: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 12.0, 0.0),
+        Shape3::Sphere { radius: 0.5 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    ball.restitution = restitution;
+    let handle = world.create_body(&ball)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.linear_velocity().y)
+}
+
+#[test]
+fn a_bouncy_ball_caught_by_the_time_of_impact_still_bounces() -> Result<(), PhysicsError> {
+    // 120 m/s: the hit is caught by the time of impact (card 9-62, owner: keep the bounce).
+    let up = ball_speed_after_wall(120.0, 0.8)?;
+    assert!((up - 96.0).abs() < 5.0, "it left at {up} m/s, not about 96");
+    let dead = ball_speed_after_wall(120.0, 0.0)?;
+    assert!(
+        dead.abs() < 1.0,
+        "with no restitution it left at {dead} m/s"
+    );
+    Ok(())
+}
+
+/// The cube and the plate of `cube_against_plate` with restitution `restitution` on both, after
+/// the step in which they meet: their speeds along y and the total momentum before and after.
+fn bouncing_pair(restitution: f32, gap: f32) -> Result<(f32, f32, f32, f32), PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    let mut sheet = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.05, 2.0),
+        },
+    );
+    sheet.linear_velocity = Vec3::new(0.0, 90.0, 0.0);
+    sheet.restitution = restitution;
+    let sheet = world.create_body(&sheet)?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, gap, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -90.0, 0.0);
+    falling.restitution = restitution;
+    let cube_handle = world.create_body(&falling)?;
+    let state = |world: &World| -> Result<(f32, f32, f32), PhysicsError> {
+        let (c, s) = (world.body(cube_handle)?, world.body(sheet)?);
+        let momentum =
+            c.linear_velocity().y / c.inverse_mass() + s.linear_velocity().y / s.inverse_mass();
+        Ok((c.linear_velocity().y, s.linear_velocity().y, momentum))
+    };
+    let (_, _, before) = state(&world)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+        let (cube_v, sheet_v, after) = state(&world)?;
+        if cube_v > -89.0 {
+            return Ok((cube_v, sheet_v, before, after));
+        }
+    }
+    let (cube_v, sheet_v, after) = state(&world)?;
+    Ok((cube_v, sheet_v, before, after))
+}
+
+#[test]
+fn a_bouncing_pair_caught_by_the_time_of_impact_parts_at_restitution_times_its_closing_speed()
+-> Result<(), PhysicsError> {
+    // Closing at 180 m/s with restitution 0.5: they part at about 90 m/s, momentum kept.
+    for k in 0..10_u8 {
+        let (cube_v, sheet_v, before, after) = bouncing_pair(0.5, 2.0 + 0.1 * f32::from(k))?;
+        let parting = cube_v - sheet_v;
+        assert!(
+            (parting - 90.0).abs() < 9.0,
+            "start {k}: they part at {parting} m/s"
+        );
+        assert!(
+            (after - before).abs() <= 0.01 * before.abs().max(1.0),
+            "start {k}: momentum {before} became {after}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_bouncier_body_decides_the_bounce_of_a_caught_hit() -> Result<(), PhysicsError> {
+    // A ball of no restitution on a wall of restitution 0.8: it bounces as a ball of 0.8 would,
+    // the larger of the two, as the contact solver takes it.
+    let mut world = world(Vec3::ZERO)?;
+    let mut wall = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    );
+    wall.restitution = 0.8;
+    world.create_body(&wall)?;
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 12.0, 0.0),
+        Shape3::Sphere { radius: 0.5 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    let handle = world.create_body(&ball)?;
+    for _ in 0..10 {
+        world.step(DT)?;
+    }
+    let up = world.body(handle)?.linear_velocity().y;
+    assert!((up - 96.0).abs() < 5.0, "it left at {up} m/s, not about 96");
     Ok(())
 }
