@@ -79,6 +79,14 @@ use render::null::NullDevice;
 
 /// A session on a Null device, ready to draw.
 pub(crate) fn null_session(seed: u64) -> Result<(NullDevice, Session), Failure> {
+    null_session_with(seed, None)
+}
+
+/// [`null_session`] with a model that the stream and key 4 drop (card 9-57).
+pub(crate) fn null_session_with(
+    seed: u64,
+    model: Option<&app_sandbox3d::model::Model>,
+) -> Result<(NullDevice, Session), Failure> {
     let mut device = NullDevice::new();
     let surface = device.create_surface(SurfaceDesc {
         native_token: 1,
@@ -86,7 +94,7 @@ pub(crate) fn null_session(seed: u64) -> Result<(NullDevice, Session), Failure> 
         height: VIEW.1,
     })?;
     let program = Program::parse(app_sandbox3d::renderer::LIT_GLSL)?;
-    let session = Session::new(&mut device, &program, surface, VIEW, seed)?;
+    let session = Session::with_model(&mut device, &program, (surface, VIEW), seed, model)?;
     Ok((device, session))
 }
 
