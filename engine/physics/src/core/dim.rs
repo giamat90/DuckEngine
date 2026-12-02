@@ -242,8 +242,9 @@ pub trait Dim: Sized {
     }
 
     /// `velocity` with its part along the unit vector `normal` brought down to `target` when it is
-    /// above it, the rest kept (a body held back to its time of impact goes no faster into what it
-    /// met than the two would together, card 9-61). The default keeps the velocity.
+    /// above it, the rest kept (a body held back to its time of impact leaves what it met as the
+    /// contact solver would part the two, cards 9-61 and 9-62; `target` is negative for a
+    /// bounce). The default keeps the velocity.
     #[must_use]
     fn approach_limited(velocity: Self::Vec, _normal: Self::Vec, _target: f32) -> Self::Vec {
         velocity
