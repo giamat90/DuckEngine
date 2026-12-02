@@ -7,9 +7,10 @@
 
 use super::MAX_BODIES;
 use super::body::{Body, BodyDesc, BodyHandle, BodyKind, BodyTag};
+use super::bounds::Bounds;
 use super::broadphase::Broadphase;
 use super::contact_run::ContactRun;
-use super::dim::{Dim, Quantity};
+use super::dim::{Dim, Magnitude, Placed, Quantity};
 use super::error::PhysicsError;
 use super::execution::SolverExecution;
 use super::hash::{HashBits, StateHasher};
@@ -114,6 +115,9 @@ pub struct World<D: Dim> {
     islands: Islands,
     /// Copies of the bodies the solver advances; the step commits them only when all are valid.
     scratch: Vec<Option<Body<D>>>,
+    /// The fraction of its way each copy of `scratch` keeps (card 9-59); kept so that the order of
+    /// the bodies does not change what a body meets.
+    held: Vec<Option<f32>>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -147,6 +151,82 @@ fn thinnest_shape<D: Dim>(slots: &[Option<Slot<D>>]) -> f32 {
         .flatten()
         .map(|slot| D::thickness(&slot.body.shape()))
         .fold(f32::INFINITY, f32::min)
+}
+
+/// A slot index as the joint table names it.
+fn slot_number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// The most steps of the search for the time of impact of one pair.
+const IMPACT_STEPS: usize = 16;
+
+/// The search stops when the gap is down to this part of the speculative margin.
+const IMPACT_REACHED: f32 = 0.9;
+
+/// Each step of the search leaves this part of the speculative margin before the other shape.
+const IMPACT_LEFT: f32 = 0.5;
+
+/// How far along `direction` the body `start` may go before it meets `other`, as a distance from
+/// the start of the step; `None` when it does not within `length` (card 9-59). Conservative
+/// advancement: the body moves by the gap less half a margin each time, at most sixteen times; if
+/// that is not enough it stops where it got to.
+fn distance_to_impact<D: Dim>(
+    start: &Placed<D>,
+    direction: D::Vec,
+    length: f32,
+    other: &Placed<D>,
+    margin: f32,
+) -> Option<f32> {
+    let mut at = 0.0_f32;
+    for _ in 0..IMPACT_STEPS {
+        let moving = Placed::new(start.shape, start.position + direction * at, start.rotation);
+        let gap = D::gap_ahead(&moving, other, direction, length - at + margin)?;
+        // Inside the speculative margin the next step's contact takes over.
+        if gap <= margin * IMPACT_REACHED {
+            return Some(at);
+        }
+        if at >= length {
+            return None;
+        }
+        at = (at + gap - margin * IMPACT_LEFT).min(length);
+    }
+    Some(at)
+}
+
+/// The fraction of its way of this step that the body in `index` may go, or `None` when it moved
+/// no farther than [`Dim::follow_limit`], or nothing is in its way (card 9-59).
+fn travel_fraction<D: Dim>(
+    slots: &[Option<Slot<D>>],
+    scratch: &[Option<Body<D>>],
+    joints: &JointTable<D>,
+    index: usize,
+    margin: f32,
+) -> Option<f32> {
+    let begun = slots.get(index)?.as_ref()?;
+    let body = scratch.get(index)?.as_ref()?;
+    let way = body.position() + begun.body.position() * -1.0;
+    let length = way.length_squared().sqrt();
+    let followed = length > D::follow_limit() && length <= D::follow_cap();
+    if body.kind() != BodyKind::Dynamic || !followed {
+        return None;
+    }
+    let direction = way * (1.0 / length);
+    let start = Placed::new(body.shape(), begun.body.position(), body.rotation());
+    let path = D::shape_bounds(&start.shape, start.position, start.rotation).union(&body.bounds());
+    let first = scratch
+        .iter()
+        .enumerate()
+        .filter(|&(other, _)| {
+            other != index && !joints.forbids_contact(slot_number(index), slot_number(other))
+        })
+        .filter_map(|(_, other)| other.as_ref())
+        .filter(|other| path.overlaps(&other.bounds()))
+        .filter_map(|other| {
+            distance_to_impact::<D>(&start, direction, length, &other.placed(), margin)
+        })
+        .fold(f32::INFINITY, f32::min);
+    (first < length).then_some(first / length)
 }
 
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
@@ -297,6 +377,7 @@ impl<D: Dim> World<D> {
             diverged: Vec::with_capacity(config.max_bodies as usize),
             islands: Islands::new(config.max_bodies as usize),
             scratch,
+            held: vec![None; config.max_bodies as usize],
             contacts_stale: false,
             contact_run: None,
         })
@@ -866,6 +947,7 @@ impl<D: Dim> World<D> {
             frame,
         );
         let thinnest = thinnest_shape(&self.slots);
+        self.limit_travel();
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
@@ -943,6 +1025,33 @@ impl<D: Dim> World<D> {
     #[must_use]
     pub fn diverged_bodies(&self) -> &[BodyHandle<D>] {
         &self.diverged
+    }
+
+    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`] to
+    /// where it first meets a shape on its way (card 9-59); its velocity stays, so the contact it
+    /// now has is solved in the next step.
+    fn limit_travel(&mut self) {
+        if !D::follow_limit().is_finite() {
+            return;
+        }
+        let margin = self.speculative_margin;
+        for index in 0..self.scratch.len() {
+            self.held[index] =
+                travel_fraction(&self.slots, &self.scratch, &self.joints, index, margin);
+        }
+        for index in 0..self.scratch.len() {
+            self.hold_back(index);
+        }
+    }
+
+    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
+    fn hold_back(&mut self, index: usize) {
+        let start = self.slots[index].as_ref().map(|slot| slot.body.position());
+        if let (Some(fraction), Some(start), Some(copy)) =
+            (self.held[index], start, self.scratch[index].as_mut())
+        {
+            copy.retreat(start, fraction);
+        }
     }
 
     /// Clamps the dynamic bodies of the step's copies to the limits of the policy and returns how

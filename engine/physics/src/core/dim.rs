@@ -205,6 +205,36 @@ pub trait Dim: Sized {
         f32::INFINITY
     }
 
+    /// The distance, in metres, a body may move in one step before the world looks for the time of
+    /// impact of its path (card 9-59): a body that moves farther is held back to where it would
+    /// first meet a shape on its way. The default is infinite: a dimension that has not taken the
+    /// card never does.
+    #[must_use]
+    fn follow_limit() -> f32 {
+        f32::INFINITY
+    }
+
+    /// The farthest a body may move in one step for its path to be followed (card 9-59); a body that
+    /// moves farther is left as it was before the card. The default is zero.
+    #[must_use]
+    fn follow_cap() -> f32 {
+        0.0
+    }
+
+    /// How far `moving` can still go along the unit vector `direction` before it touches `other`,
+    /// when the two are within `limit` and `moving` is closing in on `other`: `None` when they are
+    /// farther apart, or `moving` is not heading for `other` (a body that slides along a surface
+    /// does not stop), zero when they already overlap. Never more than the true distance (card
+    /// 9-59). The default finds nothing.
+    fn gap_ahead(
+        _moving: &Placed<Self>,
+        _other: &Placed<Self>,
+        _direction: Self::Vec,
+        _limit: f32,
+    ) -> Option<f32> {
+        None
+    }
+
     /// The orientation after turning with `angular_velocity` for `dt` seconds. Must return a valid
     /// orientation (normalised) without calling `sin`, `cos` or `atan2`.
     fn advance_rotation(rot: Self::Rot, angular_velocity: Self::Ang, dt: f32) -> Self::Rot;

@@ -96,14 +96,6 @@ fn a_body_that_moves_less_than_its_size_keeps_the_fixed_margin() -> Result<(), P
 }
 
 #[test]
-fn a_body_faster_than_the_bound_keeps_the_fixed_margin() -> Result<(), PhysicsError> {
-    // 100 m/s is 1.67 m per step, past the bound of one metre: the speeds the engine refuses or
-    // clamps are not followed, so what was recorded at them does not change.
-    assert_eq!(manifolds_after_one_step(0.25, 100.0, 0.05)?, 0);
-    Ok(())
-}
-
-#[test]
 fn the_reach_follows_the_speed_two_bodies_close_at_and_not_the_faster_of_them()
 -> Result<(), PhysicsError> {
     let apart = |left: f32, right: f32| -> Result<usize, PhysicsError> {
@@ -314,6 +306,161 @@ fn a_thick_cube_that_lands_at_55_metres_a_second_stays_on_a_thin_wall() -> Resul
     for k in 0..20_u8 {
         let y = height_after_landing_on_wall(12.0 + f32::from(k) * 0.05)?;
         assert!(y > 0.5, "drop {k}: the cube went through the wall, y = {y}");
+    }
+    Ok(())
+}
+
+/// The height of a cube of a metre after it fell at `speed` from `drop_y` towards a wall 0.1 m thick.
+fn height_after_wall(speed: f32, drop_y: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, drop_y, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    let handle = world.create_body(&falling)?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.position().y)
+}
+
+#[test]
+fn a_cube_faster_than_the_bound_does_not_pass_a_thin_wall() -> Result<(), PhysicsError> {
+    // 120 m/s is 2 m per step, twice the bound of 9-54. Twenty heights 0.1 m apart cover a step
+    // of the cube; the wall is 0.1 m thick and the cube rests with its centre at 0.55 m.
+    for k in 0..20_u8 {
+        let y = height_after_wall(120.0, 12.0 + f32::from(k) * 0.1)?;
+        assert!(y > 0.4, "drop {k}: the cube went through the wall, y = {y}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plate_that_lands_at_118_metres_a_second_stays_on_the_floor() -> Result<(), PhysicsError> {
+    // From 700 m (118 m/s): past the bound of 9-54 (60 m/s).
+    assert_eq!(plates_below(700.0, 1.0)?, 0, "fell through");
+    Ok(())
+}
+
+#[test]
+fn a_cube_that_slides_along_a_floor_at_120_metres_a_second_is_not_held_back()
+-> Result<(), PhysicsError> {
+    // Two metres per step along a floor it touches: its path is not towards the floor, so the
+    // time of impact does not stop it.
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -0.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(1000.0, 0.5, 10.0),
+        },
+    ))?;
+    let mut sliding = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, 0.5, 0.0), cube(0.5));
+    sliding.linear_velocity = Vec3::new(120.0, 0.0, 0.0);
+    let handle = world.create_body(&sliding)?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    let x = world.body(handle)?.position().x;
+    assert!(x > 55.0, "it was held back: x = {x}");
+    Ok(())
+}
+
+#[test]
+fn a_cube_faster_than_the_bound_does_not_pass_a_thin_sheet_that_can_move()
+-> Result<(), PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    let sheet = world.create_body(&BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, 12.0, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    let cube_handle = world.create_body(&falling)?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    let (cube_y, sheet_y) = (
+        world.body(cube_handle)?.position().y,
+        world.body(sheet)?.position().y,
+    );
+    assert!(
+        cube_y > sheet_y,
+        "the cube passed the sheet: {cube_y} against {sheet_y}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cube_faster_than_the_followed_speed_is_left_as_before() -> Result<(), PhysicsError> {
+    // 250 m/s is 4.2 m per step, past the 3 m of `MAX_FOLLOW`: the speed edge recorded by the
+    // observation tests starts at 200 m/s and stays what it was, so the wall is passed.
+    let passed = (0..20_u8)
+        .map(|k| height_after_wall(250.0, 12.0 + f32::from(k) * 0.2))
+        .collect::<Result<Vec<f32>, PhysicsError>>()?
+        .iter()
+        .any(|&y| y < 0.0);
+    assert!(passed, "no drop passed the wall: the limit moved");
+    Ok(())
+}
+
+#[test]
+fn a_body_faster_than_the_bound_that_crosses_nothing_in_a_step_is_not_held()
+-> Result<(), PhysicsError> {
+    // 100 m/s is 1.67 m per step, past the bound of 9-54 (card 9-54 kept the fixed margin here
+    // and this test said so) and inside the followed speeds of 9-59. The cube ends the step
+    // 0.05 m above the floor: it crossed nothing, so nothing holds it back and it has no contact;
+    // the next step's path does cross the floor and is held (the wall tests above).
+    assert_eq!(manifolds_after_one_step(0.25, 100.0, 0.05)?, 0);
+    Ok(())
+}
+
+/// The height of a cube of a metre turned by `angle` about `axis` after it fell at 120 m/s from
+/// `drop_y` towards the wall of 0.1 m.
+fn height_of_turned_cube(axis: Vec3, angle: f32, drop_y: f32) -> Result<f32, PhysicsError> {
+    let mut world = world(Vec3::ZERO)?;
+    world.create_body(&BodyDesc::new(
+        BodyKind::Static,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(10.0, 0.05, 10.0),
+        },
+    ))?;
+    let mut falling = BodyDesc::new(BodyKind::Dynamic, Vec3::new(0.0, drop_y, 0.0), cube(0.5));
+    falling.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    falling.rotation = Quat::from_axis_angle(axis.normalized().unwrap_or(Vec3::Y), angle)
+        .unwrap_or(Quat::IDENTITY);
+    let handle = world.create_body(&falling)?;
+    for _ in 0..30 {
+        world.step(DT)?;
+    }
+    Ok(world.body(handle)?.position().y)
+}
+
+#[test]
+fn a_turned_cube_faster_than_the_bound_does_not_pass_a_thin_wall() -> Result<(), PhysicsError> {
+    // On a corner, on an edge and in between: the shapes whose nearest point is not the middle of a face.
+    for (axis, angle) in [
+        (Vec3::Z, 0.785),
+        (Vec3::X, 0.6),
+        (Vec3::new(1.0, 0.0, 1.0), 0.955),
+        (Vec3::new(0.3, 1.0, 0.8), 0.4),
+    ] {
+        for k in 0..10_u8 {
+            let y = height_of_turned_cube(axis, angle, 12.0 + f32::from(k) * 0.2)?;
+            assert!(
+                y > 0.3,
+                "{axis:?} {angle} drop {k}: the cube went through, y = {y}"
+            );
+        }
     }
     Ok(())
 }
