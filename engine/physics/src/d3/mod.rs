@@ -218,6 +218,10 @@ impl Dim for D3 {
         narrowphase::gap_ahead(moving, other, direction, limit)
     }
 
+    fn depth(a: &Placed<Self>, b: &Placed<Self>) -> f32 {
+        narrowphase::depth(a, b)
+    }
+
     fn along(velocity: Vec3, normal: Vec3) -> f32 {
         velocity.dot(normal)
     }

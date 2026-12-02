@@ -235,6 +235,14 @@ pub trait Dim: Sized {
         None
     }
 
+    /// How deep the two placed shapes go into each other: the deepest point of their manifold, zero
+    /// when they do not overlap (card 9-67: a pair the time of impact left inside each other). The
+    /// default is zero.
+    #[must_use]
+    fn depth(_a: &Placed<Self>, _b: &Placed<Self>) -> f32 {
+        0.0
+    }
+
     /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.
     #[must_use]
     fn along(_velocity: Self::Vec, _normal: Self::Vec) -> f32 {

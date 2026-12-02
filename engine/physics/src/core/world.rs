@@ -169,6 +169,10 @@ fn slot_number(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
+/// The most rounds of holding back in a step (card 9-67): each round searches the paths the one
+/// before shortened, so a chain of bodies held back one by another needs one round per link.
+const TRAVEL_ROUNDS: usize = 4;
+
 /// The most steps of the search for the time of impact of one pair.
 const IMPACT_STEPS: usize = 16;
 
@@ -261,12 +265,14 @@ fn parting_push<D: Dim>(
 
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
 /// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
-/// from where both began, so two bodies that cross meet; only when they close more than
-/// [`Dim::follow_limit`] in the step (bodies that move together are left to their contacts).
+/// from where both began, so two bodies that cross meet; in the first round of the step only when
+/// they close more than [`Dim::follow_limit`] (bodies that move together are left to their
+/// contacts), in a later round only when the rounds before left them inside each other deeper than
+/// the speculative margin and they were not where their search begins (card 9-67).
 fn impact_with<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
     (slot, other_begun, other_ended): (usize, &Body<D>, &Body<D>),
-    margin: f32,
+    (margin, later): (f32, bool),
 ) -> Option<Hit<D>> {
     if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
         return None;
@@ -275,15 +281,23 @@ fn impact_with<D: Dim>(
     let theirs = other_ended.position() + other_begun.position() * -1.0;
     let way = mine + theirs * -1.0;
     let length = way.length_squared().sqrt();
-    if !(length > D::follow_limit() && length <= 2.0 * D::follow_cap()) {
-        return None;
-    }
     let start = Placed::new(ended.shape(), begun.position(), ended.rotation());
     let other = Placed::new(
         other_ended.shape(),
         other_begun.position(),
         other_ended.rotation(),
     );
+    // A later round leaves a pair that was already inside each other where its search begins (it
+    // would be held at its start and lose its whole way).
+    let searched = if later {
+        D::depth(&ended.placed(), &other_ended.placed()) > margin
+            && D::depth(&start, &other) <= margin
+    } else {
+        length > D::follow_limit()
+    };
+    if !(searched && length > 0.0 && length <= 2.0 * D::follow_cap()) {
+        return None;
+    }
     let (at, normal) =
         distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
     (at < length).then_some((at / length, normal, slot))
@@ -303,6 +317,8 @@ struct Travel<'a, D: Dim> {
     /// The slots of the followed bodies, in order.
     followed: &'a [usize],
     margin: f32,
+    /// True after the first round of the step ([`impact_with`]).
+    later: bool,
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
@@ -333,7 +349,7 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
             let begun = &travel.slots.get(other)?.as_ref()?.body;
             Some((other, begun, travel.scratch.get(other)?.as_ref()?))
         })
-        .filter_map(|other| impact_with::<D>((begun, ended), other, travel.margin))
+        .filter_map(|other| impact_with::<D>((begun, ended), other, (travel.margin, travel.later)))
         .reduce(earlier::<D>)
 }
 
@@ -1201,7 +1217,8 @@ impl<D: Dim> World<D> {
     /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
     /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
     /// rest of its velocity, and the two are parted along the normal as the contact solver would
-    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63).
+    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63). This goes in
+    /// rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing back (card 9-67).
     fn limit_travel(&mut self) {
         self.held.fill(None);
         if !D::follow_limit().is_finite() {
@@ -1211,15 +1228,29 @@ impl<D: Dim> World<D> {
         if self.followed.is_empty() {
             return;
         }
+        // Stops at the first round that holds nothing back.
+        (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0));
+    }
+
+    /// One round of [`Self::limit_travel`]: every body's first hit on the paths as they now are,
+    /// then the holding back and parting of the bodies that have one; false when none has (card
+    /// 9-67: a later round searches the pairs the rounds before left inside each other, on the
+    /// paths they shortened, so a body that chases one held back by a third is held too, instead of
+    /// ending the step inside it).
+    fn travel_round(&mut self, later: bool) -> bool {
         let travel = Travel {
             slots: &self.slots,
             scratch: &self.scratch,
             joints: &self.joints,
             followed: &self.followed,
             margin: self.speculative_margin,
+            later,
         };
         for (index, held) in self.held.iter_mut().enumerate() {
             *held = travel_fraction(&travel, index);
+        }
+        if self.held.iter().all(Option::is_none) {
+            return false;
         }
         for index in 0..self.scratch.len() {
             self.hold_back(index);
@@ -1227,6 +1258,7 @@ impl<D: Dim> World<D> {
         for index in 0..self.scratch.len() {
             self.part(index);
         }
+        true
     }
 
     /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
