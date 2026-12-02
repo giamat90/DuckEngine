@@ -9,7 +9,11 @@
 //! spheres hardly ever; and a world that clamps steps every scene that is refused by default.
 //! Card 8-93: the far-offset hull cell flips with the size of the cube's corners (edge 1050 or
 //! 1350), so its pin is asserted over sizes, and no longer says that the hull is refused earlier
-//! than the box.
+//! than the box. Card 9-66 (the bounce goes over the contact points four times, 2026-12-02) moved
+//! the pins of three tests, measured again: the far-offset hull is refused from 1700 to 1850 over
+//! the sizes and the box from 1950; at 5000 a spin about y is refused too (from 950); and friction
+//! now moves the spin at which a box is refused at 2500 (925 with none, 1000 with 1 and 3, not
+//! refused up to 1000 with 0.5; before it all refused between 700 and 800).
 
 use base::math::Vec3;
 use physics::core::PhysicsError;
@@ -226,60 +230,73 @@ fn a_sphere_is_not_refused_by_the_same_hits() -> Result<(), PhysicsError> {
 }
 
 #[test]
-fn at_a_far_offset_and_ratio_1000_the_hull_steps_at_900_and_is_refused_at_1500_over_sizes_to_1e_3()
+fn at_a_far_offset_and_ratio_1000_the_hull_steps_at_1600_and_is_refused_at_2000_over_sizes_to_1e_3()
 -> Result<(), PhysicsError> {
-    // Edge of the hull in the scan (card 8-93, scales 1 +- 3e-6, 1e-4, 1e-3): 1050 as built and for
-    // most variants, 1350 (the box's edge) for others, so a pin at 1200 flips with the size of the
-    // corners. The box is at 1350 in the scan, so 1200 keeps its step; 1500 is 150 above the
-    // highest edge seen.
+    // Edge of the hull in the scan (card 8-93, scales 1 +- 3e-6, 1e-4, 1e-3; scanned again after
+    // card 9-66 in steps of 50): 1700 as built and for some variants, 1800 or 1850 for others; the
+    // box is at 1950. The pins keep one scan step: the box steps at 1850, the hull at 1600 and is
+    // refused at 2000, 150 above the highest hull edge seen (before card 9-66 the pins were 1200,
+    // 900 and 1500, around the 1050 and 1350 of card 8-93).
     let hit = |form, scale, speed| Throw {
         offset: 0.6,
         scale,
         ..Throw::new(form, 1000.0, speed)
     };
     assert!(
-        hit(Form::Box, 1.0, 1200.0).steps()?,
-        "the box steps at 1200"
+        hit(Form::Box, 1.0, 1850.0).steps()?,
+        "the box steps at 1850"
     );
     let scales = (-3..=3_i8)
         .map(|step| 1.0 + f32::from(step) * 1.0e-6)
         .chain([1.0 - 1.0e-4, 1.0 + 1.0e-4, 1.0 - 1.0e-3, 1.0 + 1.0e-3]);
     for scale in scales {
         assert!(
-            hit(Form::Hull, scale, 900.0).steps()?,
-            "the hull, scale {scale}, steps at 900"
+            hit(Form::Hull, scale, 1600.0).steps()?,
+            "the hull, scale {scale}, steps at 1600"
         );
         assert!(
-            !hit(Form::Hull, scale, 1500.0).steps()?,
-            "the hull, scale {scale}, is refused at 1500"
+            !hit(Form::Hull, scale, 2000.0).steps()?,
+            "the hull, scale {scale}, is refused at 2000"
         );
     }
     Ok(())
 }
 
 #[test]
-fn only_the_spin_about_the_axis_of_the_hit_makes_a_box_refuse_at_5000() -> Result<(), PhysicsError>
+fn at_5000_a_box_spinning_about_y_or_z_is_refused_and_about_x_it_is_not() -> Result<(), PhysicsError>
 {
-    let spin = |axis: Vec3| Throw {
-        spin: axis * 1000.0,
+    // Scanned in steps of 50 up to the largest given spin (card 9-66; before it only z refused):
+    // first refused 950 about y and 550 about z; the pins keep one scan step.
+    let spin = |axis: Vec3, rate: f32| Throw {
+        spin: axis * rate,
         ..Throw::new(Form::Box, 1000.0, 5000.0)
     };
-    assert!(spin(Vec3::X).steps()?, "about x");
-    assert!(spin(Vec3::Y).steps()?, "about y");
-    assert!(!spin(Vec3::Z).steps()?, "about z");
+    assert!(spin(Vec3::X, 1000.0).steps()?, "about x at 1000");
+    assert!(spin(Vec3::Y, 850.0).steps()?, "about y at 850");
+    assert!(!spin(Vec3::Y, 1000.0).steps()?, "about y at 1000");
+    assert!(spin(Vec3::Z, 450.0).steps()?, "about z at 450");
+    assert!(!spin(Vec3::Z, 600.0).steps()?, "about z at 600");
     Ok(())
 }
 
 #[test]
-fn friction_does_not_move_the_spin_at_which_a_box_is_refused_at_2500() -> Result<(), PhysicsError> {
-    for friction in [0.0, 0.5, 1.0, 3.0] {
-        let at = |spin: f32| Throw {
-            spin: Vec3::new(0.0, 0.0, spin),
-            friction,
-            ..Throw::new(Form::Box, 1000.0, 2500.0)
-        };
-        assert!(at(700.0).steps()?, "friction {friction}, spin 700");
-        assert!(!at(800.0).steps()?, "friction {friction}, spin 800");
+fn friction_raises_the_spin_at_which_a_box_is_refused_at_2500() -> Result<(), PhysicsError> {
+    // Scanned in steps of 25 (card 9-66; before it every friction stepped at 700 and refused at
+    // 800): no friction is refused from 925, friction 1 and 3 at 1000 (the largest given spin, the
+    // first refused point: a knife edge, not pinned), friction 0.5 not up to the largest given
+    // spin. The pins keep one scan step.
+    let at = |friction: f32, spin: f32| Throw {
+        spin: Vec3::new(0.0, 0.0, spin),
+        friction,
+        ..Throw::new(Form::Box, 1000.0, 2500.0)
+    };
+    assert!(at(0.0, 875.0).steps()?, "friction 0, spin 875");
+    assert!(!at(0.0, 950.0).steps()?, "friction 0, spin 950");
+    for friction in [0.5, 1.0, 3.0] {
+        assert!(
+            at(friction, 950.0).steps()?,
+            "friction {friction}, spin 950"
+        );
     }
     Ok(())
 }

@@ -4,6 +4,10 @@
 //! largest given speed they begin at a spin of a few hundred radians per second, at a fifth of that
 //! speed only near the largest given spin, and nothing was refused at a spin of 250 or less.
 //! Observations of the solver in two scenes, in 2D and 3D, pinned at a few points (not promises).
+//! Card 9-66 (the 3D bounce goes over the contact points four times, 2026-12-02) moved two pins in
+//! 3D: at the largest given speed the two scenes with a mass ratio of 10 now step at every spin
+//! tried (600 to 1000), and at 2500 with the largest given spin three 3D scenes step instead of
+//! one.
 
 use base::math::{Vec2, Vec3};
 use physics::core::PhysicsError;
@@ -132,10 +136,20 @@ fn nothing_is_refused_at_650_rad_per_second_up_to_1000_metres_per_second()
     Ok(())
 }
 
+/// Which of the grid steps, in the order of [`grid`]: thrown at ratio 10 in 2D and 3D, thrown at
+/// ratio 1000, head-on at ratio 10, head-on at ratio 1000.
+const THROWN_10_3D: usize = 1;
+const HEAD_ON_10_3D: usize = 5;
+
 #[test]
-fn every_scene_is_refused_at_the_largest_given_speed_with_a_spin_of_600() -> Result<(), PhysicsError>
-{
-    assert!(grid(d2::MAX_GIVEN_SPEED, 600.0)?.iter().all(|&ok| !ok));
+fn every_scene_but_the_3d_ones_at_ratio_10_is_refused_at_the_largest_given_speed_with_a_spin_of_600()
+-> Result<(), PhysicsError> {
+    // Before card 9-66 every scene was refused here.
+    let outcomes = grid(d2::MAX_GIVEN_SPEED, 600.0)?;
+    for (index, &ok) in outcomes.iter().enumerate() {
+        let steps = index == THROWN_10_3D || index == HEAD_ON_10_3D;
+        assert_eq!(ok, steps, "scene {index}: {outcomes:?}");
+    }
     Ok(())
 }
 
@@ -150,10 +164,11 @@ fn no_scene_is_refused_at_200_metres_per_second_or_less_even_at_the_largest_give
 fn the_largest_given_spin_is_refused_in_most_scenes_at_2500_metres_per_second()
 -> Result<(), PhysicsError> {
     let outcomes = grid(2500.0, d2::MAX_GIVEN_SPIN)?;
-    // Seven of the eight were refused when measured; the eighth (a light head-on box against a
-    // box ten times heavier, in 3D) steps.
-    assert!(
-        outcomes.iter().filter(|&&ok| !ok).count() >= 6,
+    // Five of the eight are refused (seven before card 9-66); the three that step are in 3D: the
+    // two at ratio 10 and the thrown box at ratio 1000.
+    assert_eq!(
+        outcomes,
+        [false, true, false, true, false, true, false, false],
         "{outcomes:?}"
     );
     Ok(())
