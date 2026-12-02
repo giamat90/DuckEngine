@@ -216,6 +216,71 @@ fn a_dropped_ball_bounces_back_up_to_its_restitution() -> Result<(), PhysicsErro
     Ok(())
 }
 
+/// A cube of a metre that moves down at `speed` onto a plate of 2 m by 0.1 m: a dynamic plate
+/// that moves up at `speed` when `plate_moves`, else a static one; restitution `restitution` on
+/// both, no gravity. Returns the fastest speed at which the two part along y in 30 steps, the speed
+/// at which they closed, and the cube's spin at the end.
+fn head_on(
+    speed: f32,
+    restitution: f32,
+    plate_moves: bool,
+) -> Result<(f32, f32, f32), PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let kind = if plate_moves {
+        BodyKind::Dynamic
+    } else {
+        BodyKind::Static
+    };
+    let mut plate = BodyDesc::new(kind, Vec3::ZERO, cuboid(1.0, 0.05, 1.0));
+    plate.restitution = restitution;
+    if plate_moves {
+        plate.linear_velocity = Vec3::new(0.0, speed, 0.0);
+    }
+    let plate = w.create_body(&plate)?;
+    let cube = dynamic(
+        &mut w,
+        Vec3::new(0.0, 0.552, 0.0),
+        &cuboid(0.5, 0.5, 0.5),
+        |d| {
+            d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+            d.restitution = restitution;
+        },
+    )?;
+    let closing = if plate_moves { 2.0 * speed } else { speed };
+    let mut parting = 0.0_f32;
+    for _ in 0..30 {
+        w.step(DT)?;
+        parting = parting.max(velocity(&w, cube)?.y - velocity(&w, plate)?.y);
+    }
+    let spin = w.body(cube)?.angular_velocity().length_squared().sqrt();
+    Ok((parting, closing, spin))
+}
+
+#[test]
+fn two_boxes_that_meet_flat_part_at_their_restitution_times_their_closing_speed()
+-> Result<(), PhysicsError> {
+    // Card 9-66: a moving pair bounced about 11% too hard and a box on a static plate 3.5% too
+    // softly, and a flat, centred hit set the cube spinning.
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|moves| [0.5, 1.0].map(|e| (moves, e)))
+        .flat_map(|(moves, e)| [2.0, 20.0, 50.0].map(|speed| (moves, e, speed)));
+    for (plate_moves, restitution, speed) in cases {
+        let (parting, closing, spin) = head_on(speed, restitution, plate_moves)?;
+        let wanted = restitution * closing;
+        let case = format!("moving plate {plate_moves}, e {restitution}, {speed} m/s");
+        assert!(
+            (parting - wanted).abs() <= 0.01 * wanted,
+            "{case}: parted at {parting}, wanted {wanted}"
+        );
+        assert!(
+            spin < 0.04 * closing,
+            "{case}: the cube spins at {spin} rad/s"
+        );
+    }
+    Ok(())
+}
+
 // ---- friction -----------------------------------------------------------------------------
 
 /// A box on the floor under gravity tilted by `angle` radians: the same as a box on a slope.

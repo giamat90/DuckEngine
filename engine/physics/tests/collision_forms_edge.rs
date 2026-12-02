@@ -7,13 +7,21 @@
 //! finding to report, not a bound to loosen. Card 8-94: the prisms were first scanned in a frame
 //! that `Hull::new` had chosen by rounding; they are now in the frame of their points (a corner
 //! faces the other body) and the pins of the 24- and 32-corner prisms are re-measured there.
+//! Card 9-66 (the bounce goes over the contact points four times, 2026-12-02) moved four pins,
+//! scanned again in the same steps: the prisms are refused head-on from 1200 and 1550 with no
+//! friction and 2450 and 3250 with friction 0.5; the hull of eight corners is refused by spin
+//! about y only in narrow windows near the largest given spin; the capsules at 30 degrees step at
+//! 2000 (refused only at 1350 in a scan from 900 to 2500 in steps of 25); the box hit off the line
+//! is refused from
+//! 2100 with no friction and 2850 with friction 0.5 (36% apart). The 13 to 25% below is the
+//! finding of card 8-58 and was not measured again after card 9-66.
 //!
 //! What the numbers say: hits between different forms are refused from 900 to 4900 m/s (never in
 //! some cells), the lowest 900 at ratio 1000 (not pinned: a knife edge, card 8-96); the prisms of 24 and 32 corners are refused head-on
-//! with no friction from 1250 and 1600 m/s, the box is not; spin about x or y does not refuse a
-//! capsule or a box, but refuses the hull of the 8 corners of a box about y from 750
-//! rad/s (a square prism turned 45 degrees is not refused by spin at all); friction moves the edge
-//! of a hit off the line by 13 to 25%; stacks of 12 and 16 are never refused.
+//! with no friction from 1200 and 1550 m/s, the box is not; spin about x or y does not refuse a
+//! capsule or a box, and refuses the hull of the 8 corners of a box about y only in windows from
+//! 925 rad/s (a square prism turned 45 degrees is not refused by spin at all); friction moves the
+//! edge of a hit off the line by 13 to 25%; stacks of 12 and 16 are never refused.
 
 use base::dmath::sin_cos;
 use base::math::Vec3;
@@ -279,46 +287,63 @@ fn spin_of_1000_about_x_or_y_does_not_refuse_a_capsule_or_a_box() -> Result<(), 
 }
 
 #[test]
-fn a_hull_of_eight_corners_is_refused_by_spin_about_y_from_about_750_and_never_about_x()
+fn a_hull_of_eight_corners_steps_with_a_spin_of_850_about_y_and_1000_about_x()
 -> Result<(), PhysicsError> {
+    // Scan in steps of 25 (card 9-66; before it refused about y from about 750 at every friction):
+    // about y it is refused only from 925 to 975 with no friction, at 1000 with friction 3 and not
+    // at all with friction 0.5, so the refusals are knife edges near the largest given spin and
+    // are not pinned; about x nothing is refused. The pin keeps three scan steps from 925.
+    let about =
+        |axis: Vec3, turn: f32, friction| spinning_is_refused(Form::Hull8, axis * turn, friction);
     for friction in FRICTIONS {
-        let about = |axis: Vec3, turn: f32| spinning_is_refused(Form::Hull8, axis * turn, friction);
-        assert!(!about(Vec3::Y, 600.0)?, "y 600, friction {friction}");
-        assert!(about(Vec3::Y, 900.0)?, "y 900, friction {friction}");
-        assert!(!about(Vec3::X, 1000.0)?, "x 1000, friction {friction}");
-    }
-    Ok(())
-}
-
-#[test]
-fn the_prisms_of_24_and_32_corners_are_refused_head_on_at_2500_with_no_friction_and_not_with_friction_half()
--> Result<(), PhysicsError> {
-    // Edge in the scan, ratio 1000, a corner facing the other body (card 8-94): with friction 0
-    // 1250 (24 corners) and 1600 (32 corners), with friction 0.5 2650 and 3400; the box is not
-    // refused head-on at any friction. Before card 8-94 the prism of 24 corners was not refused
-    // and that of 32 corners was refused from 2050: the frame `Hull::new` chose (reviews/8-67.md).
-    for form in [Form::Prism12, Form::Prism16] {
-        assert!(spinning_is_refused(form, Vec3::ZERO, 0.0)?, "{form:?}");
         assert!(
-            !spinning_is_refused(form, Vec3::ZERO, FRICTION)?,
-            "{form:?}, friction {FRICTION}"
+            !about(Vec3::Y, 850.0, friction)?,
+            "y 850, friction {friction}"
+        );
+        assert!(
+            !about(Vec3::X, 1000.0, friction)?,
+            "x 1000, friction {friction}"
         );
     }
-    assert!(!spinning_is_refused(Form::Box, Vec3::ZERO, 0.0)?);
     Ok(())
 }
 
 #[test]
-fn friction_moves_the_edge_of_a_box_hit_off_the_line_from_about_1850_to_about_2450()
+fn the_prisms_of_24_and_32_corners_are_refused_head_on_at_2300_with_no_friction_and_not_with_friction_half()
 -> Result<(), PhysicsError> {
+    // Edge in the scan, ratio 1000, a corner facing the other body (card 9-66): with friction 0
+    // 1200 (24 corners) and 1550 (32 corners), with friction 0.5 2450 and 3250; the box is not
+    // refused head-on at any friction. Card 8-94 found 1250, 1600, 2650 and 3400 and pinned 2500,
+    // which the prism of 24 corners with friction 0.5 now passes; before card 8-94 the prism of 24
+    // corners was not refused and that of 32 corners was refused from 2050: the frame `Hull::new`
+    // chose (reviews/8-67.md).
+    let refused = |form, friction| -> Result<bool, PhysicsError> {
+        Ok(!Hit {
+            friction,
+            ..Hit::new(form, form, HEAVY, 2300.0)
+        }
+        .steps()?)
+    };
+    for form in [Form::Prism12, Form::Prism16] {
+        assert!(refused(form, 0.0)?, "{form:?}");
+        assert!(!refused(form, FRICTION)?, "{form:?}, friction {FRICTION}");
+    }
+    assert!(!refused(Form::Box, 0.0)?);
+    Ok(())
+}
+
+#[test]
+fn friction_moves_the_edge_of_a_box_hit_off_the_line_from_about_2100_to_about_2850()
+-> Result<(), PhysicsError> {
+    // The edges were 1850 and 2450 before card 9-66 (scanned again in `collision_offline_friction`).
     // Why: card 8-92, `collision_offline_friction.rs` (the spin of the struck body, which friction lowers).
     let off_the_line = |friction| Hit {
         offset: OFFSET,
         friction,
-        ..Hit::new(Form::Box, Form::Box, 1.0, 2150.0)
+        ..Hit::new(Form::Box, Form::Box, 1.0, 2200.0)
     };
-    assert!(!off_the_line(0.0).steps()?, "friction 0 at 2150");
-    assert!(off_the_line(FRICTION).steps()?, "friction 0.5 at 2150");
+    assert!(!off_the_line(0.0).steps()?, "friction 0 at 2200");
+    assert!(off_the_line(FRICTION).steps()?, "friction 0.5 at 2200");
     Ok(())
 }
 
@@ -348,12 +373,13 @@ fn capsules_at_an_angle(speed: f32) -> Result<bool, PhysicsError> {
 }
 
 #[test]
-fn two_capsules_at_30_degrees_step_at_1000_and_are_refused_at_2000_with_a_window_of_steps_near_1400()
--> Result<(), PhysicsError> {
-    // In the scan this cell is refused at 1350, steps from 1375 to 1425 and is refused again from
-    // 1450: not monotone. Only the two points away from that are pinned.
-    assert!(capsules_at_an_angle(1000.0)?);
-    assert!(!capsules_at_an_angle(2000.0)?);
+fn two_capsules_at_30_degrees_step_at_1000_2000_and_2500() -> Result<(), PhysicsError> {
+    // In the scan from 900 to 2500 in steps of 25 (card 9-66) this cell is refused at 1350 only.
+    // Before card 9-66 it was refused at 1350, stepped from 1375 to 1425 and was refused again
+    // from 1450, so 2000 was a refused pin. The single refused point is a knife edge, not pinned.
+    for speed in [1000.0, 2000.0, 2500.0] {
+        assert!(capsules_at_an_angle(speed)?, "{speed}");
+    }
     Ok(())
 }
 

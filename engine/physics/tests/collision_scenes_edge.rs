@@ -7,7 +7,8 @@
 //! starting speed, for three and four links); boxes are healthy up to the speeds and spins of a
 //! normal scene, and are refused only at the top of the given range, where a box that spins at the
 //! largest given spin hits a much lighter one at rest, or a short chain of boxes moves at the largest
-//! given speed.
+//! given speed. Card 9-66 moved one pin in 3D: the heavy spinning box at 1000 m/s now steps a
+//! hair under the spin bound (not pinned), and is refused from 4000.
 
 use base::math::{Vec2, Vec3};
 use physics::core::PhysicsError;
@@ -250,18 +251,27 @@ fn a_light_box_spinning_at_the_largest_given_spin_hits_a_heavy_one_at_rest_and_s
 }
 
 #[test]
-fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_and_is_refused()
+fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_and_is_refused_at_1000_in_2d_and_5000_in_3d()
 -> Result<(), PhysicsError> {
-    let hit = Row {
+    // Card 9-66 (the 3D bounce goes over the contact points four times, 2026-12-02): at 1000 m/s
+    // the 3D scene now steps with its fastest spin a hair under the bound (1998 of 2000), a knife
+    // edge that is not pinned; in the scan (250 to 5000) 3D is refused at 500, steps from 1000 to
+    // 3000 and is refused at 4000 and 5000. 2D is unchanged.
+    let hit = |speed| Row {
         spin: d2::MAX_GIVEN_SPIN,
-        ..row(Form::Boxy, 2, 1000.0, 1000.0)
+        ..row(Form::Boxy, 2, 1000.0, speed)
     };
-    for seen in both(hit)? {
-        assert_eq!(
-            seen.refused.map(|(_, error)| error),
-            Some(PhysicsError::Diverged)
-        );
-    }
+    let [flat, _] = both(hit(1000.0))?;
+    assert_eq!(
+        flat.refused.map(|(_, error)| error),
+        Some(PhysicsError::Diverged)
+    );
+    let [_, solid] = both(hit(d3::MAX_GIVEN_SPEED))?;
+    assert_eq!(
+        solid.refused.map(|(_, error)| error),
+        Some(PhysicsError::Diverged),
+        "3D at the largest given speed"
+    );
     Ok(())
 }
 
