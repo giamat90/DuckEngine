@@ -355,7 +355,14 @@ fn a_surface_that_is_flat_to_within_the_reach_stays_closed_and_keeps_its_volume(
 /// or too small when one step of the region of faces seen by a new point was left out.
 #[test]
 fn a_new_point_that_sees_a_hole_or_pinches_the_region_still_leaves_a_closed_surface() {
-    for (seed, amp) in [(138, 2.0), (212, 2.0), (265, 2.0), (80, 2.0), (382, 1.5)] {
+    for (seed, amp) in [
+        (138, 2.0),
+        (212, 2.0),
+        (265, 2.0),
+        (80, 2.0),
+        (382, 1.5),
+        (397, 1.5),
+    ] {
         closed_and_solid(
             &noisy_cube(seed, 150, amp),
             &format!("seed {seed} noise {amp}"),
@@ -448,4 +455,225 @@ fn a_coordinate_that_is_not_a_finite_number_is_refused() {
     .replace("f 1 2 4 3", "f 2 3 5 4")
     .replace("f 5 6 8 7", "f 6 7 9 8");
     assert!(convert_obj_hull(unused.as_bytes()).is_ok());
+}
+
+/// FNV-1a over a list of numbers.
+fn fnv(numbers: impl IntoIterator<Item = u64>) -> u64 {
+    numbers.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, n| {
+        n.to_le_bytes().into_iter().fold(hash, |h, byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    })
+}
+
+/// A fingerprint of the whole surface the builder makes: every face in its order, its corners and
+/// its volume to the last bit. A faster builder must give the same one (card 9-45).
+fn surface_fingerprint(points: &[[f64; 3]]) -> u64 {
+    let eps = REACH * extent(points);
+    let (faces, inside) = surface(points, eps).unwrap_or_else(|| unreachable!());
+    let corners = faces.iter().flat_map(|f| f.corners.map(|c| c as u64));
+    fnv(corners.chain([volume_of_faces(points, &faces, inside).to_bits()]))
+}
+
+/// A fingerprint of a reduction: the corners kept and the volume ratio to the last bit.
+fn reduction_fingerprint(points: &[[f64; 3]], limit: usize) -> u64 {
+    let reduction = reduce(&single(points), limit).unwrap_or_else(|| unreachable!());
+    let corners = reduction
+        .corners
+        .iter()
+        .flat_map(|c| c.map(|x| u64::from(x.to_bits())));
+    fnv(corners.chain([
+        reduction.volume_ratio.to_bits(),
+        reduction.exact_corners as u64,
+    ]))
+}
+
+/// The values the builder gave before card 9-45 (characterization: written from the slow builder
+/// and kept for the fast one); the two reductions of noisy cubes were re-pinned by card 9-46, which
+/// drops the corners that the neighbours of a point enclose (9 corners of a cube became 8, 10 became 9).
+const PINNED: [u64; 14] = [
+    13_293_937_196_357_490_786,
+    16_625_729_438_433_566_085,
+    6_840_777_880_364_926_445,
+    12_627_239_922_071_904_549,
+    14_960_866_568_036_230_502,
+    9_376_471_084_316_596_613,
+    11_684_896_734_751_380_098,
+    7_225_651_788_355_835_971,
+    7_179_764_128_986_971_081,
+    13_755_791_342_488_845_842,
+    6_876_512_468_131_792_304,
+    6_626_493_015_556_118_573,
+    17_952_996_686_813_090_835,
+    13_754_756_821_149_580_845,
+];
+
+#[test]
+fn the_surfaces_and_reductions_are_bit_for_bit_what_the_first_builder_made() {
+    let mut all = vec![
+        surface_fingerprint(&sphere(300)),
+        surface_fingerprint(&cube_with_surface_points()),
+        reduction_fingerprint(&sphere(400), 32),
+        reduction_fingerprint(&sphere(200), 12),
+    ];
+    for (seed, amp) in [
+        (138, 2.0),
+        (212, 2.0),
+        (265, 2.0),
+        (80, 2.0),
+        (382, 1.5),
+        (7, 1.0),
+    ] {
+        all.push(surface_fingerprint(&noisy_cube(seed, 150, amp)));
+    }
+    for seed in 1..=4 {
+        all.push(reduction_fingerprint(&noisy_cube(seed, 200, 1.0), 16));
+    }
+    assert_eq!(all, PINNED.to_vec());
+}
+
+/// The seconds `work` takes.
+fn seconds<T>(work: impl FnOnce() -> T) -> (T, f64) {
+    let start = std::time::Instant::now();
+    let result = work();
+    (result, start.elapsed().as_secs_f64())
+}
+
+#[test]
+fn a_hull_of_two_thousand_corners_and_its_reduction_take_seconds_not_minutes() {
+    let points = sphere(2_000);
+    let (hull, hull_time) = seconds(|| convex_hull(&points, REACH * extent(&points)));
+    assert_eq!(hull.map(|h| h.corners.len()), Some(2_000));
+    let (reduction, reduction_time) = seconds(|| reduce(&single(&points), 32));
+    assert!(reduction.is_some());
+    // Seconds in a debug build, several times what a release build needs; the slow builder took
+    // 8.8 and 42 here (a laptop), the builder of today 15 s for both on the laptop and 30.9 s on the
+    // hosted ARM64 runner (card 9-53), so 60 s passes the slowest runner seen and fails a builder
+    // as slow as the old one on it.
+    assert!(hull_time < 3.0, "the hull took {hull_time:.1} s");
+    assert!(
+        reduction_time < 60.0,
+        "the hull and its reduction took {reduction_time:.1} s"
+    );
+}
+
+/// The corners of the exact hull of `points`, as the tool finds them.
+fn corner_count(points: &[[f64; 3]]) -> usize {
+    let eps = REACH * extent(points);
+    convex_hull(points, eps).map_or(0, |h| h.corners.len())
+}
+
+#[test]
+fn a_point_in_the_middle_of_an_edge_pushed_out_by_less_than_the_reach_is_not_a_corner() {
+    for bump in [0.0, 1.0e-6, 3.0e-6, 6.0e-6] {
+        for (axis_a, axis_b) in [(1, 2), (0, 2), (0, 1)] {
+            let mut points = cube(1.0);
+            let mut middle = [0.0, 0.0, 0.0];
+            middle[3 - axis_a - axis_b] = 0.5;
+            middle[axis_a] = bump;
+            middle[axis_b] = bump * 0.5;
+            points.push(middle);
+            assert_eq!(
+                corner_count(&points),
+                8,
+                "bump {bump}, edge off axes {axis_a}, {axis_b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_point_pushed_out_of_a_face_by_more_than_the_reach_is_a_corner() {
+    let mut points = cube(1.0);
+    points.push([0.5, 0.5, 1.0 + 1.0e-3]);
+    assert_eq!(corner_count(&points), 9);
+}
+
+#[test]
+fn a_small_face_in_the_plane_of_a_large_one_is_a_different_plane_when_the_large_one_leaves_it() {
+    // The small triangle lies within the reach of the large one's plane, but the large one's far
+    // corners lie farther than the reach from the small one's plane, which is tilted.
+    let points = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [1.0, 0.0, 0.005],
+        [0.0, 1.0, 0.005],
+    ];
+    let inside = [3.0, 3.0, -1.0];
+    let large = Face::through(&points, [0, 1, 2], inside).unwrap_or_else(|| unreachable!());
+    let small = Face::through(&points, [0, 3, 4], inside).unwrap_or_else(|| unreachable!());
+    assert!(!coplanar(&points, &large, &small, 0.01));
+    assert!(!coplanar(&points, &small, &large, 0.01));
+    assert!(coplanar(&points, &large, &large, 0.01));
+}
+
+/// The 48 points that the faces of the Kenney Platformer Kit 4.1 model
+/// `platform-overhang` (CC0) use, as `f32`.
+const OVERHANG: [[f32; 3]; 48] = [
+    [-0.5, 0.3575, -0.499_762_2],
+    [-0.5, 0.3575, -0.299_762_2],
+    [-0.5, 0.3575, -0.242_262_2],
+    [-0.5, 0.3575, -0.042_262_19],
+    [-0.5, 0.395, -0.499_762_2],
+    [-0.5, 0.395, -0.299_762_2],
+    [-0.5, 0.4325, -0.242_262_2],
+    [-0.5, 0.4325, -0.042_262_19],
+    [-0.38, 0.2375, -0.499_762_2],
+    [-0.38, 0.2375, -0.042_262_2],
+    [-0.38, 0.3575, -0.499_762_2],
+    [-0.38, 0.3575, -0.042_262_2],
+    [-0.350_497_6, 0.0, -0.5],
+    [-0.350_497_6, 0.12, -0.5],
+    [-0.350_251_4, 0.2375, -0.285_908_6],
+    [-0.35, 0.2375, -0.067_262_2],
+    [-0.290_497_6, 0.0, -0.5],
+    [-0.290_497_6, 0.12, -0.5],
+    [-0.290_251_4, 0.2375, -0.285_908_6],
+    [-0.29, 0.2375, -0.067_262_2],
+    [-0.26, 0.2375, -0.499_762_2],
+    [-0.26, 0.2375, -0.042_262_2],
+    [-0.26, 0.3575, -0.499_762_2],
+    [-0.26, 0.3575, -0.042_262_2],
+    [0.26, 0.2375, -0.499_762_2],
+    [0.26, 0.2375, -0.042_262_2],
+    [0.26, 0.3575, -0.499_762_2],
+    [0.26, 0.3575, -0.042_262_2],
+    [0.289_502_4, 0.0, -0.5],
+    [0.289_502_4, 0.12, -0.5],
+    [0.289_748_6, 0.2375, -0.285_908_6],
+    [0.29, 0.2375, -0.067_262_2],
+    [0.349_502_4, 0.0, -0.5],
+    [0.349_502_4, 0.12, -0.5],
+    [0.349_748_6, 0.2375, -0.285_908_6],
+    [0.35, 0.2375, -0.067_262_2],
+    [0.38, 0.2375, -0.499_762_2],
+    [0.38, 0.2375, -0.042_262_2],
+    [0.38, 0.3575, -0.499_762_2],
+    [0.38, 0.3575, -0.042_262_2],
+    [0.5, 0.3575, -0.499_762_2],
+    [0.5, 0.3575, -0.299_762_2],
+    [0.5, 0.3575, -0.242_262_2],
+    [0.5, 0.3575, -0.042_262_19],
+    [0.5, 0.395, -0.242_262_2],
+    [0.5, 0.395, -0.042_262_19],
+    [0.5, 0.4325, -0.499_762_2],
+    [0.5, 0.4325, -0.299_762_2],
+];
+
+#[test]
+fn the_exact_hull_of_platform_overhang_has_only_vertices_as_corners() {
+    let points: Vec<[f64; 3]> = OVERHANG.iter().map(|p| p.map(f64::from)).collect();
+    let eps = REACH * extent(&points);
+    let hull = convex_hull(&points, eps).unwrap_or_else(|| unreachable!());
+    // Two of the 18 corners found by the first version lie on the surface within rounding of the
+    // file (the middle of an edge, a bump of a millionth); SciPy finds 16.
+    assert_eq!(hull.corners.len(), 16);
+}
+
+#[test]
+fn points_that_bump_a_flat_cube_by_less_than_the_reach_do_not_add_corners() {
+    let points = noisy_cube(1, 200, 1.0);
+    let reduction = reduce(&single(&points), 16).unwrap_or_else(|| unreachable!());
+    assert_eq!(reduction.exact_corners, 8);
 }

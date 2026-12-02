@@ -157,26 +157,23 @@ fn tetrahedron(points: &[Vec3], eps: f64) -> Option<[usize; 4]> {
     (off_plane(points[d]) > eps).then_some([a, b, c, d])
 }
 
-/// For each face, the faces on the other side of its three edges (the face that holds the
-/// reverse of the edge), `None` where there is none.
-fn adjacency(faces: &[Face]) -> Vec<[Option<usize>; 3]> {
-    let owner: BTreeMap<(usize, usize), usize> = faces
-        .iter()
-        .enumerate()
-        .flat_map(|(at, f)| f.edges().map(move |edge| (edge, at)))
-        .collect();
+/// The directed edges of the faces for which `keep` is true, each with the face that holds it.
+fn edge_owners(faces: &[Face], keep: impl Fn(usize) -> bool) -> BTreeMap<(usize, usize), usize> {
     faces
         .iter()
-        .map(|f| f.edges().map(|(a, b)| owner.get(&(b, a)).copied()))
+        .enumerate()
+        .filter(|&(at, _)| keep(at))
+        .flat_map(|(at, f)| f.edges().map(move |edge| (edge, at)))
         .collect()
 }
 
 /// The part of `seen` that is connected to the face that sits highest above the new point, with
 /// the holes filled: a face that is not seen but has a seen face across every edge is taken too.
 /// Without this a point that sees two separate patches (possible when the surface is flat to
-/// within the reach) would pinch the surface.
-fn visible_region(faces: &[Face], seen: &[bool], top: usize) -> Vec<bool> {
-    let next = adjacency(faces);
+/// within the reach) would pinch the surface. Only the seen faces and what touches them are
+/// looked at, so a new point costs a pass over the faces, not an index of all their edges.
+fn visible_region(faces: &[Face], seen: &[bool], top: usize, vertices: usize) -> Vec<bool> {
+    let across_seen = edge_owners(faces, |at| seen[at]);
     let mut region = vec![false; faces.len()];
     let mut open = vec![top];
     while let Some(at) = open.pop() {
@@ -184,21 +181,40 @@ fn visible_region(faces: &[Face], seen: &[bool], top: usize) -> Vec<bool> {
             continue;
         }
         region[at] = true;
-        open.extend(next[at].into_iter().flatten().filter(|&k| seen[k]));
+        let neighbours = faces[at].edges().map(|(a, b)| across_seen.get(&(b, a)));
+        open.extend(neighbours.into_iter().flatten().copied());
     }
-    while fill_holes(&next, &mut region) || fill_pinches(faces, &mut region) {}
+    let mut edges = edge_owners(faces, |at| region[at]);
+    while fill_holes(faces, &mut region, &mut edges, vertices) || fill_pinches(faces, &mut region) {
+        edges = edge_owners(faces, |at| region[at]);
+    }
     region
 }
 
-/// Takes in every face that is not in `region` but has a face of it across each of its edges.
-/// Whether it took any.
-fn fill_holes(next: &[[Option<usize>; 3]], region: &mut [bool]) -> bool {
+/// Takes in every face that is not in `region` but has a face of it across each of its edges
+/// (`edges` holds the directed edges of the region). Whether it took any.
+fn fill_holes(
+    faces: &[Face],
+    region: &mut [bool],
+    edges: &mut BTreeMap<(usize, usize), usize>,
+    vertices: usize,
+) -> bool {
+    let mut touched = vec![false; vertices];
+    for (&(a, b), _) in edges.iter() {
+        touched[a] = true;
+        touched[b] = true;
+    }
     let mut changed = false;
-    for (at, across) in next.iter().enumerate() {
-        let enclosed = across.iter().all(|k| k.is_some_and(|k| region[k]));
+    for (at, face) in faces.iter().enumerate() {
+        let enclosed = face.corners.iter().all(|&c| touched[c])
+            && face
+                .edges()
+                .iter()
+                .all(|&(a, b)| edges.contains_key(&(b, a)));
         if !region[at] && enclosed {
             region[at] = true;
             changed = true;
+            edges.extend(face.edges().map(|edge| (edge, at)));
         }
     }
     changed
@@ -229,6 +245,9 @@ fn fill_pinches(faces: &[Face], region: &mut [bool]) -> bool {
         .copied()
         .filter(|v| starts.iter().filter(|w| *w == v).count() > 1)
         .collect();
+    if pinched.is_empty() {
+        return false;
+    }
     let mut changed = false;
     for (at, face) in faces.iter().enumerate() {
         if !region[at] && face.corners.iter().any(|c| pinched.contains(c)) {
@@ -250,14 +269,34 @@ fn farthest_face(faces: &[Face], seen: &[bool], point: Vec3) -> Option<usize> {
     top
 }
 
+/// The volume of the pyramids from `inside` to the faces of `region`.
+fn region_volume(points: &[Vec3], faces: &[Face], region: &[bool], inside: Vec3) -> f64 {
+    let taken: Vec<Face> = faces
+        .iter()
+        .zip(region)
+        .filter(|&(_, &in_region)| in_region)
+        .map(|(f, _)| *f)
+        .collect();
+    volume_of_faces(points, &taken, inside)
+}
+
+/// A layer of the reach's thickness over the model's largest side squared: a volume that a point
+/// within the reach may seem to take away (`eps` is the reach times the size).
+fn slack(eps: f64) -> f64 {
+    let size = eps / REACH;
+    eps * size * size
+}
+
 /// Adds point `i` to the hull: the faces it sees are replaced by a cone from it to their rim.
-/// A point that no face sees, or whose cone would have a flat face, changes nothing.
+/// A point that no face sees, whose cone would have a flat face, or whose cone would hold less
+/// volume than the faces it replaces (the filled region of a point that is only just outside, in a
+/// surface that scatters by more than the reach, can swallow a corner), changes nothing.
 fn add_point(points: &[Vec3], faces: &mut Vec<Face>, i: usize, inside: Vec3, eps: f64) {
     let seen: Vec<bool> = faces.iter().map(|f| f.above(points[i]) > eps).collect();
     let Some(top) = farthest_face(faces, &seen, points[i]) else {
         return;
     };
-    let seen = visible_region(faces, &seen, top);
+    let seen = visible_region(faces, &seen, top, points.len());
     let cone: Option<Vec<Face>> = rim(faces, &seen)
         .into_iter()
         .map(|(a, b)| Face::wound(points, [a, b, i], inside))
@@ -265,6 +304,11 @@ fn add_point(points: &[Vec3], faces: &mut Vec<Face>, i: usize, inside: Vec3, eps
     let Some(cone) = cone else {
         return;
     };
+    if volume_of_faces(points, &cone, inside)
+        < region_volume(points, faces, &seen, inside) - slack(eps)
+    {
+        return;
+    }
     let mut keep = seen.iter().map(|s| !s);
     faces.retain(|_| keep.next().unwrap_or(true));
     faces.extend(cone);
@@ -291,6 +335,26 @@ fn planes_of(points: &[Vec3], around: &[&Face], eps: f64) -> usize {
     planes.len()
 }
 
+/// Whether `vertex` lies inside the hull of the corners that share a face with it, to within the
+/// reach (the middle of a straight edge, or a bump of a millionth that rounding of the file made):
+/// then it is no corner. Only the faces around it are looked at.
+fn enclosed_by_neighbours(points: &[Vec3], vertex: usize, around: &[&Face], eps: f64) -> bool {
+    let mut ring: Vec<usize> = around
+        .iter()
+        .flat_map(|f| f.corners)
+        .filter(|&k| k != vertex)
+        .collect();
+    ring.sort_unstable();
+    ring.dedup();
+    let ring_points: Vec<Vec3> = ring.iter().map(|&k| points[k]).collect();
+    let with_vertex: Vec<Vec3> = ring_points
+        .iter()
+        .copied()
+        .chain([points[vertex]])
+        .collect();
+    volume_of(&with_vertex, eps) - volume_of(&ring_points, eps) <= slack(eps) / 100.0
+}
+
 /// The corners of the solid: the vertices of the faces that lie on at least three different
 /// planes. A vertex on one plane, or on the edge between two, is only a point of the surface that
 /// the triangulation happens to use (it was outside the hull when it was added).
@@ -304,6 +368,9 @@ fn real_corners(points: &[Vec3], faces: &[Face], eps: f64) -> Vec<usize> {
     around
         .into_iter()
         .filter(|(_, faces_here)| planes_of(points, faces_here, eps) >= 3)
+        .filter(|&(vertex, ref faces_here)| {
+            !enclosed_by_neighbours(points, vertex, faces_here, eps)
+        })
         .map(|(vertex, _)| vertex)
         .collect()
 }
