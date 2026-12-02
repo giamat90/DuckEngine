@@ -37,11 +37,33 @@ pub enum ModelError {
     /// A corner of the hull is farther from the centre of mass than [`MAX_RADIUS`] (a model in
     /// the wrong unit would sink into the floor and the walls).
     TooBig,
+    /// The hull file does not describe the model of the mesh: on this axis (`x`, `y` or `z`) its
+    /// points leave the box of the mesh by more than [`MAX_OUTSIDE`] of the box, or cover less
+    /// than [`MIN_COVER`] of it (card 9-56).
+    Mismatch(char),
 }
 
 /// The farthest a corner of the hull may be from the centre of mass, in metres: the box is 12 m
 /// wide and the model is dropped from 6 m.
 pub const MAX_RADIUS: f32 = 4.0;
+
+/// The most the points of the hull file may leave the box of the mesh by, on each axis, as a share
+/// of the extent of the box (card 9-56). The corners of a hull written by `assetc` are vertices of
+/// the mesh, so a real pair is never outside (the 159 pairs of the two packs: not at all).
+pub const MAX_OUTSIDE: f32 = 0.01;
+
+/// The least share of the extent of the mesh that the hull must cover on each axis (card 9-56).
+/// A real pair covers 99.9 % or more; a hand-made hull that is much smaller than its mesh is
+/// refused rather than drawn away from it.
+pub const MIN_COVER: f32 = 0.5;
+
+/// An extent or an overshoot this small, in metres, is no difference: a flat mesh has no extent on
+/// one axis. A hull cannot be flat itself, so a flat mesh with a hull that has thickness is
+/// refused on that axis.
+const FLAT: f32 = 1.0e-5;
+
+/// The axis letters, in the order of the coordinates.
+const AXES: [char; 3] = ['x', 'y', 'z'];
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,6 +80,10 @@ impl fmt::Display for ModelError {
                 "the model reaches more than {MAX_RADIUS} m from its centre; the sandbox works in metres"
             ),
             Self::Hull(e) => write!(f, "hull file: the points make no hull ({e:?})"),
+            Self::Mismatch(axis) => write!(
+                f,
+                "the hull file does not belong to the mesh: on the {axis} axis its points leave the box of the mesh or cover less than half of it"
+            ),
         }
     }
 }
@@ -86,6 +112,29 @@ fn parse_points(text: &str) -> Result<Vec<Vec3>, ModelError> {
     Ok(points)
 }
 
+/// The lowest and the highest coordinate of `points` on each axis; `None` for no point.
+fn extremes(points: impl Iterator<Item = [f32; 3]>) -> Option<([f32; 3], [f32; 3])> {
+    points.fold(None, |found, p| {
+        let (low, high) = found.unwrap_or((p, p));
+        Some((
+            [low[0].min(p[0]), low[1].min(p[1]), low[2].min(p[2])],
+            [high[0].max(p[0]), high[1].max(p[1]), high[2].max(p[2])],
+        ))
+    })
+}
+
+/// The first axis on which the box of the hull is not the box of the mesh (card 9-56).
+fn mismatched_axis(mesh: ([f32; 3], [f32; 3]), hull: ([f32; 3], [f32; 3])) -> Option<char> {
+    (0..3)
+        .find(|&a| {
+            let extent = mesh.1[a] - mesh.0[a];
+            let outside = (mesh.0[a] - hull.0[a]).max(hull.1[a] - mesh.1[a]).max(0.0);
+            let covered = hull.1[a] - hull.0[a];
+            outside > MAX_OUTSIDE * extent + FLAT || covered < MIN_COVER * extent
+        })
+        .map(|a| AXES[a])
+}
+
 /// A position or a normal of the file as a vector.
 fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
@@ -102,9 +151,22 @@ impl Model {
         if file.index_type() != IndexType::U16 {
             return Err(ModelError::WideIndices);
         }
-        let hull = Hull::new(&parse_points(hull_text)?).map_err(ModelError::Hull)?;
+        let points = parse_points(hull_text)?;
+        let hull = Hull::new(&points).map_err(ModelError::Hull)?;
         if hull.vertices().iter().any(|c| c.length() > MAX_RADIUS) {
             return Err(ModelError::TooBig);
+        }
+        let mesh_box = extremes(
+            (0..file.vertex_count())
+                .filter_map(|i| file.vertex(i))
+                .map(|v| v.position),
+        );
+        let hull_box = extremes(points.iter().map(|p| [p.x, p.y, p.z]));
+        if let Some(axis) = mesh_box
+            .zip(hull_box)
+            .and_then(|(m, h)| mismatched_axis(m, h))
+        {
+            return Err(ModelError::Mismatch(axis));
         }
         let (origin, back) = (hull.origin(), hull.orientation().conjugate());
         let vertices = (0..file.vertex_count())
