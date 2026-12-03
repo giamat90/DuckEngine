@@ -197,30 +197,28 @@ fn a_chain_of_spheres_amplifies_a_speed_no_more_than_an_elastic_cascade() -> Res
     // in 3D the row now carries the cascade, so the peak passed twice the starting speed (2.55 at
     // three links, ratio 10, 1250 m/s; the cascade is 3.31). 2D is as it was.
     for (links, ratio) in CHAINS {
-        let [flat, solid] = both(row(Form::Round, links, ratio, d2::MAX_GIVEN_SPEED))?;
+        let flat = run2(row(Form::Round, links, ratio, d2::MAX_GIVEN_SPEED))?;
         assert!(flat.refused.is_none(), "2D {links} links, ratio {ratio}");
         assert!(
             flat.linear < 2.0 * d2::MAX_GIVEN_SPEED,
             "2D {links}, {ratio}"
         );
-        for speed in [1250.0, d2::MAX_GIVEN_SPEED] {
-            let most = cascade(links, ratio, speed);
-            let seen = run3(row(Form::Round, links, ratio, speed))?;
-            let refused = if speed < d2::MAX_GIVEN_SPEED {
-                seen.refused
-            } else {
-                solid.refused
-            };
-            assert!(
-                seen.linear <= most,
-                "{links}, {ratio}, {speed}: {} of {most}",
-                seen.linear
-            );
-            assert!(
-                refused.is_none() || most > d2::MAX_SPEED,
-                "{links} links, ratio {ratio}, {speed} m/s: refused below the bound ({most})"
-            );
-        }
+    }
+    let cases = CHAINS.into_iter().flat_map(|(links, ratio)| {
+        [1250.0, d2::MAX_GIVEN_SPEED].map(|speed| (links, ratio, speed))
+    });
+    for (links, ratio, speed) in cases {
+        let most = cascade(links, ratio, speed);
+        let seen = run3(row(Form::Round, links, ratio, speed))?;
+        assert!(
+            seen.linear <= most,
+            "{links}, {ratio}, {speed}: {} of {most}",
+            seen.linear
+        );
+        assert!(
+            seen.refused.is_none() || most > d2::MAX_SPEED,
+            "{links} links, ratio {ratio}, {speed} m/s: refused below the bound ({most})"
+        );
     }
     Ok(())
 }

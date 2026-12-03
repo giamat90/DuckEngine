@@ -310,19 +310,20 @@ fn rows_of_spheres_up_to_eight_reach_no_more_than_the_elastic_cascade_and_are_re
     // that held while the rows lost the cascade; at the largest given speed the cascade of every
     // row here is 25312 m/s or more, past the bound, and every row is refused. At 1250 m/s the rows
     // step (peaks 2567 to 6835 m/s) but the one of eight at ratio 10 (cascade 82105 m/s).
-    for links in [5, 6, 8] {
-        for ratio in [3.0, 10.0] {
-            for speed in [1250.0, d3::MAX_GIVEN_SPEED] {
-                let most =
-                    (1..links).fold(speed, |reached, _| reached * 2.0 * ratio / (ratio + 1.0));
-                let (steps, peak) = row(Form::Sphere, links, ratio, speed, false)?;
-                assert!(peak <= most, "{links}, {ratio}, {speed}: {peak} of {most}");
-                assert!(
-                    steps || most > d3::MAX_SPEED,
-                    "{links} links, ratio {ratio}, {speed}: refused below the bound ({most})"
-                );
-            }
-        }
+    let cases = [5, 6, 8]
+        .into_iter()
+        .flat_map(|links| [3.0, 10.0].map(|ratio| (links, ratio)))
+        .flat_map(|(links, ratio)| {
+            [1250.0, d3::MAX_GIVEN_SPEED].map(|speed| (links, ratio, speed))
+        });
+    for (links, ratio, speed) in cases {
+        let most = (1..links).fold(speed, |reached, _| reached * 2.0 * ratio / (ratio + 1.0));
+        let (steps, peak) = row(Form::Sphere, links, ratio, speed, false)?;
+        assert!(peak <= most, "{links}, {ratio}, {speed}: {peak} of {most}");
+        assert!(
+            steps || most > d3::MAX_SPEED,
+            "{links} links, ratio {ratio}, {speed}: refused below the bound ({most})"
+        );
     }
     Ok(())
 }

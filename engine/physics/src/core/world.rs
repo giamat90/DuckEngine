@@ -434,18 +434,19 @@ fn join_parts<D: Dim>(
 ) {
     let movable = |index: usize| matches!(scratch.get(index), Some(Some(body)) if body.kind() == BodyKind::Dynamic);
     for _ in 0..joints.len() {
-        let mut changed = false;
-        for entry in joints {
-            let ends = [entry.first.index(), entry.second.index()].map(|i| usize::try_from(i).ok());
-            let [Some(a), Some(b)] = ends else {
-                continue;
-            };
-            changed |= join_two(parts, (a, b), &movable);
-        }
+        let changed = joints.iter().fold(false, |changed, entry| {
+            ends_of(entry).is_some_and(|ends| join_two(parts, ends, &movable)) | changed
+        });
         if !changed {
             return;
         }
     }
+}
+
+/// The slots of the two bodies of a joint.
+fn ends_of<D: Dim>(entry: &JointEntry<D>) -> Option<(usize, usize)> {
+    let first = usize::try_from(entry.first.index()).ok()?;
+    Some((first, usize::try_from(entry.second.index()).ok()?))
 }
 
 /// Gives both ends `a` and `b` of one joint the earlier of their parts, where they can move; true
