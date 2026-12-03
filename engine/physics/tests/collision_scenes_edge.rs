@@ -6,9 +6,10 @@
 //! What was found: a chain of spheres does not amplify a speed (the peak stays below twice the
 //! starting speed, for three and four links); boxes are healthy up to the speeds and spins of a
 //! normal scene, and are refused only at the top of the given range, where a box that spins at the
-//! largest given spin hits a much lighter one at rest, or a short chain of boxes moves at the largest
-//! given speed. Card 9-66 moved one pin in 3D: the heavy spinning box at 1000 m/s now steps a
-//! hair under the spin bound (not pinned), and is refused from 4000.
+//! largest given spin hits a much lighter one at rest, or a short chain of boxes moves at the
+//! largest given speed. Card 9-66 moved one pin in 3D: the heavy spinning box at 1000 m/s now steps a
+//! hair under the spin bound (not pinned), and is refused from 4000. Card 9-69 did the same in 2D: the
+//! heavy spinning box now steps there from 750 to 4750 m/s.
 
 use base::math::{Vec2, Vec3};
 use physics::core::PhysicsError;
@@ -251,21 +252,22 @@ fn a_light_box_spinning_at_the_largest_given_spin_hits_a_heavy_one_at_rest_and_s
 }
 
 #[test]
-fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_and_is_refused_at_1000_in_2d_and_5000_in_3d()
+fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_steps_in_2d_and_is_refused_in_3d_at_5000()
 -> Result<(), PhysicsError> {
     // Card 9-66 (the 3D bounce goes over the contact points four times, 2026-12-02): at 1000 m/s
     // the 3D scene now steps with its fastest spin a hair under the bound (1998 of 2000), a knife
     // edge that is not pinned; in the scan (250 to 5000) 3D is refused at 500, steps from 1000 to
-    // 3000 and is refused at 4000 and 5000. 2D is unchanged.
+    // 3000 and is refused at 4000 and 5000. Card 9-69 (the same in 2D): in the scan (250 to 5000,
+    // steps of 250) 2D is refused only at 500 and 5000, single points that are not pinned; it
+    // steps from 750 to 4750 (before card 9-69 it was refused at 1000).
     let hit = |speed| Row {
         spin: d2::MAX_GIVEN_SPIN,
         ..row(Form::Boxy, 2, 1000.0, speed)
     };
-    let [flat, _] = both(hit(1000.0))?;
-    assert_eq!(
-        flat.refused.map(|(_, error)| error),
-        Some(PhysicsError::Diverged)
-    );
+    for speed in [1000.0, 2500.0] {
+        let [flat, _] = both(hit(speed))?;
+        assert!(flat.refused.is_none(), "2D at {speed}");
+    }
     let [_, solid] = both(hit(d3::MAX_GIVEN_SPEED))?;
     assert_eq!(
         solid.refused.map(|(_, error)| error),

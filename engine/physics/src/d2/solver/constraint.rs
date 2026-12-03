@@ -18,6 +18,12 @@ use crate::core::{Body, BodyHandle, damping_factor};
 use crate::d2::{ContactPoint2, D2, FeatureId, MAX_MANIFOLD_POINTS, Manifold2, Rot2};
 use base::math::Vec2;
 
+/// How often the bounce goes over the points of a contact (card 9-69): with four, a box that lands
+/// flat on a plank parts at its restitution times its closing speed to within rounding (one: 11%
+/// too slow on a static plank and 3% too fast on a moving one, with a false spin; two: 0.5%; three:
+/// 0.02%; eight changed nothing more). The same number as in 3D (card 9-66).
+const RESTITUTION_PASSES: u32 = 4;
+
 /// What the solver needs of the step to set a body up.
 #[derive(Clone, Copy)]
 pub(super) struct StepTerms {
@@ -361,10 +367,19 @@ impl Constraint {
 
     /// Bounce: after the last sub-step, a point that approached faster than the threshold and
     /// pushed at all gets the speed `restitution` times its approach speed away from the other body.
+    /// Each point's impulse changes the speed of the other point, so the points are gone over
+    /// [`RESTITUTION_PASSES`] times (card 9-69, as card 9-66 in 3D).
     pub(super) fn restitute(&mut self, ends: &mut Ends, sweep: &Sweep) {
         if self.restitution == 0.0 {
             return;
         }
+        for _ in 0..RESTITUTION_PASSES {
+            self.restitute_once(ends, sweep);
+        }
+    }
+
+    /// One pass of [`Self::restitute`] over the points that bounce.
+    fn restitute_once(&mut self, ends: &mut Ends, sweep: &Sweep) {
         let approach = -sweep.restitution_threshold;
         let bounces = |point: &&mut Point| {
             point.relative_velocity <= approach && point.max_normal_impulse != 0.0
