@@ -400,15 +400,18 @@ fn a_cube_faster_than_the_bound_does_not_pass_a_thin_sheet_that_can_move()
 }
 
 #[test]
-fn a_cube_faster_than_the_followed_speed_is_left_as_before() -> Result<(), PhysicsError> {
-    // 250 m/s is 4.2 m per step, past the 3 m of `MAX_FOLLOW`: the speed edge recorded by the
-    // observation tests starts at 200 m/s and stays what it was, so the wall is passed.
-    let passed = (0..20_u8)
-        .map(|k| height_after_wall(250.0, 12.0 + f32::from(k) * 0.2))
-        .collect::<Result<Vec<f32>, PhysicsError>>()?
-        .iter()
-        .any(|&y| y < 0.0);
-    assert!(passed, "no drop passed the wall: the limit moved");
+fn a_cube_at_any_given_speed_does_not_pass_a_thin_wall() -> Result<(), PhysicsError> {
+    // Card 9-72 (owner, 2026-12-03: lift the cap to the largest given speed): the time of impact
+    // followed a body only up to 3 m a step (180 m/s at 60 Hz), so a unit cube at 180 m/s passed
+    // a wall of 0.1 m that it stopped on at 175. This test replaces the one that pinned that cliff
+    // (`a_cube_faster_than_the_followed_speed_is_left_as_before`, 250 m/s passed).
+    for speed in [180.0, 250.0, 1000.0, physics::core::MAX_GIVEN_SPEED] {
+        for k in 0..5_u8 {
+            let drop = 12.0 + speed * DT * 2.0 + f32::from(k) * 0.2;
+            let y = height_after_wall(speed, drop)?;
+            assert!(y > 0.0, "{speed} m/s from {drop}: ended at {y}");
+        }
+    }
     Ok(())
 }
 

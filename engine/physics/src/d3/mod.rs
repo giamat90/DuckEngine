@@ -121,11 +121,6 @@ fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
 /// bound's business, and the recorded observations at the largest given speeds stay what they were.
 const MAX_SWEEP: f32 = 1.0;
 
-/// The most a body is followed by its time of impact, in metres of one step (card 9-59): 180 m/s at
-/// 60 steps a second. Faster bodies are left as they were: the recorded observations of the speed
-/// edge start at 200 m/s, and with the path followed some of those scenes are refused.
-const MAX_FOLLOW: f32 = 3.0;
-
 impl Dim for D3 {
     type Vec = Vec3;
     type Ang = Vec3;
@@ -205,8 +200,11 @@ impl Dim for D3 {
         MAX_SWEEP
     }
 
+    /// No cap (card 9-72, the owner's choice of 2026-12-03): every body up to the speed bound is
+    /// followed, so there is no speed above which a fast body passes a thin wall again (card 9-59
+    /// had stopped at 180 m/s at 60 steps a second, a cliff).
     fn follow_cap() -> f32 {
-        MAX_FOLLOW
+        f32::INFINITY
     }
 
     fn gap_ahead(

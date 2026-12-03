@@ -755,3 +755,48 @@ fn a_body_far_outside_its_limits_ends_at_the_nearest_limit() -> Result<(), Physi
     }
     Ok(())
 }
+
+/// Card 9-72: two balls of radius 0.1 joined by a ball joint (0.8 m across, 0.6 m up), falling
+/// at `speed` with no gravity onto a static floor, the lower one 0.15 m above it after two and a
+/// half steps' way: the widest the joint opens over ten steps.
+fn joined_pair_landing(speed: f32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let floor = Shape3::Box {
+        half_extents: Vec3::new(5.0, 0.05, 5.0),
+    };
+    w.create_body(&BodyDesc::new(BodyKind::Static, Vec3::ZERO, floor))?;
+    let lift = 0.15 + speed * DT * 2.5;
+    let falling = |d: &mut BodyDesc| d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    let low = bob(&mut w, Vec3::new(0.0, lift, 0.0), falling)?;
+    let high = bob(&mut w, Vec3::new(0.8, lift + 0.6, 0.0), falling)?;
+    let (on_low, on_high) = (Vec3::new(0.4, 0.3, 0.0), Vec3::new(-0.4, -0.3, 0.0));
+    join(
+        &mut w,
+        low,
+        high,
+        Joint3::Ball(BallJoint3::new(on_low, on_high)),
+    )?;
+    let mut widest = 0.0_f32;
+    for _ in 0..10 {
+        w.step(DT)?;
+        let (a, b) = (w.body(low)?, w.body(high)?);
+        let gap = a.position() + a.rotation().rotate(on_low)
+            - (b.position() + b.rotation().rotate(on_high));
+        widest = widest.max(gap.length());
+    }
+    Ok(widest)
+}
+
+#[test]
+fn a_joined_pair_landing_faster_than_the_follow_limit_is_held_back_together()
+-> Result<(), PhysicsError> {
+    // Card 9-72 (owner, 2026-12-03: hold joined bodies together): the time of impact held back the
+    // lower ball alone, so the joint opened by the 0.6 m its partner went on; at 80 to 1000 m/s it
+    // now stays shut. Below the follow limit the joint solver alone gives way at the impact (0.14
+    // m at 30 m/s), which this card does not change.
+    for speed in [80.0, 100.0, 175.0, 250.0, 1000.0] {
+        let widest = joined_pair_landing(speed)?;
+        assert!(widest < 0.01, "{speed} m/s: the joint opened {widest} m");
+    }
+    Ok(())
+}

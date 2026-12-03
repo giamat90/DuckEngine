@@ -127,6 +127,10 @@ pub struct World<D: Dim> {
     /// The fraction of its way each copy of `scratch` keeps (card 9-59); kept so that the order of
     /// the bodies does not change what a body meets.
     held: Vec<Option<Hit<D>>>,
+    /// The part of its way each copy of `scratch` keeps in a round of the time of impact: that of
+    /// its own hit, or the earliest of the bodies it is joined to (card 9-72: a joint group is held
+    /// back together).
+    parts: Vec<Option<f32>>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
@@ -390,6 +394,59 @@ fn impact_with<D: Dim>(
     (part < 1.0).then_some((part, normal, slot))
 }
 
+/// Spreads the parts of `parts` along the joints of `joints` (card 9-72): each dynamic body joined
+/// to a body held back keeps no more of its way than that body, so the joint group is held back
+/// together and its joints are not torn by the time of impact; a chain is covered by repeating,
+/// at most once per joint.
+fn join_parts<D: Dim>(
+    parts: &mut [Option<f32>],
+    joints: &[JointEntry<D>],
+    scratch: &[Option<Body<D>>],
+) {
+    let movable = |index: usize| matches!(scratch.get(index), Some(Some(body)) if body.kind() == BodyKind::Dynamic);
+    for _ in 0..joints.len() {
+        let mut changed = false;
+        for entry in joints {
+            let ends = [entry.first.index(), entry.second.index()].map(|i| usize::try_from(i).ok());
+            let [Some(a), Some(b)] = ends else {
+                continue;
+            };
+            changed |= join_two(parts, (a, b), &movable);
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// Gives both ends `a` and `b` of one joint the earlier of their parts, where they can move; true
+/// when a part changed.
+fn join_two(
+    parts: &mut [Option<f32>],
+    (a, b): (usize, usize),
+    movable: &impl Fn(usize) -> bool,
+) -> bool {
+    let earliest = match (
+        parts.get(a).copied().flatten(),
+        parts.get(b).copied().flatten(),
+    ) {
+        (Some(x), Some(y)) => x.min(y),
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => return false,
+    };
+    let mut changed = false;
+    for end in [a, b] {
+        let Some(part) = parts.get_mut(end).filter(|_| movable(end)) else {
+            continue;
+        };
+        if part.is_none_or(|kept| kept > earliest) {
+            *part = Some(earliest);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
 /// slot order, and every body's hit is worked out before any is held back).
 fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
@@ -611,6 +668,7 @@ impl<D: Dim> World<D> {
             islands: Islands::new(config.max_bodies as usize),
             scratch,
             held: vec![None; config.max_bodies as usize],
+            parts: vec![None; config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
             contacts_stale: false,
             contact_run: None,
@@ -1339,6 +1397,10 @@ impl<D: Dim> World<D> {
         if self.held.iter().all(Option::is_none) {
             return false;
         }
+        for (part, held) in self.parts.iter_mut().zip(&self.held) {
+            *part = held.map(|(fraction, _, _)| fraction);
+        }
+        join_parts(&mut self.parts, self.joints.live(), &self.scratch);
         for index in 0..self.scratch.len() {
             self.hold_back(index);
         }
@@ -1348,14 +1410,15 @@ impl<D: Dim> World<D> {
         true
     }
 
-    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it,
-    /// turned back to its orientation there (card 9-71).
+    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it
+    /// (its own, or that of a body it is joined to, card 9-72), turned back to its orientation
+    /// there (card 9-71).
     fn hold_back(&mut self, index: usize) {
         let start = self.slots[index]
             .as_ref()
             .map(|slot| (slot.body.position(), slot.body.rotation()));
-        if let (Some((fraction, _, _)), Some((position, rotation)), Some(copy)) =
-            (self.held[index], start, self.scratch[index].as_mut())
+        if let (Some(fraction), Some((position, rotation)), Some(copy)) =
+            (self.parts[index], start, self.scratch[index].as_mut())
         {
             copy.retreat(position, fraction);
             copy.turn_back(rotation, fraction);
