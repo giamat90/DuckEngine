@@ -1425,7 +1425,12 @@ fn a_rod_that_turns_its_tip_through_a_wall_faster_than_the_follow_limit_stays_ou
 /// Card 9-71 (review): a body of `shape` that moves along x at 30 m/s and turns about y at
 /// `spin`, its lowest point `gap` above a wide static wall it never touches, with no gravity: how
 /// far it goes in 30 steps (15 m free).
-fn spinning_past_a_wall(shape: Shape3, low: f32, gap: f32, spin: f32) -> Result<f32, PhysicsError> {
+fn spinning_past_a_wall(
+    shape: &Shape3,
+    low: f32,
+    gap: f32,
+    spin: f32,
+) -> Result<f32, PhysicsError> {
     let mut w = world(Vec3::ZERO)?;
     let wall = BodyDesc::new(
         BodyKind::Static,
@@ -1435,7 +1440,7 @@ fn spinning_past_a_wall(shape: Shape3, low: f32, gap: f32, spin: f32) -> Result<
         },
     );
     w.create_body(&wall)?;
-    let mut body = BodyDesc::new(BodyKind::Dynamic, Vec3::new(-7.5, low + gap, 0.0), shape);
+    let mut body = BodyDesc::new(BodyKind::Dynamic, Vec3::new(-7.5, low + gap, 0.0), *shape);
     body.linear_velocity = Vec3::new(30.0, 0.0, 0.0);
     body.angular_velocity = Vec3::new(0.0, spin, 0.0);
     body.friction = 0.0;
@@ -1456,16 +1461,16 @@ fn a_spinning_body_that_passes_a_wall_without_touching_it_is_not_held_back()
     let cube = Shape3::Box {
         half_extents: Vec3::new(0.3, 0.3, 0.3),
     };
-    for (shape, low) in [(ball, 0.5), (cube, 0.3)] {
-        for gap in [0.05, 0.1, 0.2] {
-            for spin in [120.0, 170.0] {
-                let went = spinning_past_a_wall(shape, low, gap, spin)?;
-                assert!(
-                    (went - 15.0).abs() < 0.01,
-                    "{shape:?} {gap} {spin}: went {went} m"
-                );
-            }
-        }
+    let cases = [(ball, 0.5), (cube, 0.3)]
+        .into_iter()
+        .flat_map(|(shape, low)| [0.05, 0.1, 0.2].map(|gap| (shape, low, gap)))
+        .flat_map(|(shape, low, gap)| [120.0, 170.0].map(|spin| (shape, low, gap, spin)));
+    for (shape, low, gap, spin) in cases {
+        let went = spinning_past_a_wall(&shape, low, gap, spin)?;
+        assert!(
+            (went - 15.0).abs() < 0.01,
+            "{shape:?} {gap} {spin}: went {went} m"
+        );
     }
     Ok(())
 }
