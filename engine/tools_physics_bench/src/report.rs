@@ -10,6 +10,7 @@ use crate::scaling::ScalingRow;
 use crate::scene::{DRIFT_BOUND, SceneRun, boxes_in};
 use crate::scene3d::{Run3, Scene3};
 use crate::stats::Summary;
+use crate::swarm3d::{MeasuredSwarm, Swarm};
 use std::fmt::Write;
 
 /// The provisional budget of W1 in milliseconds per step, printed beside the median (never judged).
@@ -218,6 +219,31 @@ pub fn scene3_timed_row(
     )
 }
 
+/// The header of the swarm table (card 9-78).
+#[must_use]
+pub fn swarm_header() -> String {
+    "| speed m/s | gap m | steps x iterations | min ms | median ms | p95 ms | moved m (least to most) | replay hash |
+|---|---|---|---|---|---|---|---|".to_owned()
+}
+
+/// One row of the swarm table.
+#[must_use]
+pub fn swarm_row(swarm: Swarm, steps: u32, iterations: u32, measured: &MeasuredSwarm) -> String {
+    let time = measured.time;
+    let run = &measured.run;
+    format!(
+        "| {} | {} | {steps} x {iterations} | {} | {} | {} | {:.3} to {:.3} | {:016x} |",
+        swarm.speed,
+        swarm.gap,
+        ms(time.min),
+        ms(time.median),
+        ms(time.p95),
+        run.least_moved,
+        run.most_moved,
+        run.hash,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +267,35 @@ mod tests {
                 step_ns: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn a_swarm_row_shows_the_speed_gap_times_and_how_far_the_boxes_moved() {
+        let measured = MeasuredSwarm {
+            time: Summary {
+                min: 500_000.0,
+                median: 6_200_000.0,
+                p95: 11_000_000.0,
+            },
+            samples: 900,
+            run: crate::swarm3d::SwarmRun {
+                least_moved: 125.0,
+                most_moved: 125.0,
+                hash: 0xABC,
+                complete: true,
+                step_ns: Vec::new(),
+            },
+        };
+        let swarm = Swarm {
+            speed: 250.0,
+            gap: 0.05,
+        };
+        let row = swarm_row(swarm, 30, 30, &measured);
+        assert_eq!(
+            row,
+            "| 250 | 0.05 | 30 x 30 | 0.500 | 6.200 | 11.000 | 125.000 to 125.000 | 0000000000000abc |"
+        );
+        assert_eq!(swarm_header().lines().count(), 2);
     }
 
     #[test]

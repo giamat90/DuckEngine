@@ -11,12 +11,13 @@
 use physics::d2::SolverExecution;
 use std::process::ExitCode;
 use tools_physics_bench::scene3d::{Scene3, run_scene3};
+use tools_physics_bench::swarm3d::{SWARM_BODIES, SWARMS, measure_swarm};
 use tools_physics_bench::{
     BenchError, Command, GateFeasibility, Measured, Options, USAGE, WorkCounters, counters_header,
     counters_row, gate_feasibility, icount_workload, measure_scene3, measure_w1, overhead_table,
     parse, parse_instructions, relative_spread, run_overhead, run_scaling, run_scaling3, run_scene,
     scaling_table, scene3_header, scene3_row, scene3_timed_header, scene3_timed_row,
-    stability_table, w1_header, w1_row,
+    stability_table, swarm_header, swarm_row, w1_header, w1_row,
 };
 
 fn environment(options: &Options) {
@@ -188,6 +189,31 @@ fn timed3d_section(options: &Options) -> Result<(), BenchError> {
     Ok(())
 }
 
+/// Steps per iteration of a swarm row: the swarm flies off, so it is timed over a short run.
+const SWARM_STEPS: u32 = 30;
+
+fn swarm_section(options: &Options) -> Result<(), BenchError> {
+    println!(
+        "## 3D time of impact: a fast swarm (card 9-78)
+"
+    );
+    println!(
+        "{SWARM_BODIES} unit boxes in a block, zero gravity, all at one speed along x; serial, sleeping off; {SWARM_STEPS} steps per iteration, {} timed iterations, one warm-up run discarded. The time of impact follows a body above 60 m/s (one metre a step).
+",
+        options.iters
+    );
+    println!("{}", swarm_header());
+    for swarm in SWARMS {
+        let measured = measure_swarm(swarm, SWARM_STEPS, options.iters)?;
+        println!(
+            "{}",
+            swarm_row(swarm, SWARM_STEPS, options.iters, &measured)
+        );
+    }
+    println!();
+    Ok(())
+}
+
 /// The scenes with enough contacts per colour for a pool to matter.
 const SCALED: [Scene3; 2] = [Scene3::LargePyramid, Scene3::MixedPile];
 
@@ -218,6 +244,7 @@ fn report(options: &Options) -> Result<(), BenchError> {
     stability_section(options)?;
     scenes3d_section(options)?;
     timed3d_section(options)?;
+    swarm_section(options)?;
     scaling_section(options)?;
     scaling3d_section(options)?;
     overhead_section(options)

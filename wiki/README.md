@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.156** - Card 9-78 (Class 2, performance): a fast swarm in `tools_physics_bench` measures the time of impact above the follow limit; the path of each body is now worked out once a round instead of once a pair, bit-identical, and a step of the swarm 5 cm apart costs 0.77 ms instead of 5.3 ([phase8-3d-v0](architecture/phase8-3d-v0.md), card 9-72 paragraph).
 > - **v1.155** - Card 9-77 (Class 2): a head-on hit on a row of boxes turns them because the points of a contact are solved one after another; the opt-in `SolverConfig::block_contacts` solves them together (no turn, about 1.5 times the cost of a step, default unchanged), and the row test checks overlap with the exact shapes at 401 poses a step ([speed-bounds-scan](spikes/speed-bounds-scan.md) section 25).
 > - **v1.154** - Card 9-76 (Class 1, tests and docs): a ball joint that opens at a hard impact below the follow limit is the soft-step solver with few passes, not a defect; it shuts within about five steps and more sub-steps hold it tighter, both pinned ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
 > - **v1.153** - Card 9-75 (Class 1, tests): the stack at 400 m/s did not get worse in card 9-72; its bodies below the floor were knocked beyond its edge, and the stack tests now check that no body goes wholly into the floor; card 9-80 opened for the deep sink that recovers ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
