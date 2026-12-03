@@ -14,6 +14,11 @@
 //! the sizes and the box from 1950; at 5000 a spin about y is refused too (from 950); and friction
 //! now moves the spin at which a box is refused at 2500 (925 with none, 1000 with 1 and 3, not
 //! refused up to 1000 with 0.5; before it all refused between 700 and 800).
+//! Card 9-72 (the time of impact follows every speed, rows do not pass through themselves) moved
+//! three: a row of spheres now carries the elastic cascade (`2r/(r+1)` per link) and is refused
+//! where it would pass the speed bound, never beyond the cascade; the box at 2500 is not refused by
+//! spin below the largest given spin at any friction; the row of five hulls is refused at 1000 m/s
+//! and steps from 1250.
 
 use base::math::Vec3;
 use physics::core::PhysicsError;
@@ -280,37 +285,43 @@ fn at_5000_a_box_spinning_about_y_or_z_is_refused_and_about_x_it_is_not() -> Res
 }
 
 #[test]
-fn friction_raises_the_spin_at_which_a_box_is_refused_at_2500() -> Result<(), PhysicsError> {
-    // Scanned in steps of 25 (card 9-66; before it every friction stepped at 700 and refused at
-    // 800): no friction is refused from 925, friction 1 and 3 at 1000 (the largest given spin, the
-    // first refused point: a knife edge, not pinned), friction 0.5 not up to the largest given
-    // spin. The pins keep one scan step.
-    let at = |friction: f32, spin: f32| Throw {
-        spin: Vec3::new(0.0, 0.0, spin),
-        friction,
-        ..Throw::new(Form::Box, 1000.0, 2500.0)
-    };
-    assert!(at(0.0, 875.0).steps()?, "friction 0, spin 875");
-    assert!(!at(0.0, 950.0).steps()?, "friction 0, spin 950");
-    for friction in [0.5, 1.0, 3.0] {
-        assert!(
-            at(friction, 950.0).steps()?,
-            "friction {friction}, spin 950"
-        );
+fn a_box_at_2500_is_not_refused_by_spin_below_the_largest_at_any_friction()
+-> Result<(), PhysicsError> {
+    // Card 9-72 replaced `friction_raises_the_spin_at_which_a_box_is_refused_at_2500`: scanned in
+    // steps of 25, friction 0 and 0.5 are not refused up to the largest given spin, friction 1 and
+    // 3 only at it (1000, a knife edge, not pinned); before it friction 0 was refused from 925.
+    for friction in [0.0, 0.5, 1.0, 3.0] {
+        for spin in [875.0, 950.0] {
+            let hit = Throw {
+                spin: Vec3::new(0.0, 0.0, spin),
+                friction,
+                ..Throw::new(Form::Box, 1000.0, 2500.0)
+            };
+            assert!(hit.steps()?, "friction {friction}, spin {spin}");
+        }
     }
     Ok(())
 }
 
 #[test]
-fn rows_of_spheres_up_to_eight_do_not_refuse_at_the_largest_given_speed() -> Result<(), PhysicsError>
-{
+fn rows_of_spheres_up_to_eight_reach_no_more_than_the_elastic_cascade_and_are_refused_only_past_the_bound()
+-> Result<(), PhysicsError> {
+    // Card 9-72 replaced `rows_of_spheres_up_to_eight_do_not_refuse_at_the_largest_given_speed`:
+    // that held while the rows lost the cascade; at the largest given speed the cascade of every
+    // row here is 25312 m/s or more, past the bound, and every row is refused. At 1250 m/s the rows
+    // step (peaks 2567 to 6835 m/s) but the one of eight at ratio 10 (cascade 82105 m/s).
     for links in [5, 6, 8] {
         for ratio in [3.0, 10.0] {
-            let (steps, peak) = row(Form::Sphere, links, ratio, d3::MAX_GIVEN_SPEED, false)?;
-            assert!(
-                steps && peak < d3::MAX_SPEED,
-                "{links} links, ratio {ratio}: {peak}"
-            );
+            for speed in [1250.0, d3::MAX_GIVEN_SPEED] {
+                let most =
+                    (1..links).fold(speed, |reached, _| reached * 2.0 * ratio / (ratio + 1.0));
+                let (steps, peak) = row(Form::Sphere, links, ratio, speed, false)?;
+                assert!(peak <= most, "{links}, {ratio}, {speed}: {peak} of {most}");
+                assert!(
+                    steps || most > d3::MAX_SPEED,
+                    "{links} links, ratio {ratio}, {speed}: refused below the bound ({most})"
+                );
+            }
         }
     }
     Ok(())
@@ -343,7 +354,8 @@ const REFUSED_ROWS: [(Form, u32, f32, f32); 4] = [
     // that lies a little off parallel, so the row tumbles differently); ratio 10 is refused before
     // and after.
     (Form::Capsule, 5, 10.0, 2500.0),
-    (Form::Hull, 5, 10.0, 1250.0),
+    // 1250 until card 9-72, which steps there and is refused at 1000.
+    (Form::Hull, 5, 10.0, 1000.0),
 ];
 
 #[test]

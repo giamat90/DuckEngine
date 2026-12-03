@@ -280,25 +280,19 @@ fn spinning_is_refused(form: Form, spin: f32, friction: f32) -> Result<bool, Phy
 }
 
 #[test]
-fn friction_decides_whether_a_spinning_capsule_is_refused_and_with_friction_it_is_not_at_500()
+fn a_spinning_capsule_is_not_refused_at_any_given_spin_with_or_without_friction()
 -> Result<(), PhysicsError> {
-    // Scan of the spin in steps of 25 (card 9-66; before it every friction refused at 1000 and
-    // friction 0 at 500): with no friction the cell is not monotone, refused at 250 and 275, from
-    // 400 to 625, and at 975 and 1000; with friction 0.5, 1 and 3 nothing is refused up to the
-    // largest given spin (steps of 50). The pins keep a scan step or more from every edge.
-    assert!(
-        !spinning_is_refused(Form::Capsule, 150.0, 0.0)?,
-        "friction 0, spin 150"
-    );
-    assert!(
-        spinning_is_refused(Form::Capsule, 500.0, 0.0)?,
-        "friction 0, spin 500"
-    );
-    for friction in [0.5, 1.0, 3.0] {
-        assert!(
-            !spinning_is_refused(Form::Capsule, 500.0, friction)?,
-            "friction {friction}, spin 500"
-        );
+    // Card 9-72 replaced `friction_decides_whether_a_spinning_capsule_is_refused_and_with_friction_
+    // it_is_not_at_500`: with the time of impact following every speed, the scan in steps of 25 up
+    // to the largest given spin refuses nothing at friction 0, 0.5, 1 and 3 (before it, friction 0
+    // was refused at 250 and 275, from 400 to 625, and at 975 and 1000).
+    for friction in [0.0, 0.5, 1.0, 3.0] {
+        for spin in [150.0, 250.0, 500.0, 1000.0] {
+            assert!(
+                !spinning_is_refused(Form::Capsule, spin, friction)?,
+                "friction {friction}, spin {spin}"
+            );
+        }
     }
     Ok(())
 }
@@ -393,13 +387,32 @@ fn a_stack_hit_by_a_box_a_capsule_or_a_hull_is_never_refused_by_default() -> Res
 }
 
 #[test]
-fn a_stack_hit_at_3000_ends_thousands_of_metres_below_the_floor_and_the_clamp_limits_the_fall_to_its_speed_times_the_run()
+fn a_stack_hit_at_3000_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp_limits_the_fall_to_its_speed_times_the_run()
 -> Result<(), PhysicsError> {
+    // Card 9-72 replaced `a_stack_hit_at_3000_ends_thousands_of_metres_below_the_floor_...`: the
+    // time of impact now follows the hitting body, so the lowest body ends 33 m above the floor
+    // (box), 61.5 m below it (capsule) and 92.5 m above it (sphere), where it ended 6240 to 12070 m
+    // below before. Under the clamp no body ends below 2500 m, as before.
     for form in [Form::Box, Form::Capsule, Form::Round] {
         let (_, free) = stack_hit(form, 3000.0, false)?;
         let (_, clamped) = stack_hit(form, 3000.0, true)?;
-        assert!(free < -5000.0, "{form:?} free fall {free}");
+        assert!(free > -100.0, "{form:?} free fall {free}");
         assert!(clamped > -2500.0, "{form:?} under the clamp {clamped}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stack_of_boxes_hit_at_400_leaves_a_box_below_the_floor() -> Result<(), PhysicsError> {
+    // Card 9-72, an observation that got worse: with the cap of 180 m/s every body of this scene
+    // stayed above the floor (lowest 15.7 m); now that the hitting box is followed, one box of the
+    // stack ends 13.4 m below it. Card 9-75 is to find why. The capsule (936 m below before) and the
+    // sphere stay above it.
+    let (_, lowest) = stack_hit(Form::Box, 400.0, false)?;
+    assert!(lowest < 0.0, "the box now stays above the floor: {lowest}");
+    for form in [Form::Capsule, Form::Round] {
+        let (_, lowest) = stack_hit(form, 400.0, false)?;
+        assert!(lowest > -100.0, "{form:?}: {lowest}");
     }
     Ok(())
 }
