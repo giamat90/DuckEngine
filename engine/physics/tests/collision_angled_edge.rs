@@ -407,8 +407,8 @@ fn a_stack_hit_at_400_leaves_a_body_below_the_floor_by_a_box_or_a_sphere()
 -> Result<(), PhysicsError> {
     // Card 9-72, an observation that got worse: with the cap of 180 m/s every body of this scene
     // stayed above the floor when a box or a sphere hit it (lowest 15.7 m and 34.3 m); now that the
-    // hitting body is followed and slow pairs that begin apart are searched, a body ends 31.0 m
-    // (box) and 15.0 m (sphere) below it. The capsule improved (936 m below before, 7.6 m now).
+    // hitting body is followed and slow pairs that begin apart are searched, a body ends 30.7 m
+    // (box) and 14.1 m (sphere) below it. The capsule improved (936 m below before, 7.6 m now).
     // Card 9-75 is to find why.
     for form in [Form::Box, Form::Round] {
         let (_, lowest) = stack_hit(form, 400.0, false)?;
