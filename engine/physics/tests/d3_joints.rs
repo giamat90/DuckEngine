@@ -755,3 +755,228 @@ fn a_body_far_outside_its_limits_ends_at_the_nearest_limit() -> Result<(), Physi
     }
     Ok(())
 }
+
+/// Card 9-72: two balls of radius 0.1 joined by a ball joint (0.8 m across, 0.6 m up), falling
+/// at `speed` with no gravity onto a static floor, the lower one 0.15 m above it after two and a
+/// half steps' way: the widest the joint opens over ten steps.
+fn joined_pair_landing(speed: f32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let floor = Shape3::Box {
+        half_extents: Vec3::new(5.0, 0.05, 5.0),
+    };
+    w.create_body(&BodyDesc::new(BodyKind::Static, Vec3::ZERO, floor))?;
+    let lift = 0.15 + speed * DT * 2.5;
+    let falling = |d: &mut BodyDesc| d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    let low = bob(&mut w, Vec3::new(0.0, lift, 0.0), falling)?;
+    let high = bob(&mut w, Vec3::new(0.8, lift + 0.6, 0.0), falling)?;
+    let (on_low, on_high) = (Vec3::new(0.4, 0.3, 0.0), Vec3::new(-0.4, -0.3, 0.0));
+    join(
+        &mut w,
+        low,
+        high,
+        Joint3::Ball(BallJoint3::new(on_low, on_high)),
+    )?;
+    let mut widest = 0.0_f32;
+    for _ in 0..10 {
+        w.step(DT)?;
+        let (a, b) = (w.body(low)?, w.body(high)?);
+        let gap = a.position() + a.rotation().rotate(on_low)
+            - (b.position() + b.rotation().rotate(on_high));
+        widest = widest.max(gap.length());
+    }
+    Ok(widest)
+}
+
+#[test]
+fn a_joined_pair_landing_faster_than_the_follow_limit_is_held_back_together()
+-> Result<(), PhysicsError> {
+    // Card 9-72 (owner, 2026-12-03: hold joined bodies together): the time of impact held back the
+    // lower ball alone, so the joint opened by the 0.6 m its partner went on; at 80 to 1000 m/s it
+    // now stays shut. Below the follow limit the joint solver alone gives way at the impact (0.14
+    // m at 30 m/s), which this card does not change.
+    for speed in [80.0, 100.0, 175.0, 250.0, 1000.0] {
+        let widest = joined_pair_landing(speed)?;
+        assert!(widest < 0.01, "{speed} m/s: the joint opened {widest} m");
+    }
+    Ok(())
+}
+
+/// Card 9-72 (review): `links` balls of radius 0.1 in a line, each joined to the next by a ball
+/// joint (0.8 m across, 0.6 m up), falling at `speed` with no gravity onto a static floor, the
+/// lowest 0.15 m above it after two and a half steps' way: the widest any joint opens in ten
+/// steps.
+fn joined_chain_landing(links: u8, speed: f32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let floor = Shape3::Box {
+        half_extents: Vec3::new(5.0, 0.05, 5.0),
+    };
+    w.create_body(&BodyDesc::new(BodyKind::Static, Vec3::ZERO, floor))?;
+    let lift = 0.15 + speed * DT * 2.5;
+    let falling = |d: &mut BodyDesc| d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+    let mut balls = Vec::new();
+    for k in 0..links {
+        let at = f32::from(k);
+        balls.push(bob(
+            &mut w,
+            Vec3::new(0.8 * at, lift + 0.6 * at, 0.0),
+            falling,
+        )?);
+    }
+    let (on_low, on_high) = (Vec3::new(0.4, 0.3, 0.0), Vec3::new(-0.4, -0.3, 0.0));
+    for pair in balls.windows(2) {
+        join(
+            &mut w,
+            pair[0],
+            pair[1],
+            Joint3::Ball(BallJoint3::new(on_low, on_high)),
+        )?;
+    }
+    let mut widest = 0.0_f32;
+    for _ in 0..10 {
+        w.step(DT)?;
+        for pair in balls.windows(2) {
+            let (a, b) = (w.body(pair[0])?, w.body(pair[1])?);
+            let gap = a.position() + a.rotation().rotate(on_low)
+                - (b.position() + b.rotation().rotate(on_high));
+            widest = widest.max(gap.length());
+        }
+    }
+    Ok(widest)
+}
+
+#[test]
+fn a_joined_chain_landing_faster_than_the_follow_limit_stays_shut() -> Result<(), PhysicsError> {
+    // Card 9-72, independent review: the chain was held back together, but only the ball that met
+    // the floor was stopped; its partners kept falling, and a chain of three opened 0.44 m at 80
+    // m/s and 1.74 m at 120 m/s in the step after. The push now moves the whole joint group (the
+    // owner's choice, 2026-12-03).
+    for links in 2..=4 {
+        for speed in [80.0, 120.0, 175.0, 250.0, 1000.0] {
+            let widest = joined_chain_landing(links, speed)?;
+            assert!(
+                widest < 0.01,
+                "{links} balls, {speed} m/s: a joint opened {widest} m"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The linear momentum of `bodies`.
+fn momentum(world: &World, bodies: &[BodyHandle]) -> Result<Vec3, PhysicsError> {
+    bodies.iter().try_fold(Vec3::ZERO, |sum, &handle| {
+        let body = world.body(handle)?;
+        Ok(sum + body.linear_velocity() * body.mass())
+    })
+}
+
+#[test]
+fn a_fast_ball_that_hits_a_joined_pair_keeps_the_momentum_of_the_three() -> Result<(), PhysicsError>
+{
+    // Card 9-72: the push of the time of impact on a body of a joint group acts on the mass of the
+    // group and moves every body of it alike, so the linear momentum of the scene is kept.
+    for speed in [100.0, 300.0, 1000.0] {
+        let mut w = world(Vec3::ZERO)?;
+        let ball = bob(&mut w, Vec3::new(-speed * DT * 2.5, 0.0, 0.0), |d| {
+            d.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            d.restitution = 1.0;
+        })?;
+        let near = bob(&mut w, Vec3::new(0.3, 0.0, 0.0), |_| {})?;
+        let far = bob(&mut w, Vec3::new(1.3, 0.0, 0.0), |_| {})?;
+        let joint = BallJoint3::new(Vec3::new(0.5, 0.0, 0.0), Vec3::new(-0.5, 0.0, 0.0));
+        join(&mut w, near, far, Joint3::Ball(joint))?;
+        let before = momentum(&w, &[ball, near, far])?;
+        for _ in 0..4 {
+            w.step(DT)?;
+        }
+        let after = momentum(&w, &[ball, near, far])?;
+        assert!(
+            (after - before).length() <= before.length() * 1.0e-3,
+            "{speed} m/s: momentum {before:?} became {after:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn two_joined_bodies_that_may_collide_are_parted_as_two_when_they_meet_fast()
+-> Result<(), PhysicsError> {
+    // Card 9-72: a joint group moves alike under the push of the time of impact, but two bodies of
+    // one group that meet (a joint that lets its ends collide) are parted as two bodies: as one
+    // group the push would cancel, and they would still close after the step of the hit.
+    for speed in [120.0, 300.0, 1000.0] {
+        let mut w = world(Vec3::ZERO)?;
+        let start = 3.0 - 0.2 - speed * DT * 2.5;
+        let elastic = |d: &mut BodyDesc| d.restitution = 1.0;
+        let shot = bob(&mut w, Vec3::new(start, 0.0, 0.0), |d| {
+            d.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            d.restitution = 1.0;
+        })?;
+        let target = bob(&mut w, Vec3::new(3.0, 0.0, 0.0), elastic)?;
+        let rope = DistanceJoint3 {
+            limits: Some(LengthLimits {
+                min: 0.0,
+                max: 50.0,
+            }),
+            ..DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, 3.0)
+        };
+        let mut desc = JointDesc::new(shot, target, Joint3::Distance(rope));
+        desc.collide_connected = true;
+        w.create_joint(&desc)?;
+        for _ in 0..3 {
+            w.step(DT)?;
+        }
+        let (a, b) = (position(&w, shot)?, position(&w, target)?);
+        assert!(
+            a.x < b.x,
+            "{speed} m/s: the shot passed the target ({a:?}, {b:?})"
+        );
+        let (shot_v, target_v) = (speed_x(&w, shot)?, speed_x(&w, target)?);
+        assert!(
+            target_v > shot_v,
+            "{speed} m/s: they still close ({shot_v}, {target_v})"
+        );
+    }
+    Ok(())
+}
+
+fn speed_x(world: &World, handle: BodyHandle) -> Result<f32, PhysicsError> {
+    Ok(world.body(handle)?.linear_velocity().x)
+}
+
+#[test]
+fn a_ball_that_hits_a_joined_pair_off_centre_bounces_off_the_mass_of_the_pair()
+-> Result<(), PhysicsError> {
+    // Card 9-72: the push on a body of a joint group sees the mass of the whole group and no lever
+    // (the group moves alike, without a turn), so a ball of 1 kg that hits a pair of 1 kg cubes
+    // 0.3 m off the centre of the near one leaves at (1 - 2) / (1 + 2) of its speed, elastic.
+    let cube = Shape3::Box {
+        half_extents: Vec3::new(0.5, 0.5, 0.5),
+    };
+    let dense = 1.0 / (4.0 / 3.0 * core::f32::consts::PI * 0.001);
+    for speed in [120.0, 300.0] {
+        let mut w = world(Vec3::ZERO)?;
+        let shot = bob(&mut w, Vec3::new(-0.6 - speed * DT * 2.5, 0.3, 0.0), |d| {
+            d.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            d.restitution = 1.0;
+            d.density = dense;
+        })?;
+        let near = bob(&mut w, Vec3::ZERO, |d| {
+            d.shape = cube;
+            d.restitution = 1.0;
+        })?;
+        let far = bob(&mut w, Vec3::new(1.2, 0.0, 0.0), |d| d.shape = cube)?;
+        let joint = BallJoint3::new(Vec3::new(0.6, 0.0, 0.0), Vec3::new(-0.6, 0.0, 0.0));
+        join(&mut w, near, far, Joint3::Ball(joint))?;
+        for _ in 0..4 {
+            w.step(DT)?;
+        }
+        let left = speed_x(&w, shot)?;
+        let wanted = -speed / 3.0;
+        assert!(
+            (left - wanted).abs() <= 0.02 * speed,
+            "{speed} m/s: the ball left at {left}, wanted {wanted}"
+        );
+    }
+    Ok(())
+}

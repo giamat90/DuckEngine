@@ -465,14 +465,18 @@ fn a_stack_of_12_or_16_hit_at_10_metres_per_second_stays_on_the_floor() -> Resul
 }
 
 #[test]
-fn a_taller_stack_hit_at_4900_ends_far_below_the_floor_and_the_clamp_bounds_the_fall()
+fn a_taller_stack_hit_at_4900_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp_bounds_the_fall()
 -> Result<(), PhysicsError> {
+    // Card 9-72 replaced `a_taller_stack_hit_at_4900_ends_far_below_the_floor_and_the_clamp_bounds_
+    // the_fall`: with the time of impact following the hitting body, the lowest body ends 67.8 m
+    // (box), 53.6 m (prism of 16) and 106.8 m (irregular hull) below the floor, where all three
+    // ended 19666 m below before; under the clamp every body stays above it (2061 m below before).
     for form in [Form::Box, Form::Prism16, Form::Irregular] {
         let free = stack_hit(12, form, 4900.0, false)?;
         let clamped = stack_hit(12, form, 4900.0, true)?;
-        assert!(free.is_some_and(|y| y < -5000.0), "{form:?} free {free:?}");
+        assert!(free.is_some_and(|y| y > -200.0), "{form:?} free {free:?}");
         assert!(
-            clamped.is_some_and(|y| y > -2500.0),
+            clamped.is_some_and(|y| y > 0.0),
             "{form:?} clamped {clamped:?}"
         );
     }
