@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.150** - Card 9-68 (Class 2, no engine change): three bodies that meet at once can gain energy at full restitution (Newton's rule, as in Box2D and Jolt); measured over 567 scenes, steep above restitution 0.8, sources, and three pinned observation tests (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-68.md`).
 > - **v1.149** - Card 9-69 (Class 2): the 2D contact solver bounces over the points of a contact four times as 3D does, so a box landing flat parts at its restitution; 3 recorded 2D edge observations measured again (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-69.md`).
 > - **v1.148** - Card 9-67 (Class 2): the time of impact never moves a box into a box (the gap is bounded by the gap of the shapes along the normal), and holds back in rounds, so a body that chases one held back by a wall does not end inside it (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-67.md`).
 > - **v1.147** - Card 9-66 (Class 2): the 3D contact solver bounces over the points of a contact four times, so a flat hit parts at its restitution; 16 recorded edge observations measured again (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-66.md`).
