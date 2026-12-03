@@ -17,6 +17,7 @@ mod scaling;
 mod scene;
 pub mod scene3d;
 mod stats;
+pub mod swarm3d;
 
 pub use cli::{Command, Options, USAGE, parse};
 pub use counters::WorkCounters;
@@ -32,7 +33,8 @@ pub use overhead::{
 };
 pub use report::{
     W1_BUDGET_MS, counters_header, counters_row, overhead_table, scaling_table, scene3_header,
-    scene3_row, scene3_timed_header, scene3_timed_row, stability_table, w1_header, w1_row,
+    scene3_row, scene3_timed_header, scene3_timed_row, stability_table, swarm_header, swarm_row,
+    w1_header, w1_row,
 };
 pub use scaling::{ScalingRow, WORKER_COUNTS, make_pool, parallel_efficiency, run_scaling};
 pub use scene::{

@@ -134,6 +134,9 @@ pub struct World<D: Dim> {
     /// Which copies of `scratch` an earlier round of this step held back, so that their paths are
     /// shorter than at the start of the step (card 9-72).
     reshaped: Vec<bool>,
+    /// The path of each body in a round of the time of impact ([`path_of`]), `None` for an empty
+    /// slot: worked out once a round, not once for every pair a followed body looks at (card 9-78).
+    paths: Vec<Option<D::Bounds>>,
     /// The joint group of each slot in this step (card 9-72): the smallest slot of the dynamic
     /// bodies joined to it, directly or along a chain; its own slot when it is joined to none.
     group: Vec<usize>,
@@ -393,15 +396,13 @@ fn shove<D: Dim>(body: &mut Body<D>, normal: D::Vec, amount: f32, lever: Option<
 /// from where both began, so two bodies that cross meet; in the first round of the step only when
 /// they close more than [`Dim::follow_limit`] (bodies that move together are left to their
 /// contacts), in a later round only when the rounds before left them inside each other deeper than
-/// the speculative margin and they were not where their search begins (card 9-67).
+/// the speculative margin and they were not where their search begins (card 9-67). The caller has
+/// found that their paths overlap ([`travel_fraction`], card 9-78).
 fn impact_with<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
     (slot, other_begun, other_ended): (usize, &Body<D>, &Body<D>),
     (margin, round): (f32, Option<bool>),
 ) -> Option<Hit<D>> {
-    if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
-        return None;
-    }
     let mine = ended.position() + begun.position() * -1.0;
     let theirs = other_ended.position() + other_begun.position() * -1.0;
     let way = mine + theirs * -1.0;
@@ -545,6 +546,8 @@ struct Travel<'a, D: Dim> {
     later: bool,
     /// Which bodies an earlier round of the step held back.
     reshaped: &'a [bool],
+    /// The path of each body in this round ([`list_paths`]).
+    paths: &'a [Option<D::Bounds>],
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
@@ -557,6 +560,7 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
     if ended.kind() != BodyKind::Dynamic {
         return None;
     }
+    let path = travel.paths.get(index).copied().flatten()?;
     let mut all = 0..travel.slots.len();
     let mut few = travel.followed.iter().copied();
     let others: &mut dyn Iterator<Item = usize> = if travel.followed.binary_search(&index).is_ok() {
@@ -567,6 +571,12 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
     others
         .filter(|&other| {
             other != index
+                && travel
+                    .paths
+                    .get(other)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|theirs| path.overlaps(&theirs))
                 && !travel
                     .joints
                     .forbids_contact(slot_number(index), slot_number(other))
@@ -583,6 +593,21 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
             impact_with::<D>((begun, ended), other, (travel.margin, round))
         })
         .reduce(earlier::<D>)
+}
+
+/// Puts in `out` the path of every body of the step as it now is ([`path_of`]), `None` for an empty
+/// slot (card 9-78).
+fn list_paths<D: Dim>(
+    slots: &[Option<Slot<D>>],
+    scratch: &[Option<Body<D>>],
+    out: &mut [Option<D::Bounds>],
+) {
+    for (path, pair) in out.iter_mut().zip(slots.iter().zip(scratch)) {
+        *path = match pair {
+            (Some(slot), Some(copy)) => Some(path_of(&slot.body, copy)),
+            _ => None,
+        };
+    }
 }
 
 /// Puts in `out` the slots of the bodies of the step that are followed by their time of impact.
@@ -758,6 +783,7 @@ impl<D: Dim> World<D> {
             held: vec![None; config.max_bodies as usize],
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
+            paths: vec![None; config.max_bodies as usize],
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
@@ -1476,7 +1502,9 @@ impl<D: Dim> World<D> {
     /// paths they shortened, so a body that chases one held back by a third is held too, instead of
     /// ending the step inside it).
     fn travel_round(&mut self, later: bool) -> bool {
+        list_paths(&self.slots, &self.scratch, &mut self.paths);
         let travel = Travel {
+            paths: &self.paths,
             slots: &self.slots,
             scratch: &self.scratch,
             joints: &self.joints,
@@ -1791,6 +1819,56 @@ mod tests {
     /// Bit-for-bit equality of two floats (the tests compare exact results on purpose).
     fn same(a: f32, b: f32) -> bool {
         a.to_bits() == b.to_bits()
+    }
+
+    #[test]
+    fn the_time_of_impact_keeps_the_path_of_every_body_and_none_for_an_empty_slot()
+    -> Result<(), PhysicsError> {
+        // Card 9-78: the paths are worked out once a round, not once a pair (3D: 2D follows none).
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let mut world = World::<D3>::new(WorldConfig {
+            max_bodies: 8,
+            gravity: Vec3::ZERO,
+            max_pairs: 64,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 64,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        })?;
+        let cube = |x: f32, velocity: Vec3| BodyDesc::<D3> {
+            linear_velocity: velocity,
+            angular_velocity: Vec3::new(0.0, 0.0, 1.0),
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                Vec3::new(x, 0.0, 0.0),
+                Shape3::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+            )
+        };
+        let fast = world.create_body(&cube(0.0, Vec3::new(120.0, 0.0, 0.0)))?;
+        let gone = world.create_body(&cube(50.0, Vec3::ZERO))?;
+        let slow = world.create_body(&cube(-50.0, Vec3::new(0.0, 6.0, 0.0)))?;
+        // A step with the body there, so its slot holds a path, then without it.
+        world.step(DT)?;
+        assert!(
+            world
+                .paths
+                .get(gone.index() as usize)
+                .is_some_and(Option::is_some)
+        );
+        world.destroy_body(gone)?;
+        let before = [*world.body(fast)?, *world.body(slow)?];
+        world.step(DT)?;
+        for (handle, begun) in [fast, slow].into_iter().zip(before) {
+            let path = path_of(&begun, world.body(handle)?);
+            assert_eq!(world.paths.get(handle.index() as usize), Some(&Some(path)));
+        }
+        assert_eq!(world.paths.get(gone.index() as usize), Some(&None));
+        Ok(())
     }
 
     // ---- creation and capacity -------------------------------------------------------------
