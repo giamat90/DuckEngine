@@ -387,6 +387,23 @@ fn two_capsules_at_30_degrees_step_at_1000_2000_and_2500() -> Result<(), Physics
 /// lowest height of any dynamic body after 240 steps, or `None` when a step was refused or a body
 /// is not finite (`f32::min` would skip a NaN).
 fn stack_hit(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<Option<f32>, PhysicsError> {
+    let mut world = stack_scene(boxes, form, speed, clamp)?;
+    for _ in 0..STACK_STEPS {
+        if world.step(DT).is_err() {
+            return Ok(None);
+        }
+    }
+    let heights: Vec<f32> = world
+        .iter()
+        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+        .map(|(_, body)| body.position().y)
+        .collect();
+    let lowest = heights.iter().copied().fold(f32::MAX, f32::min);
+    Ok(heights.iter().all(|y| y.is_finite()).then_some(lowest))
+}
+
+/// `boxes` boxes on a floor, a body of density five on top moving down at `speed`.
+fn stack_scene(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<d3::World, PhysicsError> {
     let mut world = world(32, d3::STANDARD_GRAVITY, clamp)?;
     world.create_body(&d3::BodyDesc::new(
         d3::BodyKind::Static,
@@ -411,18 +428,32 @@ fn stack_hit(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<Option<f3
             shape(form)?,
         )
     })?;
+    Ok(world)
+}
+
+/// [`stack_scene`] run for 240 steps (or up to a refused step): the lowest centre of a dynamic
+/// body over the floor at the end of any step; a body knocked beyond the edge of the floor falls
+/// past it and is not counted. A body wholly inside the floor has its centre below -0.5.
+fn deepest_in_the_floor(
+    boxes: u8,
+    form: Form,
+    speed: f32,
+    clamp: bool,
+) -> Result<f32, PhysicsError> {
+    let mut world = stack_scene(boxes, form, speed, clamp)?;
+    let mut deepest = f32::MAX;
     for _ in 0..STACK_STEPS {
         if world.step(DT).is_err() {
-            return Ok(None);
+            break;
         }
+        let over = world
+            .iter()
+            .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+            .map(|(_, body)| body.position())
+            .filter(|at| at.x.abs() < FLOOR_HALF_WIDTH && at.z.abs() < FLOOR_HALF_WIDTH);
+        deepest = over.fold(deepest, |lowest, at| lowest.min(at.y));
     }
-    let heights: Vec<f32> = world
-        .iter()
-        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
-        .map(|(_, body)| body.position().y)
-        .collect();
-    let lowest = heights.iter().copied().fold(f32::MAX, f32::min);
-    Ok(heights.iter().all(|y| y.is_finite()).then_some(lowest))
+    Ok(deepest)
 }
 
 const STACK_FORMS: [Form; 5] = [
@@ -471,6 +502,8 @@ fn a_taller_stack_hit_at_4900_ends_tens_of_metres_below_the_floor_at_most_and_th
     // the_fall`: with the time of impact following the hitting body, the lowest body ends 67.8 m
     // (box), 53.6 m (prism of 16) and 106.8 m (irregular hull) below the floor, where all three
     // ended 19666 m below before; under the clamp every body stays above it (2061 m below before).
+    // A body below the floor now has been knocked beyond its edge and falls past it (card 9-75:
+    // none goes through it, `no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor`).
     for form in [Form::Box, Form::Prism16, Form::Irregular] {
         let free = stack_hit(12, form, 4900.0, false)?;
         let clamped = stack_hit(12, form, 4900.0, true)?;
@@ -479,6 +512,29 @@ fn a_taller_stack_hit_at_4900_ends_tens_of_metres_below_the_floor_at_most_and_th
             clamped.is_some_and(|y| y > 0.0),
             "{form:?} clamped {clamped:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor()
+-> Result<(), PhysicsError> {
+    // Card 9-75: the bodies that end below the floor were knocked beyond its edge. Over the floor
+    // a body sinks into it at most to its centre 0.04 m below the top (a prism of 16 on 12 boxes at
+    // 400 m/s) and 0.31 m below under the clamp (a box on 12 boxes at 400 m/s), and comes back out
+    // (card 9-80); none is ever wholly in it (centre below -0.5).
+    let cases = [12, 16]
+        .into_iter()
+        .flat_map(|n| STACK_FORMS.map(|f| (n, f)))
+        .flat_map(|(n, f)| [400.0, 1000.0, 4900.0].map(|speed| (n, f, speed)));
+    for (boxes, form, speed) in cases {
+        for clamp in [false, true] {
+            let deepest = deepest_in_the_floor(boxes, form, speed, clamp)?;
+            assert!(
+                deepest > -0.5,
+                "{boxes}, {form:?} at {speed}, clamp {clamp}: centre {deepest}"
+            );
+        }
     }
     Ok(())
 }

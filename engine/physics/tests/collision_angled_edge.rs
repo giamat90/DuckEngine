@@ -335,8 +335,8 @@ fn a_hull_of_eight_corners_is_not_refused_by_spin_below_the_largest_and_one_of_2
 }
 
 /// Eight boxes on a floor, a body of density five on top moving down at `speed` (the hit is in
-/// the first steps). The lowest height of any body after 240 steps and whether it stepped.
-fn stack_hit(form: Form, speed: f32, clamp: bool) -> Result<(bool, f32), PhysicsError> {
+/// the first steps).
+fn stack_scene(form: Form, speed: f32, clamp: bool) -> Result<d3::World, PhysicsError> {
     let mut world = world(16, d3::STANDARD_GRAVITY, clamp)?;
     world.create_body(&d3::BodyDesc::new(
         d3::BodyKind::Static,
@@ -361,6 +361,38 @@ fn stack_hit(form: Form, speed: f32, clamp: bool) -> Result<(bool, f32), Physics
             shape(form)?,
         )
     })?;
+    Ok(world)
+}
+
+/// The lowest centre of a dynamic body of `world` that is over the floor; a body knocked beyond the
+/// edge of the floor falls past it and is not counted.
+fn lowest_over_the_floor(world: &d3::World) -> f32 {
+    world
+        .iter()
+        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+        .map(|(_, body)| body.position())
+        .filter(|at| at.x.abs() < FLOOR_HALF_WIDTH && at.z.abs() < FLOOR_HALF_WIDTH)
+        .fold(f32::MAX, |lowest, at| lowest.min(at.y))
+}
+
+/// [`stack_scene`] run for 240 steps (or up to a refused step): the lowest centre of a body over
+/// the floor at the end of any step. The floor's top is at 0 and every body reaches 0.5 m from its
+/// centre at least, so a body wholly inside the floor has its centre below -0.5.
+fn deepest_in_the_floor(form: Form, speed: f32, clamp: bool) -> Result<f32, PhysicsError> {
+    let mut world = stack_scene(form, speed, clamp)?;
+    let mut deepest = f32::MAX;
+    for _ in 0..STACK_STEPS {
+        if world.step(DT).is_err() {
+            break;
+        }
+        deepest = deepest.min(lowest_over_the_floor(&world));
+    }
+    Ok(deepest)
+}
+
+/// [`stack_scene`] run for 240 steps: whether it stepped and the lowest height of any body.
+fn stack_hit(form: Form, speed: f32, clamp: bool) -> Result<(bool, f32), PhysicsError> {
+    let mut world = stack_scene(form, speed, clamp)?;
     for _ in 0..STACK_STEPS {
         if world.step(DT).is_err() {
             return Ok((false, 0.0));
@@ -392,7 +424,8 @@ fn a_stack_hit_at_3000_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp
     // Card 9-72 replaced `a_stack_hit_at_3000_ends_thousands_of_metres_below_the_floor_...`: the
     // time of impact now follows the hitting body, so the lowest body ends 26.9 m above the floor
     // (box), 61.5 m below it (capsule) and 92.5 m above it (sphere), where it ended 6240 to 12070 m
-    // below before. Under the clamp no body ends below 2500 m, as before.
+    // below before. Under the clamp no body ends below 2500 m, as before. A body below the floor
+    // now has been knocked beyond its edge and falls past it (card 9-75: none goes through it).
     for form in [Form::Box, Form::Capsule, Form::Round] {
         let (_, free) = stack_hit(form, 3000.0, false)?;
         let (_, clamped) = stack_hit(form, 3000.0, true)?;
@@ -403,19 +436,28 @@ fn a_stack_hit_at_3000_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp
 }
 
 #[test]
-fn a_stack_hit_at_400_leaves_a_body_below_the_floor_by_a_box_or_a_sphere()
--> Result<(), PhysicsError> {
-    // Card 9-72, an observation that got worse: with the cap of 180 m/s every body of this scene
-    // stayed above the floor when a box or a sphere hit it (lowest 15.7 m and 34.3 m); now that the
-    // hitting body is followed and slow pairs that begin apart are searched, a body ends 30.7 m
-    // (box) and 14.1 m (sphere) below it. The capsule improved (936 m below before, 7.6 m now).
-    // Card 9-75 is to find why.
-    for form in [Form::Box, Form::Round] {
-        let (_, lowest) = stack_hit(form, 400.0, false)?;
-        assert!(lowest < 0.0, "{form:?} now stays above the floor: {lowest}");
+fn no_body_of_a_stack_hit_at_any_given_speed_goes_through_the_floor() -> Result<(), PhysicsError> {
+    // Card 9-75 replaced `a_stack_hit_at_400_leaves_a_body_below_the_floor_by_a_box_or_a_sphere`,
+    // which took the bodies that the hit knocked beyond the edge of the floor (20 to 67 m out, all
+    // of them) for bodies that went through it. Over the floor no body is ever more than half in
+    // it (the deepest centre is 0.14 m above its top, a sphere at 400 m/s). Under the clamp two
+    // cells sink deeper and come back out (a capsule at 400 m/s presses the bottom boxes to 0.17 m
+    // below the top, a sphere at 3000 m/s to 0.25 m below; card 9-80), but no body is ever wholly
+    // in the floor.
+    for form in [Form::Box, Form::Capsule, Form::Round] {
+        for speed in [10.0, 400.0, 1000.0, 3000.0, TOP_SPEED] {
+            let free = deepest_in_the_floor(form, speed, false)?;
+            let clamped = deepest_in_the_floor(form, speed, true)?;
+            assert!(
+                free > 0.0,
+                "{form:?} at {speed}: centre {free} in the floor"
+            );
+            assert!(
+                clamped > -0.5,
+                "{form:?} at {speed}, clamped: centre {clamped}"
+            );
+        }
     }
-    let (_, lowest) = stack_hit(Form::Capsule, 400.0, false)?;
-    assert!(lowest > -100.0, "capsule: {lowest}");
     Ok(())
 }
 
