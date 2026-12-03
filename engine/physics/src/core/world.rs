@@ -131,6 +131,9 @@ pub struct World<D: Dim> {
     /// its own hit, or the earliest of the bodies it is joined to (card 9-72: a joint group is held
     /// back together).
     parts: Vec<Option<f32>>,
+    /// Which copies of `scratch` an earlier round of this step held back, so that their paths are
+    /// shorter than at the start of the step (card 9-72).
+    reshaped: Vec<bool>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
@@ -244,6 +247,23 @@ fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
 fn pose<D: Dim>(begun: &Body<D>, ended: &Body<D>, position: D::Vec, t: f32) -> Placed<D> {
     let rotation = D::turned(begun.rotation(), ended.rotation(), t);
     Placed::new(ended.shape(), position, rotation)
+}
+
+/// Where in the step a pair already deeper inside each other than `margin` where its search
+/// begins (`start`, `other`) is held (card 9-72): when its relative `way` along the normal of its
+/// contact takes it deeper by more than the margin, at the part of the step that takes it the
+/// margin deeper; otherwise nowhere, so a pair that slides or parts keeps its whole way. Before the
+/// card such a pair was left to its contact, and a row of bodies that started inside each other
+/// passed through itself from 100 m/s.
+fn sinking_in<D: Dim>(
+    start: &Placed<D>,
+    other: &Placed<D>,
+    way: D::Vec,
+    margin: f32,
+) -> Option<(f32, D::Vec)> {
+    let (_, normal) = D::gap_between(start, other, margin)?;
+    let closing = D::along(way, normal);
+    (closing > margin).then(|| (margin / closing, normal))
 }
 
 /// Where in the step (a part from 0 to 1) the body that went from `begun` to `ended` first meets
@@ -360,7 +380,7 @@ fn shove<D: Dim>(body: &mut Body<D>, normal: D::Vec, amount: f32, lever: Option<
 fn impact_with<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
     (slot, other_begun, other_ended): (usize, &Body<D>, &Body<D>),
-    (margin, later): (f32, bool),
+    (margin, round): (f32, Option<bool>),
 ) -> Option<Hit<D>> {
     if !path_of(begun, ended).overlaps(&path_of(other_begun, other_ended)) {
         return None;
@@ -372,13 +392,22 @@ fn impact_with<D: Dim>(
     let swings = swing(begun, ended) + swing(other_begun, other_ended);
     let start = pose(begun, ended, begun.position(), 0.0);
     let other = pose(other_begun, other_ended, other_begun.position(), 0.0);
-    // A later round leaves a pair that was already inside each other where its search begins (it
-    // would be held at its start and lose its whole way).
-    let searched = if later {
-        D::depth(&ended.placed(), &other_ended.placed()) > margin
-            && D::depth(&start, &other) <= margin
-    } else {
-        length + swings > D::follow_limit()
+    if D::depth(&start, &other) > margin {
+        return sinking_in::<D>(&start, &other, way, margin)
+            .map(|(part, normal)| (part, normal, slot));
+    }
+    // A later round searches a pair the rounds before left inside each other, and (card 9-72) a
+    // fast pair one of which they held back, unless it ends in touch: the shorter path of a body
+    // held back can lie across the way of another, which then passes through it and ends beyond
+    // it, inside nothing (a row of bodies passed through itself).
+    let fast = length + swings > D::follow_limit();
+    let searched = match round {
+        None => fast,
+        Some(reshaped) => {
+            let (end, other_end) = (ended.placed(), other_ended.placed());
+            D::depth(&end, &other_end) > margin
+                || (reshaped && fast && D::gap_between(&end, &other_end, margin).is_none())
+        }
     };
     if !(searched && length + swings > 0.0 && length <= 2.0 * D::follow_cap()) {
         return None;
@@ -463,6 +492,8 @@ struct Travel<'a, D: Dim> {
     margin: f32,
     /// True after the first round of the step ([`impact_with`]).
     later: bool,
+    /// Which bodies an earlier round of the step held back.
+    reshaped: &'a [bool],
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
@@ -493,7 +524,13 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
             let begun = &travel.slots.get(other)?.as_ref()?.body;
             Some((other, begun, travel.scratch.get(other)?.as_ref()?))
         })
-        .filter_map(|other| impact_with::<D>((begun, ended), other, (travel.margin, travel.later)))
+        .filter_map(|other| {
+            let round = travel.later.then(|| {
+                let was = |slot: usize| travel.reshaped.get(slot).copied().unwrap_or(false);
+                was(index) || was(other.0)
+            });
+            impact_with::<D>((begun, ended), other, (travel.margin, round))
+        })
         .reduce(earlier::<D>)
 }
 
@@ -669,6 +706,7 @@ impl<D: Dim> World<D> {
             scratch,
             held: vec![None; config.max_bodies as usize],
             parts: vec![None; config.max_bodies as usize],
+            reshaped: vec![false; config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
             contacts_stale: false,
             contact_run: None,
@@ -1366,6 +1404,7 @@ impl<D: Dim> World<D> {
     /// rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing back (card 9-67).
     fn limit_travel(&mut self) {
         self.held.fill(None);
+        self.reshaped.fill(false);
         if !D::follow_limit().is_finite() {
             return;
         }
@@ -1390,6 +1429,7 @@ impl<D: Dim> World<D> {
             followed: &self.followed,
             margin: self.speculative_margin,
             later,
+            reshaped: &self.reshaped,
         };
         for (index, held) in self.held.iter_mut().enumerate() {
             *held = travel_fraction(&travel, index);
@@ -1401,6 +1441,9 @@ impl<D: Dim> World<D> {
             *part = held.map(|(fraction, _, _)| fraction);
         }
         join_parts(&mut self.parts, self.joints.live(), &self.scratch);
+        for (reshaped, part) in self.reshaped.iter_mut().zip(&self.parts) {
+            *reshaped |= part.is_some();
+        }
         for index in 0..self.scratch.len() {
             self.hold_back(index);
         }

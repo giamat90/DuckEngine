@@ -341,3 +341,63 @@ fn destroying_the_fast_first_body_does_not_cure_the_refusal() -> Result<(), Phys
     assert_eq!(after_destroying3(0)?, Err(PhysicsError::Diverged));
     Ok(())
 }
+
+/// Card 9-72: in the 3D row, the first body that passed through the one ahead of it in
+/// [`STEPS`] steps (the two changed order along the row and their centres came closer than one
+/// metre on the way, where two of these unit balls or cubes touch whatever their turn), and whether
+/// a step was refused. Bodies that change order while passing beside each other are not counted.
+fn passes_through(row: Row) -> Result<(Option<usize>, bool), PhysicsError> {
+    let mut world = row3(row)?;
+    let mut before: Vec<Vec3> = world.iter().map(|(_, body)| body.position()).collect();
+    for _ in 0..STEPS {
+        if world.step(DT).is_err() {
+            return Ok((None, true));
+        }
+        let now: Vec<Vec3> = world.iter().map(|(_, body)| body.position()).collect();
+        let through = (1..now.len()).find(|&i| {
+            now[i].x < now[i - 1].x && closest(before[i - 1], now[i - 1], before[i], now[i]) < 1.0
+        });
+        if through.is_some() {
+            return Ok((through, false));
+        }
+        before = now;
+    }
+    Ok((None, false))
+}
+
+/// The closest two centres come while moving in a straight line from `a0` to `a1` and from `b0`
+/// to `b1` in the same time.
+fn closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f32 {
+    let (start, change) = (a0 - b0, (a1 - b1) - (a0 - b0));
+    let along = change.dot(change);
+    let t = if along > 0.0 {
+        (-start.dot(change) / along).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (start + change * t).length()
+}
+
+#[test]
+fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
+-> Result<(), PhysicsError> {
+    // Card 9-72 (owner, 2026-12-03: fix the chains in this card): a row of four balls passed
+    // through itself from 150 m/s and a row of four boxes from 100 (with the cap of 180 m/s too),
+    // and a row of three boxes from 450 once the cap was lifted: a pair that began its step a
+    // tenth of a metre inside each other was left to its contact, and a later round did not search
+    // a body whose way ran across the shortened path of one held back before it.
+    let cases = [Form::Boxy, Form::Round]
+        .into_iter()
+        .flat_map(|form| CHAINS.map(|(links, ratio)| (form, links, ratio)))
+        .flat_map(|(form, links, ratio)| {
+            [100.0, 250.0, 450.0, 1000.0, 1250.0, 2500.0].map(|speed| (form, links, ratio, speed))
+        });
+    for (form, links, ratio, speed) in cases {
+        let (through, _) = passes_through(row(form, links, ratio, speed))?;
+        assert!(
+            through.is_none(),
+            "{links} links, ratio {ratio}, {speed} m/s: body {through:?} passed through"
+        );
+    }
+    Ok(())
+}
