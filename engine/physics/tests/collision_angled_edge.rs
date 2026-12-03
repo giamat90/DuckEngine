@@ -390,7 +390,7 @@ fn a_stack_hit_by_a_box_a_capsule_or_a_hull_is_never_refused_by_default() -> Res
 fn a_stack_hit_at_3000_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp_limits_the_fall_to_its_speed_times_the_run()
 -> Result<(), PhysicsError> {
     // Card 9-72 replaced `a_stack_hit_at_3000_ends_thousands_of_metres_below_the_floor_...`: the
-    // time of impact now follows the hitting body, so the lowest body ends 33 m above the floor
+    // time of impact now follows the hitting body, so the lowest body ends 26.9 m above the floor
     // (box), 61.5 m below it (capsule) and 92.5 m above it (sphere), where it ended 6240 to 12070 m
     // below before. Under the clamp no body ends below 2500 m, as before.
     for form in [Form::Box, Form::Capsule, Form::Round] {
@@ -403,17 +403,19 @@ fn a_stack_hit_at_3000_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp
 }
 
 #[test]
-fn a_stack_of_boxes_hit_at_400_leaves_a_box_below_the_floor() -> Result<(), PhysicsError> {
+fn a_stack_hit_at_400_leaves_a_body_below_the_floor_by_a_box_or_a_sphere()
+-> Result<(), PhysicsError> {
     // Card 9-72, an observation that got worse: with the cap of 180 m/s every body of this scene
-    // stayed above the floor (lowest 15.7 m); now that the hitting box is followed, one box of the
-    // stack ends 13.4 m below it. Card 9-75 is to find why. The capsule (936 m below before) and the
-    // sphere stay above it.
-    let (_, lowest) = stack_hit(Form::Box, 400.0, false)?;
-    assert!(lowest < 0.0, "the box now stays above the floor: {lowest}");
-    for form in [Form::Capsule, Form::Round] {
+    // stayed above the floor when a box or a sphere hit it (lowest 15.7 m and 34.3 m); now that the
+    // hitting body is followed and slow pairs that begin apart are searched, a body ends 31.0 m
+    // (box) and 15.0 m (sphere) below it. The capsule improved (936 m below before, 7.6 m now).
+    // Card 9-75 is to find why.
+    for form in [Form::Box, Form::Round] {
         let (_, lowest) = stack_hit(form, 400.0, false)?;
-        assert!(lowest > -100.0, "{form:?}: {lowest}");
+        assert!(lowest < 0.0, "{form:?} now stays above the floor: {lowest}");
     }
+    let (_, lowest) = stack_hit(Form::Capsule, 400.0, false)?;
+    assert!(lowest > -100.0, "capsule: {lowest}");
     Ok(())
 }
 
