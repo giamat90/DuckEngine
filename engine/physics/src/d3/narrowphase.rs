@@ -641,7 +641,18 @@ pub(super) fn gap_ahead(
     if direction.dot(manifold.normal) <= HEADING {
         return None;
     }
-    let along = gjk::gap_along(&convex_of(moving), &convex_of(other), manifold.normal);
+    gap_of(moving, other, &manifold)
+}
+
+/// See [`crate::core::Dim::gap_between`]: the gap of [`gap_ahead`] whichever way the shapes move.
+pub(super) fn gap_between(a: &Placed<D3>, b: &Placed<D3>, limit: f32) -> Option<(f32, Vec3)> {
+    gap_of(a, b, &collide(a, b, limit)?)
+}
+
+/// The gap of two shapes whose manifold is `manifold`: the smaller of the support gap along its
+/// normal (a lower bound of their distance, card 9-67) and its points' separations, at least zero.
+fn gap_of(a: &Placed<D3>, b: &Placed<D3>, manifold: &Manifold3) -> Option<(f32, Vec3)> {
+    let along = gjk::gap_along(&convex_of(a), &convex_of(b), manifold.normal);
     let gap = manifold
         .active()
         .iter()
@@ -668,7 +679,8 @@ pub(super) fn meeting_point(a: &Placed<D3>, b: &Placed<D3>, margin: f32) -> Opti
     let manifold = collide(a, b, margin)?;
     let points = manifold.active();
     let sum = points.iter().fold(Vec3::ZERO, |sum, p| sum + p.point);
-    (!points.is_empty()).then(|| sum * (1.0 / points.len() as f32))
+    let count = f32::from(manifold.count);
+    (count > 0.0).then(|| sum * (1.0 / count))
 }
 
 /// The manifold of two placed 3D shapes, normal from `a` to `b` (see [`crate::core::Dim::collide`]).

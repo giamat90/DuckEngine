@@ -983,7 +983,7 @@ fn a_caught_hit_slower_than_the_restitution_threshold_does_not_bounce() -> Resul
 
 /// The speeds along y of a light ball that falls on a heavy plate rising to a ledge, after the step
 /// in which the plate meets the ledge first and the ball meets the plate, and the energy of the two
-/// before and after.
+/// (of motion and of turn) before and after.
 fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), PhysicsError> {
     let mut world = world(Vec3::ZERO)?;
     let mut ledge = BodyDesc::new(
@@ -1017,7 +1017,13 @@ fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), Ph
         [ball, plate].iter().try_fold(0.0, |sum, &handle| {
             let body = world.body(handle)?;
             let speed = body.linear_velocity();
-            Ok(sum + 0.5 * speed.dot(speed) / body.inverse_mass())
+            let principal = body.rotation() * body.inertia_frame();
+            let local = principal.conjugate().rotate(body.angular_velocity());
+            let inverse = body.inverse_inertia();
+            let turn = local.x * local.x / inverse.x
+                + local.y * local.y / inverse.y
+                + local.z * local.z / inverse.z;
+            Ok(sum + 0.5 * (speed.dot(speed) / body.inverse_mass() + turn))
         })
     };
     let before = energy(&world)?;
@@ -1032,12 +1038,19 @@ fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), Ph
 fn a_body_whose_first_hit_is_another_body_takes_the_push_of_what_met_it_and_no_energy_is_added()
 -> Result<(), PhysicsError> {
     // Card 9-63: the plate meets the ledge first, the ball meets the plate; each meeting is one
-    // push on both bodies, so the energy of a fully elastic step stays what it was.
+    // push on both bodies, so the energy of a fully elastic step stays what it was. Card 9-70: the
+    // ledge meets the plate 0.85 m off its centre, so the push turns the plate, which leaves
+    // still rising at 35.2 m/s (it went back down at the push along the normal alone); one push of
+    // the ledge alone, closed form: 100 - 2 * 100 / (1 / 0.4 + 0.85 * 0.85 * 7.48) / 0.4 = 36.7.
+    // The energy, now with the turn, is kept to five digits.
     for k in 0..6_u8 {
         let (ball_v, plate_v, before, after) =
             ball_on_a_plate_under_a_ledge(1.5 + 0.05 * f32::from(k))?;
         assert!(ball_v > 250.0, "start {k}: the ball left at {ball_v} m/s");
-        assert!(plate_v < 0.0, "start {k}: the plate left at {plate_v} m/s");
+        assert!(
+            (30.0..40.0).contains(&plate_v),
+            "start {k}: the plate left at {plate_v} m/s"
+        );
         assert!(
             after <= before * 1.001,
             "start {k}: the energy went from {before} to {after}"
@@ -1359,5 +1372,52 @@ fn the_lever_of_a_spinning_unit_cube_at_a_point_of_its_face() -> Result<(), Phys
     assert!(near(lever.turn.z, -1.8) && near(lever.turn.x, 0.0) && near(lever.turn.y, 0.0));
     assert!(near(lever.reach, 0.54), "{}", lever.reach);
     assert!(near(lever.spin_speed, -0.6), "{}", lever.spin_speed);
+    Ok(())
+}
+
+/// Card 9-71: a rod of half size (1, 0.02, 0.2), lying along x at height 1.5 and turning about z
+/// at `spin`, with no gravity, over a static wall of half size (2, 0.05, 2) at height 0.75 that
+/// its tip sweeps through: the deepest the two go into each other after each of `steps` steps.
+fn spinning_rod_over_a_wall(spin: f32, steps: u32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let wall = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, 0.75, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.05, 2.0),
+        },
+    );
+    let wall = w.create_body(&wall)?;
+    let mut rod = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 1.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(1.0, 0.02, 0.2),
+        },
+    );
+    rod.angular_velocity = Vec3::new(0.0, 0.0, spin);
+    let rod = w.create_body(&rod)?;
+    let mut deepest = 0.0_f32;
+    for _ in 0..steps {
+        w.step(DT)?;
+        let depth = D3::depth(&w.body(rod)?.placed(), &w.body(wall)?.placed());
+        deepest = deepest.max(depth);
+    }
+    Ok(deepest)
+}
+
+#[test]
+fn a_rod_that_turns_its_tip_through_a_wall_faster_than_the_follow_limit_stays_out_of_it()
+-> Result<(), PhysicsError> {
+    // Card 9-71: the time of impact searched each path with the orientation of the end of the
+    // step, so a rod whose tip swept through the wall in one step went 0.27 to 0.30 m into it (90
+    // to 180 rad/s). It now turns the bodies along the search and follows a body whose corners
+    // move more than the follow limit by turning (from about 60 rad/s here): 0 m. Below that the
+    // rod is left to its contacts, which do not reach ahead of a turn (0.11 to 0.27 m at 20 to 60
+    // rad/s, before and after this card; a known limit).
+    for spin in [90.0, 120.0, 150.0, 180.0] {
+        let deepest = spinning_rod_over_a_wall(spin, 20)?;
+        assert!(deepest < 0.01, "{spin} rad/s: {deepest} m into the wall");
+    }
     Ok(())
 }

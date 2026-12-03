@@ -265,6 +265,36 @@ pub trait Dim: Sized {
         0.0
     }
 
+    /// How far, in radians, a body turned from `from` to `to`, along the shorter arc (card 9-71: a
+    /// body that turns more than half a turn in a step is searched along the shorter arc). The
+    /// default is zero: the search keeps the orientation the body ends the step with.
+    #[must_use]
+    fn turn(_from: Self::Rot, _to: Self::Rot) -> f32 {
+        0.0
+    }
+
+    /// The orientation at the part `t` (0 to 1) of the turn from `from` to `to`, at an even rate
+    /// along the shorter arc (card 9-71); exactly `to` when the two are the same. The default is
+    /// `to`.
+    #[must_use]
+    fn turned(_from: Self::Rot, to: Self::Rot, _t: f32) -> Self::Rot {
+        to
+    }
+
+    /// The farthest any point of `shape` is from its centre, in metres (card 9-71: how far a turn
+    /// moves a point of it). The default is zero.
+    #[must_use]
+    fn reach(_shape: &Self::Shape) -> f32 {
+        0.0
+    }
+
+    /// How far apart the two placed shapes are when they are within `limit` of each other, and the
+    /// normal (from `a` to `b`), whichever way they move: [`Dim::gap_ahead`] without the heading
+    /// (card 9-71: a turn can close a gap the way does not). The default finds nothing.
+    fn gap_between(_a: &Placed<Self>, _b: &Placed<Self>, _limit: f32) -> Option<(f32, Self::Vec)> {
+        None
+    }
+
     /// Where two placed shapes within `margin` of each other touch: the middle of the points of
     /// their contact (card 9-70: where the time of impact pushes two bodies apart). The default is
     /// none: the push acts on linear velocity only.

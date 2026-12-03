@@ -85,6 +85,13 @@ pub(super) fn is_valid(shape: &Shape3) -> bool {
     }
 }
 
+/// The farthest any point of the shape is from its centre (card 9-71): the corner of its box at
+/// no turn, which holds every point of it.
+pub(super) fn radius(shape: &Shape3) -> f32 {
+    let corner = reach(shape, Quat::IDENTITY);
+    corner.dot(corner).sqrt()
+}
+
 /// The reach of the shape from its centre along each world axis.
 fn reach(shape: &Shape3, rot: Quat) -> Vec3 {
     match *shape {

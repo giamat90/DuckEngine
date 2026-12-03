@@ -211,9 +211,69 @@ fn distance_to_impact<D: Dim>(
     normal.map(|seen| (at, seen))
 }
 
-/// The box a body covers from where it began a step (`begun`) to where it ended it (`ended`).
+/// How far a point of the body that went from `begun` to `ended` moves by the body's turn in the
+/// step, at most: the turn times the reach of the shape (card 9-71); zero for a body that did not
+/// turn.
+fn swing<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
+    let turn = D::turn(begun.rotation(), ended.rotation());
+    if turn > 0.0 {
+        turn * D::reach(&ended.shape())
+    } else {
+        0.0
+    }
+}
+
+/// The box a body covers from where it began a step (`begun`) to where it ended it (`ended`), grown
+/// by its [`swing`] when it turned: every orientation on the way is that close to one of the ends.
 fn path_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> D::Bounds {
-    begun.bounds().union(&ended.bounds())
+    let path = begun.bounds().union(&ended.bounds());
+    let swing = swing(begun, ended);
+    if swing > 0.0 {
+        path.fattened(swing)
+    } else {
+        path
+    }
+}
+
+/// The shape of the body that went from `begun` to `ended` at `position`, turned by the part `t` of
+/// its turn in the step (card 9-71).
+fn pose<D: Dim>(begun: &Body<D>, ended: &Body<D>, position: D::Vec, t: f32) -> Placed<D> {
+    let rotation = D::turned(begun.rotation(), ended.rotation(), t);
+    Placed::new(ended.shape(), position, rotation)
+}
+
+/// Where in the step (a part from 0 to 1) the body that went from `begun` to `ended` first meets
+/// the one that went from `other_begun` to `other_ended` when either turned (card 9-71), and the
+/// normal there; `None` when they do not meet. Both are moved by their way and turned as they go;
+/// conservative advancement, like [`distance_to_impact`], where the gap closes by the way along
+/// the normal and by the [`swing`] of both at most. A pair already within the margin where its
+/// search begins is left to its contact unless its way closes it.
+fn part_to_impact<D: Dim>(
+    (begun, ended): (&Body<D>, &Body<D>),
+    (other_begun, other_ended): (&Body<D>, &Body<D>),
+    margin: f32,
+) -> Option<(f32, D::Vec)> {
+    let mine = ended.position() + begun.position() * -1.0;
+    let way = mine + (other_ended.position() + other_begun.position() * -1.0) * -1.0;
+    let swings = swing(begun, ended) + swing(other_begun, other_ended);
+    let most = way.length_squared().sqrt() + swings;
+    let mut t = 0.0_f32;
+    let mut normal = None;
+    for _ in 0..IMPACT_STEPS {
+        let moving = pose(begun, ended, begun.position() + way * t, t);
+        let other = pose(other_begun, other_ended, other_begun.position(), t);
+        let (gap, seen) = D::gap_between(&moving, &other, most * (1.0 - t) + margin)?;
+        normal = Some(seen);
+        let by_way = D::along(way, seen);
+        if gap <= margin * IMPACT_REACHED {
+            return (t > 0.0 || by_way > 0.0).then_some((t, seen));
+        }
+        if t >= 1.0 {
+            return None;
+        }
+        t = (t + (gap - margin * IMPACT_LEFT) / (by_way.max(0.0) + swings)).min(1.0);
+    }
+    normal.map(|seen| (t, seen))
 }
 
 /// A body's first meeting in a step with a followed body (or a followed body's with any other): the
@@ -229,10 +289,13 @@ fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
 }
 
 /// True when the body that went from `begun` to `ended` is followed by its time of impact: dynamic,
-/// and farther than [`Dim::follow_limit`] but not farther than [`Dim::follow_cap`] (card 9-59).
+/// its way and its [`swing`] together farther than [`Dim::follow_limit`] (card 9-71: a body whose
+/// corners move fast by turning is followed too), and its way not farther than [`Dim::follow_cap`]
+/// (card 9-59).
 fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
     let length = way_length(begun, ended);
-    ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
+    let moved = length + swing(begun, ended);
+    ended.kind() == BodyKind::Dynamic && moved > D::follow_limit() && length <= D::follow_cap()
 }
 
 /// The levers of the two bodies at the point where they meet (card 9-70): `None` where the
@@ -302,26 +365,29 @@ fn impact_with<D: Dim>(
     let theirs = other_ended.position() + other_begun.position() * -1.0;
     let way = mine + theirs * -1.0;
     let length = way.length_squared().sqrt();
-    let start = Placed::new(ended.shape(), begun.position(), ended.rotation());
-    let other = Placed::new(
-        other_ended.shape(),
-        other_begun.position(),
-        other_ended.rotation(),
-    );
+    let swings = swing(begun, ended) + swing(other_begun, other_ended);
+    let start = pose(begun, ended, begun.position(), 0.0);
+    let other = pose(other_begun, other_ended, other_begun.position(), 0.0);
     // A later round leaves a pair that was already inside each other where its search begins (it
     // would be held at its start and lose its whole way).
     let searched = if later {
         D::depth(&ended.placed(), &other_ended.placed()) > margin
             && D::depth(&start, &other) <= margin
     } else {
-        length > D::follow_limit()
+        length + swings > D::follow_limit()
     };
-    if !(searched && length > 0.0 && length <= 2.0 * D::follow_cap()) {
+    if !(searched && length + swings > 0.0 && length <= 2.0 * D::follow_cap()) {
         return None;
     }
-    let (at, normal) =
-        distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
-    (at < length).then_some((at / length, normal, slot))
+    // Card 9-71: a pair of which either body turned is searched with the turn; any other as before.
+    let (part, normal) = if swings > 0.0 {
+        part_to_impact((begun, ended), (other_begun, other_ended), margin)?
+    } else {
+        let (at, normal) =
+            distance_to_impact::<D>(&start, way * (1.0 / length), length, &other, margin)?;
+        (at / length, normal)
+    };
+    (part < 1.0).then_some((part, normal, slot))
 }
 
 /// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
@@ -1282,13 +1348,17 @@ impl<D: Dim> World<D> {
         true
     }
 
-    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it.
+    /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it,
+    /// turned back to its orientation there (card 9-71).
     fn hold_back(&mut self, index: usize) {
-        let start = self.slots[index].as_ref().map(|slot| slot.body.position());
-        if let (Some((fraction, _, _)), Some(start), Some(copy)) =
+        let start = self.slots[index]
+            .as_ref()
+            .map(|slot| (slot.body.position(), slot.body.rotation()));
+        if let (Some((fraction, _, _)), Some((position, rotation)), Some(copy)) =
             (self.held[index], start, self.scratch[index].as_mut())
         {
-            copy.retreat(start, fraction);
+            copy.retreat(position, fraction);
+            copy.turn_back(rotation, fraction);
         }
     }
 
@@ -2266,17 +2336,15 @@ mod tests {
         let normal = Vec2::new(0.0, 1.0);
         let mut body = lone_body(BodyKind::Dynamic);
         shove(&mut body, normal, -0.5, Some(lever));
-        assert_eq!(body.angular_velocity(), -1.0);
+        assert!((body.angular_velocity() + 1.0).abs() <= f32::EPSILON);
         assert_eq!(
             body.linear_velocity(),
             normal * (-0.5 * body.inverse_mass())
         );
         let mut wall = lone_body(BodyKind::Static);
         shove(&mut wall, normal, -0.5, Some(lever));
-        assert_eq!(
-            (wall.angular_velocity(), wall.linear_velocity()),
-            (0.0, Vec2::ZERO)
-        );
+        assert!(wall.angular_velocity().abs() <= 0.0);
+        assert_eq!(wall.linear_velocity(), Vec2::ZERO);
     }
 
     fn body_at(world: &mut World2, kind: BodyKind, x: f32, radius: f32) -> BodyHandle<D2> {

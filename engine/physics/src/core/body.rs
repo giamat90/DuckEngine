@@ -403,6 +403,12 @@ impl<D: Dim> Body<D> {
         self.position = start + (self.position + start * -1.0) * fraction;
     }
 
+    /// Turns the body back along the turn it made: to the orientation at `fraction` of the turn
+    /// from `start` to where it is (card 9-71). The spin is not changed.
+    pub(crate) fn turn_back(&mut self, start: D::Rot, fraction: f32) {
+        self.rotation = D::turned(start, self.rotation, fraction);
+    }
+
     /// Adds `amount` along `normal` to the linear velocity (card 9-63: the push that parts two
     /// bodies at their time of impact).
     pub(crate) fn push_along(&mut self, normal: D::Vec, amount: f32) {

@@ -226,6 +226,28 @@ impl Dim for D3 {
         velocity.dot(normal)
     }
 
+    fn turn(from: Quat, to: Quat) -> f32 {
+        if from == to {
+            return 0.0;
+        }
+        2.0 * base::dmath::acos(from.dot(to).abs().min(1.0))
+    }
+
+    fn turned(from: Quat, to: Quat, t: f32) -> Quat {
+        if from == to {
+            return to;
+        }
+        from.slerp(to, t).unwrap_or(to)
+    }
+
+    fn reach(shape: &Shape3) -> f32 {
+        shape::radius(shape)
+    }
+
+    fn gap_between(a: &Placed<Self>, b: &Placed<Self>, limit: f32) -> Option<(f32, Vec3)> {
+        narrowphase::gap_between(a, b, limit)
+    }
+
     fn meeting_point(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Vec3> {
         narrowphase::meeting_point(a, b, margin)
     }
