@@ -16,6 +16,14 @@ const DT: f32 = 1.0 / 60.0;
 const PIVOT_HEIGHT: f32 = 10.0;
 
 fn world_with(gravity: Vec3, sleep: SleepConfig) -> Result<World, PhysicsError> {
+    world_solving(gravity, sleep, SolverConfig::DEFAULT)
+}
+
+fn world_solving(
+    gravity: Vec3,
+    sleep: SleepConfig,
+    solver: SolverConfig,
+) -> Result<World, PhysicsError> {
     World::new(WorldConfig {
         max_bodies: 64,
         gravity,
@@ -24,7 +32,7 @@ fn world_with(gravity: Vec3, sleep: SleepConfig) -> Result<World, PhysicsError> 
         max_manifolds: 1024,
         max_joints: 32,
         speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
-        solver: SolverConfig::DEFAULT,
+        solver,
         sleep,
     })
 }
@@ -760,7 +768,13 @@ fn a_body_far_outside_its_limits_ends_at_the_nearest_limit() -> Result<(), Physi
 /// at `speed` with no gravity onto a static floor, the lower one 0.15 m above it after two and a
 /// half steps' way: the widest the joint opens over ten steps.
 fn joined_pair_landing(speed: f32) -> Result<f32, PhysicsError> {
-    let mut w = world(Vec3::ZERO)?;
+    let gaps = joined_pair_gaps(speed, SolverConfig::DEFAULT)?;
+    Ok(gaps.into_iter().fold(0.0, f32::max))
+}
+
+/// [`joined_pair_landing`] under `solver`: how far the joint is open after each of ten steps.
+fn joined_pair_gaps(speed: f32, solver: SolverConfig) -> Result<Vec<f32>, PhysicsError> {
+    let mut w = world_solving(Vec3::ZERO, SleepConfig::DISABLED, solver)?;
     let floor = Shape3::Box {
         half_extents: Vec3::new(5.0, 0.05, 5.0),
     };
@@ -776,15 +790,73 @@ fn joined_pair_landing(speed: f32) -> Result<f32, PhysicsError> {
         high,
         Joint3::Ball(BallJoint3::new(on_low, on_high)),
     )?;
-    let mut widest = 0.0_f32;
+    let mut gaps = Vec::with_capacity(10);
     for _ in 0..10 {
         w.step(DT)?;
         let (a, b) = (w.body(low)?, w.body(high)?);
         let gap = a.position() + a.rotation().rotate(on_low)
             - (b.position() + b.rotation().rotate(on_high));
-        widest = widest.max(gap.length());
+        gaps.push(gap.length());
     }
-    Ok(widest)
+    Ok(gaps)
+}
+
+#[test]
+fn a_ball_joint_landing_below_the_follow_limit_opens_by_its_softness_and_closes_again()
+-> Result<(), PhysicsError> {
+    // Card 9-76 (owner, 2026-12-03: document and pin). Below the follow limit the time of impact
+    // does not hold the pair, so the contact stops the lower ball within the step and the joint,
+    // a soft constraint whose stiffness is capped at a quarter of the sub-step rate (60 Hz at the
+    // default four sub-steps), catches the upper one over the following sub-steps: it opens 0.14 m
+    // at 30 m/s and 0.52 m at 59 m/s, and is shut to within a centimetre five steps after the hit.
+    for (speed, least, most) in [(30.0, 0.1, 0.2), (59.0, 0.4, 0.65)] {
+        let gaps = joined_pair_gaps(speed, SolverConfig::DEFAULT)?;
+        let widest = gaps.iter().copied().fold(0.0, f32::max);
+        assert!(
+            (least..most).contains(&widest),
+            "{speed} m/s: the joint opened {widest} m"
+        );
+    }
+    for speed in [10.0, 30.0, 59.0] {
+        let gaps = joined_pair_gaps(speed, SolverConfig::DEFAULT)?;
+        let later = gaps.get(7).copied().unwrap_or(f32::MAX);
+        assert!(later < 0.01, "{speed} m/s: still {later} m open");
+    }
+    Ok(())
+}
+
+#[test]
+fn more_sub_steps_hold_a_ball_joint_tighter_at_a_hard_impact() -> Result<(), PhysicsError> {
+    // Card 9-76: the same scene with only the sub-steps changed (the joint stiffness stays 60 Hz).
+    // At 59 m/s the joint opens 0.52 m with four sub-steps, 0.08 m with eight and 0.025 m with 16;
+    // the stiff-contact preset (eight sub-steps, two relax passes) holds it like eight.
+    let widest = |speed: f32, solver: SolverConfig| -> Result<f32, PhysicsError> {
+        Ok(joined_pair_gaps(speed, solver)?
+            .into_iter()
+            .fold(0.0, f32::max))
+    };
+    let with = |sub_steps| SolverConfig {
+        sub_steps,
+        ..SolverConfig::DEFAULT
+    };
+    for speed in [30.0, 45.0, 59.0] {
+        let (four, eight, sixteen) = (
+            widest(speed, with(4))?,
+            widest(speed, with(8))?,
+            widest(speed, with(16))?,
+        );
+        assert!(
+            sixteen < eight && eight < four / 2.0,
+            "{speed} m/s: {four}, {eight}, {sixteen}"
+        );
+        assert!(sixteen < 0.03, "{speed} m/s, 16 sub-steps: {sixteen}");
+        let preset = widest(speed, SolverConfig::STIFF_CONTACTS)?;
+        assert!(
+            preset < four / 2.0,
+            "{speed} m/s, preset: {preset} of {four}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -793,7 +865,7 @@ fn a_joined_pair_landing_faster_than_the_follow_limit_is_held_back_together()
     // Card 9-72 (owner, 2026-12-03: hold joined bodies together): the time of impact held back the
     // lower ball alone, so the joint opened by the 0.6 m its partner went on; at 80 to 1000 m/s it
     // now stays shut. Below the follow limit the joint solver alone gives way at the impact (0.14
-    // m at 30 m/s), which this card does not change.
+    // m at 30 m/s), which this card does not change (card 9-76 pins it).
     for speed in [80.0, 100.0, 175.0, 250.0, 1000.0] {
         let widest = joined_pair_landing(speed)?;
         assert!(widest < 0.01, "{speed} m/s: the joint opened {widest} m");
