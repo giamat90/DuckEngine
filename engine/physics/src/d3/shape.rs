@@ -85,9 +85,13 @@ pub(super) fn is_valid(shape: &Shape3) -> bool {
     }
 }
 
-/// The farthest any point of the shape is from its centre (card 9-71): the corner of its box at
-/// no turn, which holds every point of it.
+/// How far a turn about its centre can move a point of the shape's surface, per radian (card
+/// 9-71): zero for a sphere, which a turn leaves as it is; otherwise the corner of its box at no
+/// turn, which holds every point of it.
 pub(super) fn radius(shape: &Shape3) -> f32 {
+    if let Shape3::Sphere { .. } = shape {
+        return 0.0;
+    }
     let corner = reach(shape, Quat::IDENTITY);
     corner.dot(corner).sqrt()
 }

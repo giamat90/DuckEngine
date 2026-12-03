@@ -234,7 +234,8 @@ impl Dim for D3 {
     }
 
     fn turned(from: Quat, to: Quat, t: f32) -> Quat {
-        if from == to {
+        // A turn too small to measure keeps the end orientation, as the search did before.
+        if Self::turn(from, to) <= 0.0 {
             return to;
         }
         from.slerp(to, t).unwrap_or(to)

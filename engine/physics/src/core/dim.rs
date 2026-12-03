@@ -281,8 +281,9 @@ pub trait Dim: Sized {
         to
     }
 
-    /// The farthest any point of `shape` is from its centre, in metres (card 9-71: how far a turn
-    /// moves a point of it). The default is zero.
+    /// How far a turn of one radian about its centre can move a point of the surface of `shape`,
+    /// in metres (card 9-71): at most the farthest point from the centre, zero for a shape a turn
+    /// leaves as it is. The default is zero.
     #[must_use]
     fn reach(_shape: &Self::Shape) -> f32 {
         0.0

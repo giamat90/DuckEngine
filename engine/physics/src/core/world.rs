@@ -247,7 +247,9 @@ fn pose<D: Dim>(begun: &Body<D>, ended: &Body<D>, position: D::Vec, t: f32) -> P
 /// normal there; `None` when they do not meet. Both are moved by their way and turned as they go;
 /// conservative advancement, like [`distance_to_impact`], where the gap closes by the way along
 /// the normal and by the [`swing`] of both at most. A pair already within the margin where its
-/// search begins is left to its contact unless its way closes it.
+/// search begins is left to its contact unless its way closes it, and a search that does not come
+/// within the margin in its steps holds nothing (a turn can keep the gap from closing, so where it
+/// got to need not be near anything; independent review of card 9-71).
 fn part_to_impact<D: Dim>(
     (begun, ended): (&Body<D>, &Body<D>),
     (other_begun, other_ended): (&Body<D>, &Body<D>),
@@ -258,12 +260,10 @@ fn part_to_impact<D: Dim>(
     let swings = swing(begun, ended) + swing(other_begun, other_ended);
     let most = way.length_squared().sqrt() + swings;
     let mut t = 0.0_f32;
-    let mut normal = None;
     for _ in 0..IMPACT_STEPS {
         let moving = pose(begun, ended, begun.position() + way * t, t);
         let other = pose(other_begun, other_ended, other_begun.position(), t);
         let (gap, seen) = D::gap_between(&moving, &other, most * (1.0 - t) + margin)?;
-        normal = Some(seen);
         let by_way = D::along(way, seen);
         if gap <= margin * IMPACT_REACHED {
             return (t > 0.0 || by_way > 0.0).then_some((t, seen));
@@ -273,7 +273,7 @@ fn part_to_impact<D: Dim>(
         }
         t = (t + (gap - margin * IMPACT_LEFT) / (by_way.max(0.0) + swings)).min(1.0);
     }
-    normal.map(|seen| (t, seen))
+    None
 }
 
 /// A body's first meeting in a step with a followed body (or a followed body's with any other): the

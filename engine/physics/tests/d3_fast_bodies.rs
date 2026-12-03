@@ -1421,3 +1421,68 @@ fn a_rod_that_turns_its_tip_through_a_wall_faster_than_the_follow_limit_stays_ou
     }
     Ok(())
 }
+
+/// Card 9-71 (review): a body of `shape` that moves along x at 30 m/s and turns about y at
+/// `spin`, its lowest point `gap` above a wide static wall it never touches, with no gravity: how
+/// far it goes in 30 steps (15 m free).
+fn spinning_past_a_wall(shape: Shape3, low: f32, gap: f32, spin: f32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let wall = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -0.05, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(40.0, 0.05, 40.0),
+        },
+    );
+    w.create_body(&wall)?;
+    let mut body = BodyDesc::new(BodyKind::Dynamic, Vec3::new(-7.5, low + gap, 0.0), shape);
+    body.linear_velocity = Vec3::new(30.0, 0.0, 0.0);
+    body.angular_velocity = Vec3::new(0.0, spin, 0.0);
+    body.friction = 0.0;
+    let body = w.create_body(&body)?;
+    for _ in 0..30 {
+        w.step(DT)?;
+    }
+    Ok(w.body(body)?.position().x + 7.5)
+}
+
+#[test]
+fn a_spinning_body_that_passes_a_wall_without_touching_it_is_not_held_back()
+-> Result<(), PhysicsError> {
+    // Card 9-71, independent review: the search of a turning pair that ran out of rounds held the
+    // body where it got to, though it never came within the margin: a ball of radius 0.5 at 0.1 m
+    // above a wall at 170 rad/s went 9.16 m of 15, at 0.05 m 4.07 m.
+    let ball = Shape3::Sphere { radius: 0.5 };
+    let cube = Shape3::Box {
+        half_extents: Vec3::new(0.3, 0.3, 0.3),
+    };
+    for (shape, low) in [(ball, 0.5), (cube, 0.3)] {
+        for gap in [0.05, 0.1, 0.2] {
+            for spin in [120.0, 170.0] {
+                let went = spinning_past_a_wall(shape, low, gap, spin)?;
+                assert!(
+                    (went - 15.0).abs() < 0.01,
+                    "{shape:?} {gap} {spin}: went {went} m"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_moves_no_point_of_a_sphere_and_the_corner_of_a_box_by_its_distance_from_the_centre() {
+    // Card 9-71: the swing of a body is its turn times this reach.
+    assert!(D3::reach(&Shape3::Sphere { radius: 0.5 }) <= 0.0);
+    let corner = D3::reach(&cube(0.3));
+    assert!((corner - 0.3 * 3.0_f32.sqrt()).abs() < 1e-6, "{corner}");
+}
+
+#[test]
+fn a_turn_too_small_to_measure_keeps_the_end_orientation_exactly() {
+    // Card 9-71 (review): 1e-4 rad is below what the angle of two quaternions resolves, so the
+    // search keeps the end orientation, as before the card, instead of the start one.
+    let end = Quat::from_axis_angle(Vec3::Z, 1.0e-4).unwrap_or(Quat::IDENTITY);
+    assert!(D3::turn(Quat::IDENTITY, end) <= 0.0);
+    assert_eq!(D3::turned(Quat::IDENTITY, end, 0.0), end);
+}
