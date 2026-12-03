@@ -6,6 +6,7 @@
 //! Rule kept from physics.md section 4: specialise rather than branch on the dimension; there is no
 //! `if D == 2` anywhere in the core.
 
+use super::body::Body;
 use super::bounds::Bounds;
 use super::error::PhysicsError;
 use super::hash::{HashBits, StateHasher};
@@ -14,6 +15,27 @@ use super::solver::ContactSolver;
 use base::math::{Vec2, Vec3};
 use std::fmt::Debug;
 use std::ops::{Add, Mul};
+
+/// How a push at a point turns a body ([`Dim::lever`], card 9-70): `r` is the way from the body's
+/// centre to the point, `n` the unit normal of the push and `I` the body's inertia in the world.
+pub struct Lever<D: Dim> {
+    /// The change of angular velocity per unit of push: `I⁻¹ (r × n)`; zero for a body that
+    /// cannot turn.
+    pub turn: D::Ang,
+    /// The speed along `n` that this change of turn gives the point per unit of push:
+    /// `(r × n) · I⁻¹ (r × n)`, never below zero.
+    pub reach: f32,
+    /// The speed along `n` that the body's present turn gives the point: `n · (ω × r)`.
+    pub spin_speed: f32,
+}
+
+impl<D: Dim> Clone for Lever<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: Dim> Copy for Lever<D> {}
 
 /// A number-like value the world stores: it can be zero (`Default`), checked for finiteness and
 /// hashed.
@@ -241,6 +263,52 @@ pub trait Dim: Sized {
     #[must_use]
     fn depth(_a: &Placed<Self>, _b: &Placed<Self>) -> f32 {
         0.0
+    }
+
+    /// How far, in radians, a body turned from `from` to `to`, along the shorter arc (card 9-71: a
+    /// body that turns more than half a turn in a step is searched along the shorter arc). The
+    /// default is zero: the search keeps the orientation the body ends the step with.
+    #[must_use]
+    fn turn(_from: Self::Rot, _to: Self::Rot) -> f32 {
+        0.0
+    }
+
+    /// The orientation at the part `t` (0 to 1) of the turn from `from` to `to`, at an even rate
+    /// along the shorter arc (card 9-71); exactly `to` when the two are the same. The default is
+    /// `to`.
+    #[must_use]
+    fn turned(_from: Self::Rot, to: Self::Rot, _t: f32) -> Self::Rot {
+        to
+    }
+
+    /// How far a turn of one radian about its centre can move a point of the surface of `shape`,
+    /// in metres (card 9-71): at most the farthest point from the centre, zero for a shape a turn
+    /// leaves as it is. The default is zero.
+    #[must_use]
+    fn reach(_shape: &Self::Shape) -> f32 {
+        0.0
+    }
+
+    /// How far apart the two placed shapes are when they are within `limit` of each other, and the
+    /// normal (from `a` to `b`), whichever way they move: [`Dim::gap_ahead`] without the heading
+    /// (card 9-71: a turn can close a gap the way does not). The default finds nothing.
+    fn gap_between(_a: &Placed<Self>, _b: &Placed<Self>, _limit: f32) -> Option<(f32, Self::Vec)> {
+        None
+    }
+
+    /// Where two placed shapes within `margin` of each other touch: the middle of the points of
+    /// their contact (card 9-70: where the time of impact pushes two bodies apart). The default is
+    /// none: the push acts on linear velocity only.
+    #[must_use]
+    fn meeting_point(_a: &Placed<Self>, _b: &Placed<Self>, _margin: f32) -> Option<Self::Vec> {
+        None
+    }
+
+    /// How a push along the unit vector `normal` at the world point `point` turns `body` (card
+    /// 9-70). The default is none: a dimension without it pushes linear velocity only.
+    #[must_use]
+    fn lever(_body: &Body<Self>, _point: Self::Vec, _normal: Self::Vec) -> Option<Lever<Self>> {
+        None
     }
 
     /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.

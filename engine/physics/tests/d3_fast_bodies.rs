@@ -4,10 +4,10 @@
 //! only up to a bound, and a thin plate that lands fast stops on a thick floor instead of passing it.
 
 use base::math::{Quat, Vec3};
-use physics::core::PhysicsError;
+use physics::core::{Dim, PhysicsError};
 use physics::d3::{
-    BodyDesc, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN, Hull,
-    STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, World, WorldConfig,
+    BodyDesc, BodyHandle, BodyKind, D3, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
+    Hull, STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, World, WorldConfig,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -983,7 +983,7 @@ fn a_caught_hit_slower_than_the_restitution_threshold_does_not_bounce() -> Resul
 
 /// The speeds along y of a light ball that falls on a heavy plate rising to a ledge, after the step
 /// in which the plate meets the ledge first and the ball meets the plate, and the energy of the two
-/// before and after.
+/// (of motion and of turn) before and after.
 fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), PhysicsError> {
     let mut world = world(Vec3::ZERO)?;
     let mut ledge = BodyDesc::new(
@@ -1017,7 +1017,13 @@ fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), Ph
         [ball, plate].iter().try_fold(0.0, |sum, &handle| {
             let body = world.body(handle)?;
             let speed = body.linear_velocity();
-            Ok(sum + 0.5 * speed.dot(speed) / body.inverse_mass())
+            let principal = body.rotation() * body.inertia_frame();
+            let local = principal.conjugate().rotate(body.angular_velocity());
+            let inverse = body.inverse_inertia();
+            let turn = local.x * local.x / inverse.x
+                + local.y * local.y / inverse.y
+                + local.z * local.z / inverse.z;
+            Ok(sum + 0.5 * (speed.dot(speed) / body.inverse_mass() + turn))
         })
     };
     let before = energy(&world)?;
@@ -1032,12 +1038,19 @@ fn ball_on_a_plate_under_a_ledge(height: f32) -> Result<(f32, f32, f32, f32), Ph
 fn a_body_whose_first_hit_is_another_body_takes_the_push_of_what_met_it_and_no_energy_is_added()
 -> Result<(), PhysicsError> {
     // Card 9-63: the plate meets the ledge first, the ball meets the plate; each meeting is one
-    // push on both bodies, so the energy of a fully elastic step stays what it was.
+    // push on both bodies, so the energy of a fully elastic step stays what it was. Card 9-70: the
+    // ledge meets the plate 0.85 m off its centre, so the push turns the plate, which leaves
+    // still rising at 35.2 m/s (it went back down at the push along the normal alone); one push of
+    // the ledge alone, closed form: 100 - 2 * 100 / (1 / 0.4 + 0.85 * 0.85 * 7.48) / 0.4 = 36.7.
+    // The energy, now with the turn, is kept to five digits.
     for k in 0..6_u8 {
         let (ball_v, plate_v, before, after) =
             ball_on_a_plate_under_a_ledge(1.5 + 0.05 * f32::from(k))?;
         assert!(ball_v > 250.0, "start {k}: the ball left at {ball_v} m/s");
-        assert!(plate_v < 0.0, "start {k}: the plate left at {plate_v} m/s");
+        assert!(
+            (30.0..40.0).contains(&plate_v),
+            "start {k}: the plate left at {plate_v} m/s"
+        );
         assert!(
             after <= before * 1.001,
             "start {k}: the energy went from {before} to {after}"
@@ -1268,4 +1281,213 @@ fn two_cubes_that_overlap_and_move_together_keep_their_way_when_another_body_is_
         assert!(went > 0.9 * speed * DT, "{speed}: went {went}");
     }
     Ok(())
+}
+
+/// The angular momentum of a body about the origin, of its motion and of its turn.
+fn angular_momentum(w: &World, handle: BodyHandle) -> Result<Vec3, PhysicsError> {
+    let body = w.body(handle)?;
+    let of_motion = body.position().cross(body.linear_velocity()) * body.mass();
+    let principal = body.rotation() * body.inertia_frame();
+    let local = principal.conjugate().rotate(body.angular_velocity());
+    let inverse = body.inverse_inertia();
+    let of_turn = Vec3::new(
+        local.x / inverse.x,
+        local.y / inverse.y,
+        local.z / inverse.z,
+    );
+    Ok(of_motion + principal.rotate(of_turn))
+}
+
+/// Card 9-70: a cube of half side 0.1 flies along x at `speed` at a free unit cube at rest, 0.3 m
+/// above its centre, with no gravity and the given restitution, and meets it in the second step:
+/// the unit cube's spin about z over the speed, and the total angular momentum about z after four
+/// steps over the one before. `shot_first` makes the shot first, so it comes first in the pair.
+fn off_centre_hit(
+    speed: f32,
+    restitution: f32,
+    shot_first: bool,
+) -> Result<(f32, f32), PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let mut target = BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, cube(0.5));
+    target.restitution = restitution;
+    let start = Vec3::new(-0.6 - speed * DT * 1.5, 0.3, 0.0);
+    let mut shot = BodyDesc::new(BodyKind::Dynamic, start, cube(0.1));
+    shot.restitution = restitution;
+    shot.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+    let (target, shot) = if shot_first {
+        let shot = w.create_body(&shot)?;
+        (w.create_body(&target)?, shot)
+    } else {
+        (w.create_body(&target)?, w.create_body(&shot)?)
+    };
+    let before = angular_momentum(&w, target)?.z + angular_momentum(&w, shot)?.z;
+    for _ in 0..4 {
+        w.step(DT)?;
+    }
+    let after = angular_momentum(&w, target)?.z + angular_momentum(&w, shot)?.z;
+    Ok((w.body(target)?.angular_velocity().z / speed, after / before))
+}
+
+#[test]
+fn a_fast_off_centre_hit_turns_the_body_it_hits_and_keeps_the_angular_momentum()
+-> Result<(), PhysicsError> {
+    // Card 9-70: the time of impact (from 60 m/s at 60 steps a second) parted the two along the
+    // normal only, so the hit body did not turn and the angular momentum was lost (kept: 0.008 at
+    // restitution 0) or turned round (-0.984 at restitution 1). The closed form of one push at
+    // the point, from the masses (unit cube 1 kg, inverse inertia 6 per kg m2; shot 0.008 kg) and
+    // the arm of 0.3 m: the push is (1 + e) v / (1 / 0.008 + 1 + 0.3 * 0.3 * 6) and turns the unit
+    // cube by -1.8 rad/s per unit of push. (The contact solver, below 60 m/s, turns it 4 to 6%
+    // less and keeps 92 to 99% of the angular momentum.)
+    for restitution in [0.0, 0.5, 1.0] {
+        let wanted = -(1.0 + restitution) * 1.8 / (1.0 / 0.008 + 1.0 + 0.54);
+        let cases = [false, true]
+            .into_iter()
+            .flat_map(|first| [61.0, 70.0, 100.0, 150.0, 175.0].map(|speed| (first, speed)));
+        for (shot_first, speed) in cases {
+            let (spin, kept) = off_centre_hit(speed, restitution, shot_first)?;
+            let case = format!("e {restitution}, {speed} m/s, shot first {shot_first}");
+            assert!(
+                (spin - wanted).abs() <= 0.001 * wanted.abs(),
+                "{case}: spin {spin}, wanted {wanted}"
+            );
+            assert!((kept - 1.0).abs() <= 0.001, "{case}: kept {kept}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_lever_of_a_spinning_unit_cube_at_a_point_of_its_face() -> Result<(), PhysicsError> {
+    // Card 9-70: arm r = (-0.5, 0.3, 0), normal n = x, inverse inertia 6 per kg m2 (1 kg), spin
+    // 2 rad/s about z: r x n = (0, 0, -0.3), so the turn is (0, 0, -1.8), the reach 0.3 * 1.8 and
+    // the point moves along n at (w x r) . n = -0.3 * 2.
+    let mut w = world(Vec3::ZERO)?;
+    let mut desc = BodyDesc::new(BodyKind::Dynamic, Vec3::new(1.0, 2.0, 3.0), cube(0.5));
+    desc.angular_velocity = Vec3::new(0.0, 0.0, 2.0);
+    let handle = w.create_body(&desc)?;
+    let point = Vec3::new(0.5, 2.3, 3.0);
+    let lever = D3::lever(w.body(handle)?, point, Vec3::new(1.0, 0.0, 0.0));
+    let lever = lever.ok_or(PhysicsError::Diverged)?;
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-5;
+    assert!(near(lever.turn.z, -1.8) && near(lever.turn.x, 0.0) && near(lever.turn.y, 0.0));
+    assert!(near(lever.reach, 0.54), "{}", lever.reach);
+    assert!(near(lever.spin_speed, -0.6), "{}", lever.spin_speed);
+    Ok(())
+}
+
+/// Card 9-71: a rod of half size (1, 0.02, 0.2), lying along x at height 1.5 and turning about z
+/// at `spin`, with no gravity, over a static wall of half size (2, 0.05, 2) at height 0.75 that
+/// its tip sweeps through: the deepest the two go into each other after each of `steps` steps.
+fn spinning_rod_over_a_wall(spin: f32, steps: u32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let wall = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, 0.75, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.05, 2.0),
+        },
+    );
+    let wall = w.create_body(&wall)?;
+    let mut rod = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 1.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(1.0, 0.02, 0.2),
+        },
+    );
+    rod.angular_velocity = Vec3::new(0.0, 0.0, spin);
+    let rod = w.create_body(&rod)?;
+    let mut deepest = 0.0_f32;
+    for _ in 0..steps {
+        w.step(DT)?;
+        let depth = D3::depth(&w.body(rod)?.placed(), &w.body(wall)?.placed());
+        deepest = deepest.max(depth);
+    }
+    Ok(deepest)
+}
+
+#[test]
+fn a_rod_that_turns_its_tip_through_a_wall_faster_than_the_follow_limit_stays_out_of_it()
+-> Result<(), PhysicsError> {
+    // Card 9-71: the time of impact searched each path with the orientation of the end of the
+    // step, so a rod whose tip swept through the wall in one step went 0.27 to 0.30 m into it (90
+    // to 180 rad/s). It now turns the bodies along the search and follows a body whose corners
+    // move more than the follow limit by turning (from about 60 rad/s here): 0 m. Below that the
+    // rod is left to its contacts, which do not reach ahead of a turn (0.11 to 0.27 m at 20 to 60
+    // rad/s, before and after this card; a known limit).
+    for spin in [90.0, 120.0, 150.0, 180.0] {
+        let deepest = spinning_rod_over_a_wall(spin, 20)?;
+        assert!(deepest < 0.01, "{spin} rad/s: {deepest} m into the wall");
+    }
+    Ok(())
+}
+
+/// Card 9-71 (review): a body of `shape` that moves along x at 30 m/s and turns about y at
+/// `spin`, its lowest point `gap` above a wide static wall it never touches, with no gravity: how
+/// far it goes in 30 steps (15 m free).
+fn spinning_past_a_wall(
+    shape: &Shape3,
+    low: f32,
+    gap: f32,
+    spin: f32,
+) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let wall = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -0.05, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(40.0, 0.05, 40.0),
+        },
+    );
+    w.create_body(&wall)?;
+    let mut body = BodyDesc::new(BodyKind::Dynamic, Vec3::new(-7.5, low + gap, 0.0), *shape);
+    body.linear_velocity = Vec3::new(30.0, 0.0, 0.0);
+    body.angular_velocity = Vec3::new(0.0, spin, 0.0);
+    body.friction = 0.0;
+    let body = w.create_body(&body)?;
+    for _ in 0..30 {
+        w.step(DT)?;
+    }
+    Ok(w.body(body)?.position().x + 7.5)
+}
+
+#[test]
+fn a_spinning_body_that_passes_a_wall_without_touching_it_is_not_held_back()
+-> Result<(), PhysicsError> {
+    // Card 9-71, independent review: the search of a turning pair that ran out of rounds held the
+    // body where it got to, though it never came within the margin: a ball of radius 0.5 at 0.1 m
+    // above a wall at 170 rad/s went 9.16 m of 15, at 0.05 m 4.07 m.
+    let ball = Shape3::Sphere { radius: 0.5 };
+    let cube = Shape3::Box {
+        half_extents: Vec3::new(0.3, 0.3, 0.3),
+    };
+    let cases = [(ball, 0.5), (cube, 0.3)]
+        .into_iter()
+        .flat_map(|(shape, low)| [0.05, 0.1, 0.2].map(|gap| (shape, low, gap)))
+        .flat_map(|(shape, low, gap)| [120.0, 170.0].map(|spin| (shape, low, gap, spin)));
+    for (shape, low, gap, spin) in cases {
+        let went = spinning_past_a_wall(&shape, low, gap, spin)?;
+        assert!(
+            (went - 15.0).abs() < 0.01,
+            "{shape:?} {gap} {spin}: went {went} m"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_moves_no_point_of_a_sphere_and_the_corner_of_a_box_by_its_distance_from_the_centre() {
+    // Card 9-71: the swing of a body is its turn times this reach.
+    assert!(D3::reach(&Shape3::Sphere { radius: 0.5 }) <= 0.0);
+    let corner = D3::reach(&cube(0.3));
+    assert!((corner - 0.3 * 3.0_f32.sqrt()).abs() < 1e-6, "{corner}");
+}
+
+#[test]
+fn a_turn_too_small_to_measure_keeps_the_end_orientation_exactly() {
+    // Card 9-71 (review): 1e-4 rad is below what the angle of two quaternions resolves, so the
+    // search keeps the end orientation, as before the card, instead of the start one.
+    let end = Quat::from_axis_angle(Vec3::Z, 1.0e-4).unwrap_or(Quat::IDENTITY);
+    assert!(D3::turn(Quat::IDENTITY, end) <= 0.0);
+    assert_eq!(D3::turned(Quat::IDENTITY, end, 0.0), end);
 }
