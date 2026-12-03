@@ -6,12 +6,14 @@
 //! plus the relative motion of the two anchors since the start of the step (the translation of both
 //! bodies and the rotation of the anchors by the turn each body made).
 
+use super::block::{Column, Square, Three, face_inverse, pair_inverse, solve_contacts};
 use super::body::SolverBody;
 use super::warm::{CachedManifold, CachedPoint};
 use crate::core::BodyHandle;
 use crate::core::soft::{LoadScaling, Softness, Sweep, inverse_or_zero};
 use crate::d3::{ContactPoint3, D3, MAX_MANIFOLD_POINTS, Manifold3};
 use base::math::Vec3;
+use std::array::from_fn;
 
 /// `1 / sqrt(3)`: a normal with a component at least this large in x is turned away from the x axis
 /// to find a first tangent, so that the tangent is never nearly zero.
@@ -115,6 +117,12 @@ pub(super) struct Impulse {
 /// The impulses of the points of one constraint.
 pub(super) type Impulses = [Impulse; MAX_MANIFOLD_POINTS];
 
+/// A contact of two points is solved together through the inverse of its 2x2 coupling.
+const PAIR: usize = 2;
+
+/// A contact of three or more points spans a face, solved together through its pseudo-inverse.
+const FACE: usize = 3;
+
 impl Point {
     fn new(source: &ContactPoint3, frame: &Frame, setup: &Setup) -> Self {
         let [body_a, body_b] = setup.bodies;
@@ -185,11 +193,21 @@ pub(super) struct Ends<'a> {
 
 impl Ends<'_> {
     /// The velocity of the second body's point relative to the first body's point.
+    ///
+    /// PERF: `#[inline]` because card 9-77 added callers: without it a step of the benchmark
+    /// pyramid (`tools_physics3d_bench icount-workload --layers 20`) took about 15% longer with
+    /// `block_contacts` off (one machine).
+    #[inline]
     fn relative_velocity(&self, point: &Point) -> Vec3 {
         self.b.velocity_at(point.anchor_b) - self.a.velocity_at(point.anchor_a)
     }
 
     /// Pushes the second body by `impulse` and the first by the opposite.
+    ///
+    /// PERF: `#[inline]` because card 9-77 added callers: without it a step of the benchmark
+    /// pyramid (`tools_physics3d_bench icount-workload --layers 20`) took about 15% longer with
+    /// `block_contacts` off (one machine).
+    #[inline]
     fn push_apart(&mut self, point: &Point, impulse: Vec3) {
         self.a.push(point.anchor_a, -impulse);
         self.b.push(point.anchor_b, impulse);
@@ -221,6 +239,17 @@ impl<'a> Pass<'a> {
     /// Runs the pass on one constraint and its two bodies.
     pub(super) fn apply(self, constraint: &mut Constraint, ends: &mut Ends) {
         self.apply_to(&constraint.shape, &mut constraint.impulses, ends);
+    }
+
+    /// Runs the pass on one constraint and its two bodies with the normal impulses of its points
+    /// solved together (card 9-77, [`crate::SolverConfig::block_contacts`]).
+    pub(super) fn apply_blocked(self, constraint: &mut Constraint, ends: &mut Ends, block: &Block) {
+        let (shape, impulses) = (&constraint.shape, &mut constraint.impulses);
+        match self {
+            Self::WarmStart => shape.warm_start(impulses, ends),
+            Self::Solve(sweep) => shape.solve_blocked(impulses, ends, sweep, block),
+            Self::Restitute(sweep) => shape.restitute_blocked(impulses, ends, sweep, block),
+        }
     }
 
     /// Runs the pass on the shape of a constraint and its impulses (the staged solve keeps the
@@ -553,6 +582,236 @@ impl Shape {
             ends.push_apart(point, self.normal * applied);
         }
     }
+}
+
+/// What the normal impulses of the points of a constraint are solved together with (card 9-77):
+/// the matrix that couples them and its pseudo-inverse. A constraint of fewer than two points, or
+/// whose points are on one line or act alike, has none (`solvable` is false) and is solved point
+/// by point.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Block {
+    coupling: Square,
+    inverse: Square,
+    solvable: bool,
+}
+
+impl Constraint {
+    /// The block of this constraint between its two ends as they are at the start of the step.
+    pub(super) fn block(&self, ends: [&SolverBody; 2]) -> Block {
+        let shape = &self.shape;
+        let coupling = shape.coupling(ends);
+        let inverse = match shape.count {
+            PAIR => pair_inverse(&coupling),
+            FACE..=MAX_MANIFOLD_POINTS => shape.face_inverse(ends),
+            _ => None,
+        };
+        inverse.map_or_else(Block::default, |inverse| Block {
+            coupling,
+            inverse,
+            solvable: true,
+        })
+    }
+}
+
+impl Shape {
+    /// The soft solve with the normal of the points solved together; point by point when that
+    /// does not apply.
+    fn solve_blocked(
+        &self,
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+        sweep: &Sweep,
+        block: &Block,
+    ) {
+        self.solve_friction(impulses, ends);
+        // A constraint with no block skips the work of the block solve.
+        if !block.solvable || !self.normal_block(impulses, ends, sweep, block) {
+            self.solve_normal(impulses, ends, sweep);
+        }
+    }
+
+    /// The bounce of the points together; point by point when that does not apply.
+    fn restitute_blocked(
+        &self,
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+        sweep: &Sweep,
+        block: &Block,
+    ) {
+        if !block.solvable || !self.restitute_block(impulses, ends, sweep, block) {
+            self.restitute(impulses, ends, sweep);
+        }
+    }
+
+    /// The coupling of the normal impulses of the points: entry `(i, j)` is the speed along the
+    /// normal at point `i` that a unit impulse at point `j` makes.
+    fn coupling(&self, [body_a, body_b]: [&SolverBody; 2]) -> Square {
+        let normal = self.normal;
+        let live = |index: usize| self.points.get(index).filter(|_| index < self.count);
+        let between = |first: &Point, second: &Point| {
+            let (a1, a2) = (first.anchor_a.cross(normal), second.anchor_a.cross(normal));
+            let (b1, b2) = (first.anchor_b.cross(normal), second.anchor_b.cross(normal));
+            body_a.inv_mass
+                + body_b.inv_mass
+                + a1.dot(body_a.inv_inertia * a2)
+                + b1.dot(body_b.inv_inertia * b2)
+        };
+        from_fn(|i| from_fn(|j| live(i).zip(live(j)).map_or(0.0, |(p, q)| between(p, q))))
+    }
+
+    /// The pseudo-inverse of the coupling of three or four points that are not on one line, in
+    /// closed form: a face couples its points through one push and two tilts, `K = Phi Q Phi^T`
+    /// with a row `(1, t1, t2)` of `Phi` per point (`t` the turn of the first body's anchor about
+    /// the normal, in the tangents) and the 3x3 `Q` of the two bodies; `None` when the points are
+    /// on one line or `Q` is singular.
+    fn face_inverse(&self, [body_a, body_b]: [&SolverBody; 2]) -> Option<Square> {
+        let [e1, e2] = self.tangents;
+        let normal = self.normal;
+        let mut phi = [[0.0; 3]; MAX_MANIFOLD_POINTS];
+        for (row, point) in phi.iter_mut().zip(&self.points).take(self.count) {
+            let turn = point.anchor_a.cross(normal);
+            *row = [1.0, turn.dot(e1), turn.dot(e2)];
+        }
+        let first = self.points.first()?;
+        let offset = (first.anchor_b - first.anchor_a).cross(normal);
+        let pulled = body_b.inv_inertia * offset;
+        let both = |x: Vec3, y: Vec3| x.dot(body_a.inv_inertia * y) + x.dot(body_b.inv_inertia * y);
+        let q: Three = [
+            [
+                body_a.inv_mass + body_b.inv_mass + offset.dot(pulled),
+                pulled.dot(e1),
+                pulled.dot(e2),
+            ],
+            [pulled.dot(e1), both(e1, e1), both(e1, e2)],
+            [pulled.dot(e2), both(e2, e1), both(e2, e2)],
+        ];
+        face_inverse(&phi, &q)
+    }
+
+    /// The normal solve of all the points together; `false`, with nothing changed, when the
+    /// constraint has no block, its points are not all in the same soft regime (some apart, some
+    /// in touch) or no set of active points fits (rounding).
+    fn normal_block(
+        &self,
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+        sweep: &Sweep,
+        block: &Block,
+    ) -> bool {
+        let Some((error, (mass_scale, impulse_scale))) = self.normal_errors(ends, sweep) else {
+            return false;
+        };
+        // The soft solve of one point, `x = m (-mass_scale (v + bias)) + (1 - impulse_scale) x0`,
+        // for all the points at once: `K x / mass_scale + c = 0` with this `c`.
+        let pushed = times(&block.coupling, impulses, self.count);
+        let leak = (impulse_scale - 1.0) / mass_scale;
+        let c: Column = from_fn(|i| error[i] + leak * pushed[i]);
+        self.apply_solved(block, (&c, mass_scale), impulses, ends)
+    }
+
+    /// The speed along the normal plus the bias of every point, and the soft terms they share;
+    /// `None` when the points do not all share them.
+    fn normal_errors(&self, ends: &Ends, sweep: &Sweep) -> Option<(Column, (f32, f32))> {
+        let mut error = [0.0; MAX_MANIFOLD_POINTS];
+        let mut terms = [(0.0, 0.0); MAX_MANIFOLD_POINTS];
+        for ((slot, term), point) in error
+            .iter_mut()
+            .zip(&mut terms)
+            .zip(&self.points)
+            .take(self.count)
+        {
+            let moved = (ends.b.shift - ends.a.shift)
+                + (ends.b.turn.rotate(point.anchor_b) - ends.a.turn.rotate(point.anchor_a));
+            let separation = moved.dot(self.normal) + point.base_separation;
+            let (bias, mass_scale, impulse_scale) = sweep.terms(separation, &self.softness);
+            *slot = self.normal.dot(ends.relative_velocity(point)) + bias;
+            *term = (mass_scale, impulse_scale);
+        }
+        let first = terms[0];
+        let shared = terms.iter().take(self.count).all(|&term| term == first);
+        shared.then_some((error, first))
+    }
+
+    /// The bounce of all the points together, when every point bounces; `false`, with nothing
+    /// changed, otherwise or when no set of active points fits.
+    fn restitute_block(
+        &self,
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+        sweep: &Sweep,
+        block: &Block,
+    ) -> bool {
+        let approach = -sweep.restitution_threshold;
+        let every = self
+            .points
+            .iter()
+            .zip(impulses.iter())
+            .take(self.count)
+            .all(|(point, impulse)| {
+                point.relative_velocity <= approach && impulse.max_normal != 0.0
+            });
+        if self.restitution == 0.0 || !every {
+            return false;
+        }
+        let pushed = times(&block.coupling, impulses, self.count);
+        let mut c = [0.0; MAX_MANIFOLD_POINTS];
+        for ((slot, point), push) in c.iter_mut().zip(&self.points).zip(pushed).take(self.count) {
+            *slot = self.normal.dot(ends.relative_velocity(point))
+                + self.restitution * point.relative_velocity
+                - push;
+        }
+        self.apply_solved(block, (&c, 1.0), impulses, ends)
+    }
+
+    /// Solves the contact problem of `c` at `scale` and applies the totals; `false`, with nothing
+    /// changed, when no set of active points fits.
+    fn apply_solved(
+        &self,
+        block: &Block,
+        (c, scale): (&Column, f32),
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+    ) -> bool {
+        let solved = solve_contacts(&block.coupling, &block.inverse, self.count, c, scale);
+        if let Some(totals) = solved {
+            self.apply_totals(&totals, impulses, ends);
+        }
+        solved.is_some()
+    }
+
+    /// Sets the normal impulses of the points to `totals` and pushes the bodies by the change.
+    fn apply_totals(
+        &self,
+        totals: &[f32; MAX_MANIFOLD_POINTS],
+        impulses: &mut Impulses,
+        ends: &mut Ends,
+    ) {
+        for ((point, accumulated), total) in self
+            .points
+            .iter()
+            .zip(impulses.iter_mut())
+            .zip(totals)
+            .take(self.count)
+        {
+            let applied = accumulated.accumulate(*total - accumulated.normal);
+            ends.push_apart(point, self.normal * applied);
+        }
+    }
+}
+
+/// `K` times the normal impulses of the first `n` points.
+fn times(k: &Square, impulses: &Impulses, n: usize) -> [f32; MAX_MANIFOLD_POINTS] {
+    let mut out = [0.0; MAX_MANIFOLD_POINTS];
+    for (slot, row) in out.iter_mut().zip(k).take(n) {
+        *slot = row
+            .iter()
+            .zip(impulses)
+            .take(n)
+            .fold(0.0_f32, |sum, (entry, impulse)| {
+                sum + entry * impulse.normal
+            });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1113,5 +1372,164 @@ mod tests {
         let before = contact.softness();
         contact.scale_by_load(&load_scaling(), 0.0, false);
         assert_eq!(contact.softness(), before);
+    }
+
+    /// A unit cube (inverse mass 1, inverse inertia 6) resting on a body that cannot move,
+    /// touching it at `corners` (x, z) of its bottom face and closing at `closing` m/s, with its
+    /// block; the cube is the second body.
+    fn cube_face(
+        corners: &[(f32, f32)],
+        closing: f32,
+        restitution: f32,
+    ) -> (Constraint, Block, SolverBody, SolverBody) {
+        let floor = SolverBody::at_rest();
+        let mut cube = SolverBody::at_rest();
+        cube.inv_mass = 1.0;
+        cube.inv_inertia = base::math::Mat3::from_scale(Vec3::new(6.0, 6.0, 6.0));
+        cube.velocity = Vec3::new(0.0, -closing, 0.0);
+        let points: Vec<ContactPoint3> = corners
+            .iter()
+            .map(|&(x, z)| ContactPoint3 {
+                point: Vec3::new(x, 0.0, z),
+                separation: 0.0,
+            })
+            .collect();
+        let setup = Setup {
+            bodies: [&floor, &cube],
+            centres: [Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0)],
+            surface: Surface {
+                friction: 0.0,
+                restitution,
+            },
+            softness: Softness::new(30.0, 10.0, H),
+        };
+        let link = Link {
+            first: handle(0),
+            second: handle(1),
+            a: 0,
+            b: 1,
+        };
+        let constraint = Constraint::new(link, &Manifold3::new(Vec3::Y, &points), &setup);
+        let block = constraint.block([&floor, &cube]);
+        (constraint, block, floor, cube)
+    }
+
+    const CORNERS: [(f32, f32); 4] = [(0.5, 0.5), (0.5, -0.5), (-0.5, 0.5), (-0.5, -0.5)];
+
+    fn normals(constraint: &Constraint) -> Vec<f32> {
+        constraint
+            .impulses
+            .iter()
+            .take(constraint.shape.count)
+            .map(|impulse| impulse.normal)
+            .collect()
+    }
+
+    #[test]
+    fn a_blocked_solve_pushes_the_corners_of_a_flat_face_alike_and_turns_nothing() {
+        let (mut blocked, block, mut floor, mut cube) = cube_face(&CORNERS, 2.0, 0.0);
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut blocked, &mut ends, &block);
+        let pushed = normals(&blocked);
+        assert!(pushed.iter().all(|&normal| normal > 0.0), "{pushed:?}");
+        assert!(
+            pushed
+                .iter()
+                .all(|normal| normal.to_bits() == pushed[0].to_bits()),
+            "{pushed:?}"
+        );
+        assert_eq!(cube.spin, Vec3::ZERO);
+        // Point by point, the corners take different shares and the cube turns.
+        let (mut plain, _, mut floor, mut cube) = cube_face(&CORNERS, 2.0, 0.0);
+        solve_once(&mut plain, &mut floor, &mut cube, true);
+        let shares = normals(&plain);
+        assert!(
+            shares.iter().any(|&normal| !near(normal, shares[0])),
+            "{shares:?}"
+        );
+        assert!(cube.spin.length() > 0.01, "{:?}", cube.spin);
+    }
+
+    #[test]
+    fn a_blocked_solve_of_two_points_pushes_them_alike() {
+        let (mut blocked, block, mut floor, mut cube) =
+            cube_face(&[(0.5, 0.0), (-0.5, 0.0)], 2.0, 0.0);
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut blocked, &mut ends, &block);
+        let pushed = normals(&blocked);
+        assert!(
+            pushed[0] > 0.0 && pushed[0].to_bits() == pushed[1].to_bits(),
+            "{pushed:?}"
+        );
+        assert_eq!(cube.spin, Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_blocked_bounce_of_a_flat_face_leaves_at_the_restitution_and_turns_nothing() {
+        let (mut blocked, block, mut floor, mut cube) = cube_face(&CORNERS, 2.0, 0.5);
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut blocked, &mut ends, &block);
+        Pass::Restitute(&sweep(false)).apply_blocked(&mut blocked, &mut ends, &block);
+        // Closing at 2 m/s with restitution 0.5: the cube leaves at 1 m/s, straight up.
+        assert!(near(cube.velocity.y, 1.0), "{:?}", cube.velocity);
+        assert_eq!(cube.spin, Vec3::ZERO);
+        let pushed = normals(&blocked);
+        assert!(
+            pushed
+                .iter()
+                .all(|normal| normal.to_bits() == pushed[0].to_bits()),
+            "{pushed:?}"
+        );
+    }
+
+    #[test]
+    fn a_contact_with_no_bounce_or_a_point_that_did_not_close_bounces_point_by_point() {
+        // No restitution: the bounce changes nothing.
+        let (mut still, block, mut floor, mut cube) = cube_face(&CORNERS, 2.0, 0.0);
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut still, &mut ends, &block);
+        let before = (cube.velocity, normals(&still));
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Restitute(&sweep(false)).apply_blocked(&mut still, &mut ends, &block);
+        assert_eq!((cube.velocity, normals(&still)), before);
+        // Closing slower than the threshold of 1 m/s: no point bounces.
+        let (mut slow, block, mut floor, mut cube) = cube_face(&CORNERS, 0.5, 1.0);
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut slow, &mut ends, &block);
+        let before = cube.velocity;
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Restitute(&sweep(false)).apply_blocked(&mut slow, &mut ends, &block);
+        assert_eq!(cube.velocity, before);
+    }
+
+    #[test]
+    fn points_on_one_line_or_a_single_point_have_no_block() {
+        let (_, block, _, _) = cube_face(&[(0.5, 0.0), (0.0, 0.0), (-0.5, 0.0)], 2.0, 0.0);
+        assert!(!block.solvable);
+        let (_, block, _, _) = cube_face(&[(0.5, 0.0)], 2.0, 0.0);
+        assert!(!block.solvable);
+        let (_, block, _, _) = cube_face(&CORNERS, 2.0, 0.0);
+        assert!(block.solvable);
     }
 }

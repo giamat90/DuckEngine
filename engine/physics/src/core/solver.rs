@@ -120,6 +120,20 @@ pub struct SolverConfig {
     /// the stiffness follows the load and not the mass ratio. Costs one square root per contact
     /// per step. 2D ignores this.
     pub load_scaled_contacts: bool,
+    /// Whether the normal impulses of all the points of a 3D contact are solved together (card
+    /// 9-77), `false` by default. The default solves the points one after another, so a hit that
+    /// is the same at every point of a face pushes more at the points solved first and turns the
+    /// bodies: three equal boxes in a row hit head-on at 5 m/s turn at up to 0.4 rad/s, at 59 m/s
+    /// at up to 2.5, with no friction or bounce. With the option such a hit turns nothing: the
+    /// impulses come from the matrix that couples the points (a face couples them through one push
+    /// and two tilts), and when a point would pull or be left closing, the smaller sets of points
+    /// are tried in a fixed order. Friction stays point by point, and points on one line are solved one after another.
+    /// The option runs every contact pass on the calling thread whatever the execution, and a step
+    /// of the 3D benchmark pyramid took about 1.5 times as long with it (one machine). It moves
+    /// other scenes too: a bridge of planks under a heavy load opens two to three times as wide at
+    /// its joints, and some columns under a heavy top settle in fewer runs
+    /// (`wiki/spikes/speed-bounds-scan.md` section 25). 2D ignores this.
+    pub block_contacts: bool,
 }
 
 impl SolverConfig {
@@ -136,6 +150,7 @@ impl SolverConfig {
         joint_damping_ratio: DEFAULT_JOINT_DAMPING_RATIO,
         gyroscopic: false,
         load_scaled_contacts: false,
+        block_contacts: false,
     };
 
     /// Stiffer contacts for stacks that carry a heavy body (card 8-54): eight sub-steps, two relax

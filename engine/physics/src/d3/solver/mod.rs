@@ -27,6 +27,7 @@
 //! set (constraints that found no colour) last, serially. The serial colour order is the
 //! reference: every execution gives the same bits.
 
+mod block;
 mod body;
 mod constraint;
 mod joint;
@@ -51,7 +52,7 @@ fn scale_one(constraint: &mut Constraint, bodies: &[SolverBody], scaling: &LoadS
 mod colouring_tests;
 
 use self::body::{SolverBody, StepTerms};
-use self::constraint::{Constraint, Ends, Link, Pass, Setup, Side, Surface, solve_pair};
+use self::constraint::{Block, Constraint, Ends, Link, Pass, Setup, Side, Surface, solve_pair};
 use self::joint::{JointConstraint, JointPass, JointSet, JointSetup};
 use self::prepare_run::{Made, PrepareRun};
 use self::stage::{ChunkOut, ColourJob, make_outputs, scatter};
@@ -80,6 +81,9 @@ pub struct Solver3 {
     /// Slot indices of the touched dynamic bodies.
     active: Vec<usize>,
     constraints: Vec<Constraint>,
+    /// The blocks of the constraints, by index, when their points are solved together (card 9-77,
+    /// [`SolverConfig::block_contacts`]); empty, with no room, otherwise.
+    blocks: Vec<Block>,
     /// The manifolds of the step that make a constraint, by index in the list (scratch).
     members: Vec<u32>,
     /// The making of the constraints through a scheduler, when the execution has one.
@@ -316,6 +320,31 @@ fn visit_pair(
     store(bodies, other.b, b2);
 }
 
+/// Runs `pass` on a constraint with its points solved together (`pair` is the constraint and its
+/// block, if both are there), with copies of its two bodies, which are stored back afterwards.
+fn visit_blocked(bodies: &mut [SolverBody], pair: Option<(&mut Constraint, &Block)>, pass: Pass) {
+    let Some((constraint, block)) = pair else {
+        return;
+    };
+    let (Some(&first), Some(&second)) = (
+        bodies.get(constraint.shape.a),
+        bodies.get(constraint.shape.b),
+    ) else {
+        return;
+    };
+    let (mut a, mut b) = (first, second);
+    pass.apply_blocked(
+        constraint,
+        &mut Ends {
+            a: &mut a,
+            b: &mut b,
+        },
+        block,
+    );
+    store(bodies, constraint.shape.a, a);
+    store(bodies, constraint.shape.b, b);
+}
+
 /// Runs `pass` on `constraint` with copies of its two bodies, which are stored back afterwards.
 fn visit(bodies: &mut [SolverBody], constraint: &mut Constraint, pass: Pass) {
     let (Some(&first), Some(&second)) = (
@@ -365,6 +394,7 @@ impl ContactSolver<D3> for Solver3 {
             touched: vec![false; bodies],
             active: Vec::with_capacity(bodies),
             constraints: Vec::with_capacity(manifolds),
+            blocks: Vec::with_capacity(if config.block_contacts { manifolds } else { 0 }),
             members: Vec::with_capacity(manifolds),
             prepare_run: None,
             outputs: Vec::new(),
@@ -511,9 +541,27 @@ impl Solver3 {
         if self.config.load_scaled_contacts {
             self.scale_by_load(terms.h);
         }
+        if self.config.block_contacts {
+            self.make_blocks();
+        }
         for entry in joints {
             self.add_joint(&context, entry);
         }
+    }
+
+    /// The block of every constraint, by index (card 9-77).
+    fn make_blocks(&mut self) {
+        self.blocks.clear();
+        let bodies = &self.bodies;
+        let rest = SolverBody::at_rest();
+        self.blocks
+            .extend(self.constraints.iter().map(|constraint| {
+                let ends = [
+                    bodies.get(constraint.shape.a).unwrap_or(&rest),
+                    bodies.get(constraint.shape.b).unwrap_or(&rest),
+                ];
+                constraint.block(ends)
+            }));
     }
 
     /// Gives every contact the softness of the load it carried in the last step (card 8-56).
@@ -679,6 +727,9 @@ impl Solver3 {
 
     /// The sub-step loop, then restitution.
     fn run_sub_steps(&mut self, h: f32) {
+        if self.config.block_contacts {
+            return self.run_sub_steps_blocked(h);
+        }
         let solve = self.sweep(h, true);
         let relax = self.sweep(h, false);
         let joint_solve = self.joint_sweep(h, true);
@@ -687,6 +738,46 @@ impl Solver3 {
             self.sub_step(h, [&solve, &relax], [&joint_solve, &joint_relax]);
         }
         self.sweep_constraints(Pass::Restitute(&relax));
+    }
+
+    /// [`Self::run_sub_steps`] with the points of each constraint solved together (card 9-77): the
+    /// same passes in the same order, each over the whole solve order on the calling thread.
+    ///
+    /// PERF: kept out of line so the default path is compiled as before; the slowdown of about 15%
+    /// with the option off seen while building it came from the body helpers no longer being
+    /// inlined (see `SolverBody::velocity_at`), measured on the benchmark pyramid
+    /// (`tools_physics3d_bench icount-workload --layers 20`, card 9-77, one machine).
+    #[inline(never)]
+    fn run_sub_steps_blocked(&mut self, h: f32) {
+        let solve = self.sweep(h, true);
+        let relax = self.sweep(h, false);
+        let joint_solve = self.joint_sweep(h, true);
+        let joint_relax = self.joint_sweep(h, false);
+        for _ in 0..self.config.sub_steps {
+            self.sub_step_blocked(h, [&solve, &relax], [&joint_solve, &joint_relax]);
+        }
+        self.visit_order_blocked(Pass::Restitute(&relax));
+    }
+
+    /// [`Self::sub_step`] with the points of each constraint solved together.
+    fn sub_step_blocked(
+        &mut self,
+        h: f32,
+        [solve, relax]: [&Sweep; 2],
+        [joint_solve, joint_relax]: [&JointSweep; 2],
+    ) {
+        self.each_active(|body| body.integrate_velocity(h));
+        self.joints.sweep(&mut self.bodies, JointPass::WarmStart);
+        self.visit_order_blocked(Pass::WarmStart);
+        self.joints
+            .sweep(&mut self.bodies, JointPass::Solve(joint_solve));
+        self.visit_order_blocked(Pass::Solve(solve));
+        self.each_active(|body| body.integrate_position(h));
+        for _ in 0..self.config.relax_iterations {
+            self.joints
+                .sweep(&mut self.bodies, JointPass::Solve(joint_relax));
+            self.visit_order_blocked(Pass::Solve(relax));
+        }
     }
 
     /// One sub-step: velocities, warm start, soft solve, positions, relax.
@@ -775,6 +866,17 @@ impl Solver3 {
     fn visit_order(&mut self, range: std::ops::Range<usize>, pass: Pass) {
         let part = self.colouring.order().get(range).unwrap_or(&[]);
         visit_members(&mut self.constraints, &mut self.bodies, part, pass);
+    }
+
+    /// The reference loop over the whole solve order with the points of each constraint solved
+    /// together (card 9-77): one constraint after the other on the calling thread, whatever the
+    /// execution.
+    fn visit_order_blocked(&mut self, pass: Pass) {
+        for &index in self.colouring.order() {
+            let index = index as usize;
+            let (constraint, block) = (self.constraints.get_mut(index), self.blocks.get(index));
+            visit_blocked(&mut self.bodies, constraint.zip(block), pass);
+        }
     }
 
     /// Makes the buffers of the staged path for the current execution (once per change of the
