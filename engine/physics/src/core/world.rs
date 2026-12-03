@@ -177,8 +177,10 @@ fn slot_number(index: usize) -> u32 {
 }
 
 /// The most rounds of holding back in a step (card 9-67): each round searches the paths the one
-/// before shortened, so a chain of bodies held back one by another needs one round per link.
-const TRAVEL_ROUNDS: usize = 4;
+/// before shortened, so a chain of bodies held back one by another needs one round per link. Four
+/// until card 9-72, when rows of six to eight bodies passed through themselves at 100 to 250 m/s;
+/// eight covers the rows of eight that are tested. The rounds stop at the first that holds nothing.
+const TRAVEL_ROUNDS: usize = 8;
 
 /// The most steps of the search for the time of impact of one pair.
 const IMPACT_STEPS: usize = 16;
@@ -401,8 +403,16 @@ fn impact_with<D: Dim>(
     // held back can lie across the way of another, which then passes through it and ends beyond
     // it, inside nothing (a row of bodies passed through itself).
     let fast = length + swings > D::follow_limit();
+    // A slower pair (card 9-72) is searched too when it begins the step apart, beyond the margin,
+    // and its way can close the gap: its contact was made from the speeds at the start of the
+    // step, and a hit earlier in the step can make it close faster (a row passed through itself
+    // at 60 m/s). A pair in touch at the start is left to its contact, as before.
+    let closes_a_gap = || {
+        D::gap_between(&start, &other, length + swings + margin)
+            .is_some_and(|(gap, _)| gap > margin)
+    };
     let searched = match round {
-        None => fast,
+        None => fast || (length + swings > 0.0 && closes_a_gap()),
         Some(reshaped) => {
             let (end, other_end) = (ended.placed(), other_ended.placed());
             D::depth(&end, &other_end) > margin

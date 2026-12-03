@@ -421,16 +421,20 @@ fn closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f32 {
 #[test]
 fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
 -> Result<(), PhysicsError> {
-    // Card 9-72 (owner, 2026-12-03: fix the chains in this card): a row of four balls passed
-    // through itself from 150 m/s and a row of four boxes from 100 (with the cap of 180 m/s too),
-    // and a row of three boxes from 450 once the cap was lifted: a pair that began its step a
-    // tenth of a metre inside each other was left to its contact, and a later round did not search
-    // a body whose way ran across the shortened path of one held back before it.
+    // Card 9-72 (owner, 2026-12-03: fix the chains in this card): rows of four boxes passed through
+    // themselves from 100 m/s with the cap of 180 m/s, longer rows from 60 m/s, and a row of three
+    // from 450 once the cap was lifted. Four causes: a pair that began its step inside each other
+    // was left to its contact; a later round did not search a body whose way ran across the
+    // shortened path of one held back before it; a slow pair that began apart was left to a
+    // contact made from the speeds at the start of the step; four rounds were too few for rows of
+    // six to eight.
     let cases = [Form::Boxy, Form::Round]
         .into_iter()
-        .flat_map(|form| CHAINS.map(|(links, ratio)| (form, links, ratio)))
+        .flat_map(|form| (3..=8).map(move |links| (form, links)))
+        .flat_map(|(form, links)| [1.0, 2.0, 3.0, 10.0].map(|ratio| (form, links, ratio)))
         .flat_map(|(form, links, ratio)| {
-            [100.0, 250.0, 450.0, 1000.0, 1250.0, 2500.0].map(|speed| (form, links, ratio, speed))
+            [60.0, 100.0, 150.0, 250.0, 450.0, 1000.0, 2500.0]
+                .map(|speed| (form, links, ratio, speed))
         });
     for (form, links, ratio, speed) in cases {
         let (through, _) = passes_through(row(form, links, ratio, speed))?;
