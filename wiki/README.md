@@ -3,7 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
-> - **v1.154** - Card 9-76 (Class 1, tests and docs): a ball joint that opens at a hard impact below the follow limit is the soft joint as designed; it shuts again within about five steps and more sub-steps hold it tighter, both pinned ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
+> - **v1.154** - Card 9-76 (Class 1, tests and docs): a ball joint that opens at a hard impact below the follow limit is the soft-step solver with few passes, not a defect; it shuts within about five steps and more sub-steps hold it tighter, both pinned ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
 > - **v1.153** - Card 9-75 (Class 1, tests): the stack at 400 m/s did not get worse in card 9-72; its bodies below the floor were knocked beyond its edge, and the stack tests now check that no body goes wholly into the floor; card 9-80 opened for the deep sink that recovers ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
 > - **v1.152** - Card 9-72 (Class 2): the time of impact follows every speed (no cap), holds a joint group back together and pushes it as one, and keeps rows of bodies from passing through themselves; 12 speed-edge observations re-recorded, cards 9-75 to 9-79 opened ([phase8-3d-v0](architecture/phase8-3d-v0.md)).
 > - **v1.151** - Cards 9-70 and 9-71 (Class 2, one branch): the time-of-impact push turns the bodies at the point where they meet, and the search follows a body's turn along the step; 1 recorded observation measured again; the contact reach of a turn below the follow limit is card 9-74 (`wiki/architecture/phase8-3d-v0.md`, `reviews/9-70.md`).

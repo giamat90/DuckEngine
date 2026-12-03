@@ -802,13 +802,15 @@ fn joined_pair_gaps(speed: f32, solver: SolverConfig) -> Result<Vec<f32>, Physic
 }
 
 #[test]
-fn a_ball_joint_landing_below_the_follow_limit_opens_by_its_softness_and_closes_again()
+fn a_ball_joint_landing_below_the_follow_limit_opens_at_the_impact_and_shuts_within_five_steps()
 -> Result<(), PhysicsError> {
     // Card 9-76 (owner, 2026-12-03: document and pin). Below the follow limit the time of impact
-    // does not hold the pair, so the contact stops the lower ball within the step and the joint,
-    // a soft constraint whose stiffness is capped at a quarter of the sub-step rate (60 Hz at the
-    // default four sub-steps), catches the upper one over the following sub-steps: it opens 0.14 m
-    // at 30 m/s and 0.52 m at 59 m/s, and is shut to within a centimetre five steps after the hit.
+    // does not hold the pair, so the solver alone stops it: in each pass the joint is solved before
+    // the contact, which has the last word, and the anchors sit 0.5 m off the centres of the small
+    // balls, so much of the joint's impulse turns them; with one pass per sub-step and four
+    // sub-steps the joint gives way within the impact sub-step. It opens 0.14 m at 30 m/s and 0.52
+    // m at 59 m/s and is shut to within a centimetre five steps after the hit. When the pair touches
+    // the floor again it can open again by up to 4 cm (59 m/s) before it settles.
     for (speed, least, most) in [(30.0, 0.1, 0.2), (59.0, 0.4, 0.65)] {
         let gaps = joined_pair_gaps(speed, SolverConfig::DEFAULT)?;
         let widest = gaps.iter().copied().fold(0.0, f32::max);
@@ -828,8 +830,11 @@ fn a_ball_joint_landing_below_the_follow_limit_opens_by_its_softness_and_closes_
 #[test]
 fn more_sub_steps_hold_a_ball_joint_tighter_at_a_hard_impact() -> Result<(), PhysicsError> {
     // Card 9-76: the same scene with only the sub-steps changed (the joint stiffness stays 60 Hz).
-    // At 59 m/s the joint opens 0.52 m with four sub-steps, 0.08 m with eight and 0.025 m with 16;
-    // the stiff-contact preset (eight sub-steps, two relax passes) holds it like eight.
+    // At 59 m/s the joint opens 0.52 m with four sub-steps, 0.08 m with eight and 0.025 m with 16:
+    // less travel in each sub-step and more passes. The stiff-contact preset (eight sub-steps, two
+    // relax passes) opens it 0.15 m, less than four but more than eight, because of its second
+    // relax pass; relax passes change the opening unevenly (0.80, 0.52, 0.31, 0.51 m for none, one,
+    // two and four at 59 m/s with four sub-steps).
     let widest = |speed: f32, solver: SolverConfig| -> Result<f32, PhysicsError> {
         Ok(joined_pair_gaps(speed, solver)?
             .into_iter()
