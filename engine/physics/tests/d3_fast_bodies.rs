@@ -742,6 +742,47 @@ fn two_touching_cubes_that_fall_together_at_100_metres_a_second_keep_falling()
     Ok(())
 }
 
+#[test]
+fn two_touching_cubes_side_by_side_that_land_from_different_heights_in_one_step_both_rest_on_the_floor()
+-> Result<(), PhysicsError> {
+    // Card 9-79: the later-round rule "a pair in touch at the end is not searched". Both cubes fall
+    // at 120 m/s (2 m a step), side by side, their sides in touch (or overlapping a little), one
+    // 1.9 m and the other 0.1 m above a floor: the first round holds each on the floor, after ways
+    // 1.8 m apart, so in the next round the two are a fast pair that was held back and ends in
+    // touch. Searched along that way from where both began (0.8 m apart in height), the higher
+    // cube's lower edge would meet the other's upper edge after about 0.44 of it, and the higher
+    // cube would be stopped in the air (1.57 m up, measured with the rule removed). The pairs that
+    // overlap a little count as in touch: within the speculative margin they are left to their
+    // contact.
+    for overlap in [0.0, 0.005, 0.015] {
+        let mut world = world(Vec3::ZERO)?;
+        world.create_body(&BodyDesc::new(
+            BodyKind::Static,
+            Vec3::new(0.0, -0.5, 0.0),
+            Shape3::Box {
+                half_extents: Vec3::new(10.0, 0.5, 10.0),
+            },
+        ))?;
+        let mut handles = Vec::new();
+        for (x, above) in [(-0.5, 1.9), (0.5 - overlap, 0.1)] {
+            let mut desc =
+                BodyDesc::new(BodyKind::Dynamic, Vec3::new(x, 0.5 + above, 0.0), cube(0.5));
+            desc.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+            handles.push(world.create_body(&desc)?);
+        }
+        world.step(DT)?;
+        for handle in handles {
+            let height = world.body(handle)?.position().y;
+            // On the floor: its centre half a metre up, within the speculative margin.
+            assert!(
+                (height - 0.5).abs() <= DEFAULT_SPECULATIVE_MARGIN,
+                "overlap {overlap}: a cube ended with its centre {height} m up"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The cube and the plate of `two_fast_bodies_that_cross_in_a_step_meet`, at `cube_speed` and
 /// `plate_speed` towards each other from `gap` apart, after `steps` steps: their heights and
 /// the total momentum along y before and after.
