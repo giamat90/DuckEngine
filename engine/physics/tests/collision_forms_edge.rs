@@ -431,29 +431,43 @@ fn stack_scene(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<d3::Wor
     Ok(world)
 }
 
-/// [`stack_scene`] run for 240 steps (or up to a refused step): the lowest centre of a dynamic
-/// body over the floor at the end of any step; a body knocked beyond the edge of the floor falls
-/// past it and is not counted. A body wholly inside the floor has its centre below -0.5.
+/// The lowest centre of a dynamic body of `world` that is over the floor (a body knocked beyond
+/// the edge of the floor falls past it and is not counted), or `None` when a body is not finite.
+fn lowest_over_the_floor(world: &d3::World) -> Option<f32> {
+    let centres = world
+        .iter()
+        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+        .map(|(_, body)| body.position());
+    centres
+        .map(|at| (at.x.is_finite() && at.y.is_finite() && at.z.is_finite()).then_some(at))
+        .try_fold(f32::MAX, |lowest, at| {
+            let at = at?;
+            let over = at.x.abs() < FLOOR_HALF_WIDTH && at.z.abs() < FLOOR_HALF_WIDTH;
+            Some(if over { lowest.min(at.y) } else { lowest })
+        })
+}
+
+/// [`stack_scene`] run for 240 steps: the lowest centre of a body over the floor at the end of any
+/// step, or `None` when a step is refused or a body is not finite. A body wholly inside the floor
+/// has its centre below -0.5.
 fn deepest_in_the_floor(
     boxes: u8,
     form: Form,
     speed: f32,
     clamp: bool,
-) -> Result<f32, PhysicsError> {
+) -> Result<Option<f32>, PhysicsError> {
     let mut world = stack_scene(boxes, form, speed, clamp)?;
     let mut deepest = f32::MAX;
     for _ in 0..STACK_STEPS {
         if world.step(DT).is_err() {
-            break;
+            return Ok(None);
         }
-        let over = world
-            .iter()
-            .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
-            .map(|(_, body)| body.position())
-            .filter(|at| at.x.abs() < FLOOR_HALF_WIDTH && at.z.abs() < FLOOR_HALF_WIDTH);
-        deepest = over.fold(deepest, |lowest, at| lowest.min(at.y));
+        let Some(lowest) = lowest_over_the_floor(&world) else {
+            return Ok(None);
+        };
+        deepest = deepest.min(lowest);
     }
-    Ok(deepest)
+    Ok(Some(deepest))
 }
 
 const STACK_FORMS: [Form; 5] = [
@@ -522,7 +536,8 @@ fn no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor()
     // Card 9-75: the bodies that end below the floor were knocked beyond its edge. Over the floor
     // a body sinks into it at most to its centre 0.04 m below the top (a prism of 16 on 12 boxes at
     // 400 m/s) and 0.31 m below under the clamp (a box on 12 boxes at 400 m/s), and comes back out
-    // (card 9-80); none is ever wholly in it (centre below -0.5).
+    // (card 9-80); none is ever wholly in it (centre below -0.5). A refused step or a body that is
+    // not finite fails the test.
     let cases = [12, 16]
         .into_iter()
         .flat_map(|n| STACK_FORMS.map(|f| (n, f)))
@@ -531,8 +546,8 @@ fn no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor()
         for clamp in [false, true] {
             let deepest = deepest_in_the_floor(boxes, form, speed, clamp)?;
             assert!(
-                deepest > -0.5,
-                "{boxes}, {form:?} at {speed}, clamp {clamp}: centre {deepest}"
+                deepest.is_some_and(|y| y > -0.5),
+                "{boxes}, {form:?} at {speed}, clamp {clamp}: centre {deepest:?}"
             );
         }
     }
