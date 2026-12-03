@@ -18,7 +18,7 @@
 //! second step for spin (an off-centre hit on the lightest box, card 9-70), and the chain of three
 //! boxes at the largest given speed now steps in 3D, while the row of four is refused at once.
 
-use base::math::{Vec2, Vec3};
+use base::math::{Quat, Vec2, Vec3};
 use physics::core::PhysicsError;
 use physics::{d2, d3};
 
@@ -383,19 +383,24 @@ fn destroying_the_fast_first_body_does_not_cure_the_refusal() -> Result<(), Phys
 }
 
 /// Card 9-72: in the 3D row, the first body that passed through the one ahead of it in
-/// [`STEPS`] steps (the two changed order along the row and their centres came closer than one
-/// metre on the way, where two of these unit balls or cubes touch whatever their turn), and whether
-/// a step was refused. Bodies that change order while passing beside each other are not counted.
+/// [`STEPS`] steps (the two changed order along the row and their shapes overlapped on the way),
+/// and whether a step was refused. Bodies that change order while passing beside each other are
+/// not counted. Card 9-77 made the test of the overlap use the exact shapes: two balls overlap when their centres
+/// come closer than one metre; two cubes when no axis of the separating-axis test parts them at
+/// one of [`SAMPLES`] poses along the step (card 9-72 took one metre for both, which misses cubes
+/// that touch corner first with their centres up to 1.73 m apart). The cubes are sampled, so an
+/// overlap shorter than a step over [`SAMPLES`] can be missed.
 fn passes_through(row: Row) -> Result<(Option<usize>, bool), PhysicsError> {
     let mut world = row3(row)?;
-    let mut before: Vec<Vec3> = world.iter().map(|(_, body)| body.position()).collect();
+    let mut before = poses(&world);
     for _ in 0..STEPS {
         if world.step(DT).is_err() {
             return Ok((None, true));
         }
-        let now: Vec<Vec3> = world.iter().map(|(_, body)| body.position()).collect();
+        let now = poses(&world);
         let through = (1..now.len()).find(|&i| {
-            now[i].x < now[i - 1].x && closest(before[i - 1], now[i - 1], before[i], now[i]) < 1.0
+            now[i].0.x < now[i - 1].0.x
+                && overlapped(row.form, [before[i - 1], now[i - 1]], [before[i], now[i]])
         });
         if through.is_some() {
             return Ok((through, false));
@@ -403,6 +408,55 @@ fn passes_through(row: Row) -> Result<(Option<usize>, bool), PhysicsError> {
         before = now;
     }
     Ok((None, false))
+}
+
+/// Where every body of `world` is and how it is turned, in body order.
+fn poses(world: &d3::World) -> Vec<(Vec3, Quat)> {
+    world
+        .iter()
+        .map(|(_, body)| (body.position(), body.rotation()))
+        .collect()
+}
+
+/// Poses of a step at which two cubes are tested for overlap.
+const SAMPLES: u16 = 400;
+
+/// Whether two bodies of `form` that moved from the first to the second pose of `a` and of `b` in
+/// the same time overlapped on the way.
+fn overlapped(form: Form, a: [(Vec3, Quat); 2], b: [(Vec3, Quat); 2]) -> bool {
+    match form {
+        Form::Round => closest(a[0].0, a[1].0, b[0].0, b[1].0) < 1.0,
+        Form::Boxy => (0..=SAMPLES).any(|sample| {
+            let t = f32::from(sample) / f32::from(SAMPLES);
+            cubes_overlap(between(a, t), between(b, t))
+        }),
+    }
+}
+
+/// The pose a fraction `t` of the way from the first to the second of `pose`.
+fn between(pose: [(Vec3, Quat); 2], t: f32) -> (Vec3, Quat) {
+    let [(from, turn_from), (to, turn_to)] = pose;
+    let turn = turn_from.nlerp(turn_to, t).unwrap_or(turn_to);
+    (from + (to - from) * t, turn)
+}
+
+/// Whether two unit cubes at these poses overlap: no axis of the separating-axis test (the three
+/// face normals of each and the nine cross products) parts them.
+fn cubes_overlap(a: (Vec3, Quat), b: (Vec3, Quat)) -> bool {
+    let axes_of = |turn: Quat| [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| turn.rotate(axis));
+    let (faces_a, faces_b) = (axes_of(a.1), axes_of(b.1));
+    let crossed = faces_a
+        .iter()
+        .flat_map(|&first| faces_b.map(|second| first.cross(second)))
+        .filter_map(Vec3::normalized);
+    let reach =
+        |faces: &[Vec3; 3], axis: Vec3| faces.iter().map(|f| 0.5 * f.dot(axis).abs()).sum::<f32>();
+    let apart = b.0 - a.0;
+    faces_a
+        .into_iter()
+        .chain(faces_b)
+        .chain(crossed)
+        .all(|axis| apart.dot(axis).abs() < reach(&faces_a, axis) + reach(&faces_b, axis))
 }
 
 /// The closest two centres come while moving in a straight line from `a0` to `a1` and from `b0`
@@ -416,6 +470,30 @@ fn closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f32 {
         0.0
     };
     (start + change * t).length()
+}
+
+#[test]
+fn two_cubes_turned_corner_to_corner_overlap_with_their_centres_more_than_a_metre_apart() {
+    // Card 9-77: the test of card 9-72 (centres closer than one metre) misses these.
+    let turned =
+        Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_4).unwrap_or(Quat::IDENTITY);
+    let still = (Vec3::ZERO, Quat::IDENTITY);
+    // A cube turned by 45 degrees reaches 0.707 m along x: 1.15 m apart, the two overlap.
+    let near = (Vec3::new(1.15, 0.0, 0.0), turned);
+    assert!(overlapped(Form::Boxy, [still, still], [near, near]));
+    assert!(closest(still.0, still.0, near.0, near.0) > 1.0);
+    // 1.25 m apart they do not, and two straight cubes 1.01 m apart do not either.
+    assert!(!cubes_overlap(still, (Vec3::new(1.25, 0.0, 0.0), turned)));
+    assert!(!cubes_overlap(
+        still,
+        (Vec3::new(1.01, 0.0, 0.0), Quat::IDENTITY)
+    ));
+    // A cube that crosses another within a step overlaps it on the way, though both ends are apart.
+    let crossing = [
+        (Vec3::new(-2.0, 0.0, 0.0), Quat::IDENTITY),
+        (Vec3::new(2.0, 0.0, 0.0), Quat::IDENTITY),
+    ];
+    assert!(overlapped(Form::Boxy, crossing, [still, still]));
 }
 
 #[test]

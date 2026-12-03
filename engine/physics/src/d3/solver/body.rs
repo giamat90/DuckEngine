@@ -99,11 +99,21 @@ impl SolverBody {
     }
 
     /// The velocity of the point `anchor` away from the centre.
+    ///
+    /// PERF: `#[inline]` because card 9-77 added callers: without it a step of the benchmark
+    /// pyramid (`tools_physics3d_bench icount-workload --layers 20`) took about 15% longer with
+    /// `block_contacts` off (one machine).
+    #[inline]
     pub(super) fn velocity_at(&self, anchor: Vec3) -> Vec3 {
         self.velocity + self.spin.cross(anchor)
     }
 
     /// Applies `impulse` at the point `anchor` away from the centre.
+    ///
+    /// PERF: `#[inline]` because card 9-77 added callers: without it a step of the benchmark
+    /// pyramid (`tools_physics3d_bench icount-workload --layers 20`) took about 15% longer with
+    /// `block_contacts` off (one machine).
+    #[inline]
     pub(super) fn push(&mut self, anchor: Vec3, impulse: Vec3) {
         self.velocity += impulse * self.inv_mass;
         self.spin += self.inv_inertia * anchor.cross(impulse);
