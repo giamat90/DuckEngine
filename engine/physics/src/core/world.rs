@@ -134,6 +134,11 @@ pub struct World<D: Dim> {
     /// Which copies of `scratch` an earlier round of this step held back, so that their paths are
     /// shorter than at the start of the step (card 9-72).
     reshaped: Vec<bool>,
+    /// The joint group of each slot in this step (card 9-72): the smallest slot of the dynamic
+    /// bodies joined to it, directly or along a chain; its own slot when it is joined to none.
+    group: Vec<usize>,
+    /// The mass of each group, at the slot of its smallest body, and how many bodies it has.
+    group_mass: Vec<(f32, u32)>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
@@ -253,10 +258,10 @@ fn pose<D: Dim>(begun: &Body<D>, ended: &Body<D>, position: D::Vec, t: f32) -> P
 
 /// Where in the step a pair already deeper inside each other than `margin` where its search
 /// begins (`start`, `other`) is held (card 9-72): when its relative `way` along the normal of its
-/// contact takes it deeper by more than the margin, at the part of the step that takes it the
-/// margin deeper; otherwise nowhere, so a pair that slides or parts keeps its whole way. Before the
-/// card such a pair was left to its contact, and a row of bodies that started inside each other
-/// passed through itself from 100 m/s.
+/// contact takes it deeper by clearly more than the margin, at the part of the step that takes it
+/// the margin deeper; otherwise nowhere, so a pair that parts, or slides sinking by no more than
+/// that, keeps its whole way. Before the card such a pair was left to its contact, and a row of
+/// bodies that started inside each other passed through itself from 100 m/s.
 fn sinking_in<D: Dim>(
     start: &Placed<D>,
     other: &Placed<D>,
@@ -265,7 +270,9 @@ fn sinking_in<D: Dim>(
 ) -> Option<(f32, D::Vec)> {
     let (_, normal) = D::gap_between(start, other, margin)?;
     let closing = D::along(way, normal);
-    (closing > margin).then(|| (margin / closing, normal))
+    // Clearly deeper, so that a pair held at the margin is not held again by rounding in the next
+    // round (independent review of card 9-72).
+    (closing * IMPACT_REACHED > margin).then(|| (margin / closing, normal))
 }
 
 /// Where in the step (a part from 0 to 1) the body that went from `begun` to `ended` first meets
@@ -337,27 +344,35 @@ type Levers<D> = Option<(Lever<D>, Lever<D>)>;
 /// and angular momentum are kept and no energy is added. A pair whose two hits name each other is
 /// parted once (after the first push they no longer close).
 fn parting_push<D: Dim>(
-    (first, second): (&Body<D>, &Body<D>),
+    first: &Side<'_, D>,
+    second: &Side<'_, D>,
     normal: D::Vec,
-    levers: Option<&(Lever<D>, Lever<D>)>,
     threshold: f32,
 ) -> Option<f32> {
-    let (spin, reach) = levers.map_or((0.0, 0.0), |(a, b)| {
-        (a.spin_speed - b.spin_speed, a.reach + b.reach)
-    });
-    let closing = D::along(first.linear_velocity(), normal)
-        - D::along(second.linear_velocity(), normal)
-        + spin;
-    let moving = first.inverse_mass() + second.inverse_mass();
+    let lever = |side: &Side<'_, D>| side.lever.map_or((0.0, 0.0), |l| (l.spin_speed, l.reach));
+    let ((spin1, reach1), (spin2, reach2)) = (lever(first), lever(second));
+    let closing = D::along(first.body.linear_velocity(), normal)
+        - D::along(second.body.linear_velocity(), normal)
+        + (spin1 - spin2);
+    let moving = first.inverse_mass + second.inverse_mass;
     if !(closing > 0.0 && moving > 0.0) {
         return None;
     }
     let bounce = if closing >= threshold {
-        first.restitution().max(second.restitution())
+        first.body.restitution().max(second.body.restitution())
     } else {
         0.0
     };
-    Some((1.0 + bounce) * closing / (moving + reach))
+    Some((1.0 + bounce) * closing / (moving + (reach1 + reach2)))
+}
+
+/// One body of a pair that [`parting_push`] parts (card 9-72): the body, the inverse mass the
+/// push sees (of its whole joint group when it has one) and its lever at the meeting point (none
+/// for a body of a group, which the push moves alike, without a turn).
+struct Side<'a, D: Dim> {
+    body: &'a Body<D>,
+    inverse_mass: f32,
+    lever: Option<Lever<D>>,
 }
 
 /// Gives a body that can move the share of a parting push of `amount` along `normal` that its
@@ -431,6 +446,31 @@ fn impact_with<D: Dim>(
         (at / length, normal)
     };
     (part < 1.0).then_some((part, normal, slot))
+}
+
+/// The smallest slot of the group that `index` is in, along the links of `group`.
+fn root_of(group: &[usize], mut index: usize) -> usize {
+    while let Some(&next) = group.get(index).filter(|&&next| next != index) {
+        index = next;
+    }
+    index
+}
+
+/// Adds a body of `mass` (none for an empty slot) to the group whose root is `root`.
+fn count_in(totals: &mut [(f32, u32)], root: usize, mass: Option<f32>) {
+    if let (Some(mass), Some(total)) = (mass, totals.get_mut(root)) {
+        total.0 += mass;
+        total.1 += 1;
+    }
+}
+
+/// Joins the groups of `a` and `b`; the smaller root stays the root, so the result does not
+/// depend on the order of the joints.
+fn unite(group: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (root_of(group, a), root_of(group, b));
+    if let Some(link) = group.get_mut(ra.max(rb)) {
+        *link = ra.min(rb);
+    }
 }
 
 /// Spreads the parts of `parts` along the joints of `joints` (card 9-72): each dynamic body joined
@@ -718,6 +758,8 @@ impl<D: Dim> World<D> {
             held: vec![None; config.max_bodies as usize],
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
+            group: (0..config.max_bodies as usize).collect(),
+            group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
             contacts_stale: false,
             contact_run: None,
@@ -1423,6 +1465,7 @@ impl<D: Dim> World<D> {
         if self.followed.is_empty() {
             return;
         }
+        self.make_groups();
         // Stops at the first round that holds nothing back.
         (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0));
     }
@@ -1499,15 +1542,104 @@ impl<D: Dim> World<D> {
                     ))
                 },
             );
-        let threshold = self.restitution_threshold;
-        let Some(push) = parting_push((first, second), normal, levers.as_ref(), threshold) else {
+        // Two bodies of one group that meet are parted as single bodies.
+        let apart = self.group.get(index) != self.group.get(other);
+        let (group1, group2) = (self.grouped(index, apart), self.grouped(other, apart));
+        let first = self.side(first, group1, levers.map(|(lever, _)| lever));
+        let second = self.side(second, group2, levers.map(|(_, lever)| lever));
+        let Some(push) = parting_push(&first, &second, normal, self.restitution_threshold) else {
             return;
         };
-        if let Some(Some(body)) = self.scratch.get_mut(index) {
-            shove(body, normal, -push, levers.map(|(lever, _)| lever));
+        let (turn_first, turn_second) = (first.lever, second.lever);
+        self.shove_group((index, group1), normal, -push, turn_first);
+        self.shove_group((other, group2), normal, push, turn_second);
+    }
+
+    /// The group of the body in `index` when it has more than one body and `apart` (card 9-72).
+    fn grouped(&self, index: usize, apart: bool) -> Option<usize> {
+        let root = *self.group.get(index)?;
+        let &(mass, count) = self.group_mass.get(root)?;
+        (apart && count > 1 && mass > 0.0).then_some(root)
+    }
+
+    /// The [`Side`] of `body` for the push: its group's mass and no lever when `group` is one.
+    fn side<'a>(
+        &self,
+        body: &'a Body<D>,
+        group: Option<usize>,
+        lever: Option<Lever<D>>,
+    ) -> Side<'a, D> {
+        let mass = group
+            .and_then(|root| self.group_mass.get(root))
+            .map(|&(mass, _)| mass);
+        match mass {
+            Some(mass) if mass > 0.0 => Side {
+                body,
+                inverse_mass: 1.0 / mass,
+                lever: None,
+            },
+            _ => Side {
+                body,
+                inverse_mass: body.inverse_mass(),
+                lever,
+            },
         }
-        if let Some(Some(body)) = self.scratch.get_mut(other) {
-            shove(body, normal, push, levers.map(|(_, lever)| lever));
+    }
+
+    /// Gives the push of `amount` to the body in `index`, or alike to every body of its `group`
+    /// (card 9-72: the same change of velocity, the push over the group's mass, so the group's
+    /// momentum changes by the push and its joints are not torn).
+    fn shove_group(
+        &mut self,
+        (index, group): (usize, Option<usize>),
+        normal: D::Vec,
+        amount: f32,
+        lever: Option<Lever<D>>,
+    ) {
+        let Some(root) = group else {
+            self.shove_one(index, normal, amount, lever);
+            return;
+        };
+        let Some(&(mass, _)) = self.group_mass.get(root) else {
+            return;
+        };
+        let change = amount / mass;
+        self.group
+            .iter()
+            .zip(self.scratch.iter_mut())
+            .filter(|&(&slot, _)| slot == root)
+            .filter_map(|(_, copy)| copy.as_mut())
+            .for_each(|body| body.push_along(normal, change));
+    }
+
+    /// [`shove`] on the body in `index` alone.
+    fn shove_one(&mut self, index: usize, normal: D::Vec, amount: f32, lever: Option<Lever<D>>) {
+        if let Some(Some(body)) = self.scratch.get_mut(index) {
+            shove(body, normal, amount, lever);
+        }
+    }
+
+    /// Works out the joint groups of the step (card 9-72): dynamic bodies joined directly or along
+    /// a chain of joints share the smallest slot among them, and that slot holds their mass.
+    fn make_groups(&mut self) {
+        for (index, root) in self.group.iter_mut().enumerate() {
+            *root = index;
+        }
+        let movable = |index: usize| matches!(self.scratch.get(index), Some(Some(body)) if body.inverse_mass() > 0.0);
+        let joined = self.joints.live().iter().filter_map(ends_of);
+        for (a, b) in joined.filter(|&(a, b)| movable(a) && movable(b)) {
+            unite(&mut self.group, a, b);
+        }
+        self.group_mass.fill((0.0, 0));
+        for index in 0..self.group.len() {
+            let root = root_of(&self.group, index);
+            self.group[index] = root;
+            let mass = self
+                .scratch
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(Body::mass);
+            count_in(&mut self.group_mass, root, mass);
         }
     }
 
@@ -2437,10 +2569,23 @@ mod tests {
             spin_speed: 1.0,
         };
         let normal = Vec2::new(1.0, 0.0);
-        let push = parting_push((&first, &second), normal, Some(&(a, b)), 100.0);
+        let side = |body, lever| Side {
+            body,
+            inverse_mass: Body::inverse_mass(body),
+            lever,
+        };
+        let push = parting_push(
+            &side(&first, Some(a)),
+            &side(&second, Some(b)),
+            normal,
+            100.0,
+        );
         let mass = first.inverse_mass() + second.inverse_mass() + 0.75;
         assert_eq!(push, Some(2.0 / mass));
-        assert_eq!(parting_push((&first, &second), normal, None, 100.0), None);
+        assert_eq!(
+            parting_push(&side(&first, None), &side(&second, None), normal, 100.0),
+            None
+        );
     }
 
     #[test]
