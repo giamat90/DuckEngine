@@ -29,7 +29,7 @@ mod shape;
 mod solver;
 mod wide;
 
-use crate::core::{Dim, HashBits, MassProperties, Placed, Quantity, StateHasher};
+use crate::core::{Dim, HashBits, Lever, MassProperties, Placed, Quantity, StateHasher};
 use base::math::{Quat, Vec3};
 
 pub use crate::core::{
@@ -224,6 +224,21 @@ impl Dim for D3 {
 
     fn along(velocity: Vec3, normal: Vec3) -> f32 {
         velocity.dot(normal)
+    }
+
+    fn meeting_point(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Vec3> {
+        narrowphase::meeting_point(a, b, margin)
+    }
+
+    fn lever(body: &Body, point: Vec3, normal: Vec3) -> Option<Lever<Self>> {
+        let arm = point + body.position() * -1.0;
+        let moment = arm.cross(normal);
+        let turn = world_inverse_inertia(body.principal_rotation(), body.inverse_inertia(), moment);
+        Some(Lever {
+            turn,
+            reach: moment.dot(turn),
+            spin_speed: normal.dot(body.angular_velocity().cross(arm)),
+        })
     }
 
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {

@@ -6,6 +6,7 @@
 //! Rule kept from physics.md section 4: specialise rather than branch on the dimension; there is no
 //! `if D == 2` anywhere in the core.
 
+use super::body::Body;
 use super::bounds::Bounds;
 use super::error::PhysicsError;
 use super::hash::{HashBits, StateHasher};
@@ -14,6 +15,27 @@ use super::solver::ContactSolver;
 use base::math::{Vec2, Vec3};
 use std::fmt::Debug;
 use std::ops::{Add, Mul};
+
+/// How a push at a point turns a body ([`Dim::lever`], card 9-70): `r` is the way from the body's
+/// centre to the point, `n` the unit normal of the push and `I` the body's inertia in the world.
+pub struct Lever<D: Dim> {
+    /// The change of angular velocity per unit of push: `I⁻¹ (r × n)`; zero for a body that
+    /// cannot turn.
+    pub turn: D::Ang,
+    /// The speed along `n` that this change of turn gives the point per unit of push:
+    /// `(r × n) · I⁻¹ (r × n)`, never below zero.
+    pub reach: f32,
+    /// The speed along `n` that the body's present turn gives the point: `n · (ω × r)`.
+    pub spin_speed: f32,
+}
+
+impl<D: Dim> Clone for Lever<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: Dim> Copy for Lever<D> {}
 
 /// A number-like value the world stores: it can be zero (`Default`), checked for finiteness and
 /// hashed.
@@ -241,6 +263,21 @@ pub trait Dim: Sized {
     #[must_use]
     fn depth(_a: &Placed<Self>, _b: &Placed<Self>) -> f32 {
         0.0
+    }
+
+    /// Where two placed shapes within `margin` of each other touch: the middle of the points of
+    /// their contact (card 9-70: where the time of impact pushes two bodies apart). The default is
+    /// none: the push acts on linear velocity only.
+    #[must_use]
+    fn meeting_point(_a: &Placed<Self>, _b: &Placed<Self>, _margin: f32) -> Option<Self::Vec> {
+        None
+    }
+
+    /// How a push along the unit vector `normal` at the world point `point` turns `body` (card
+    /// 9-70). The default is none: a dimension without it pushes linear velocity only.
+    #[must_use]
+    fn lever(_body: &Body<Self>, _point: Self::Vec, _normal: Self::Vec) -> Option<Lever<Self>> {
+        None
     }
 
     /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.

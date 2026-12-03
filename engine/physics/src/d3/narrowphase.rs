@@ -662,6 +662,15 @@ pub(super) fn depth(a: &Placed<D3>, b: &Placed<D3>) -> f32 {
     })
 }
 
+/// The middle of the points of the contact of `a` and `b` within `margin` (card 9-70); none when
+/// they are farther apart.
+pub(super) fn meeting_point(a: &Placed<D3>, b: &Placed<D3>, margin: f32) -> Option<Vec3> {
+    let manifold = collide(a, b, margin)?;
+    let points = manifold.active();
+    let sum = points.iter().fold(Vec3::ZERO, |sum, p| sum + p.point);
+    (!points.is_empty()).then(|| sum * (1.0 / points.len() as f32))
+}
+
 /// The manifold of two placed 3D shapes, normal from `a` to `b` (see [`crate::core::Dim::collide`]).
 pub(super) fn collide(a: &Placed<D3>, b: &Placed<D3>, margin: f32) -> Option<Manifold3> {
     if !(is_valid(a) && is_valid(b) && margin >= 0.0) {

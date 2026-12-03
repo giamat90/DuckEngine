@@ -4,10 +4,10 @@
 //! only up to a bound, and a thin plate that lands fast stops on a thick floor instead of passing it.
 
 use base::math::{Quat, Vec3};
-use physics::core::PhysicsError;
+use physics::core::{Dim, PhysicsError};
 use physics::d3::{
-    BodyDesc, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN, Hull,
-    STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, World, WorldConfig,
+    BodyDesc, BodyHandle, BodyKind, D3, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
+    Hull, STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, World, WorldConfig,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -1267,5 +1267,97 @@ fn two_cubes_that_overlap_and_move_together_keep_their_way_when_another_body_is_
         // The solver may change the way a little (the overlap is pushed out sideways).
         assert!(went > 0.9 * speed * DT, "{speed}: went {went}");
     }
+    Ok(())
+}
+
+/// The angular momentum of a body about the origin, of its motion and of its turn.
+fn angular_momentum(w: &World, handle: BodyHandle) -> Result<Vec3, PhysicsError> {
+    let body = w.body(handle)?;
+    let of_motion = body.position().cross(body.linear_velocity()) * body.mass();
+    let principal = body.rotation() * body.inertia_frame();
+    let local = principal.conjugate().rotate(body.angular_velocity());
+    let inverse = body.inverse_inertia();
+    let of_turn = Vec3::new(
+        local.x / inverse.x,
+        local.y / inverse.y,
+        local.z / inverse.z,
+    );
+    Ok(of_motion + principal.rotate(of_turn))
+}
+
+/// Card 9-70: a cube of half side 0.1 flies along x at `speed` at a free unit cube at rest, 0.3 m
+/// above its centre, with no gravity and the given restitution, and meets it in the second step:
+/// the unit cube's spin about z over the speed, and the total angular momentum about z after four
+/// steps over the one before. `shot_first` makes the shot first, so it comes first in the pair.
+fn off_centre_hit(
+    speed: f32,
+    restitution: f32,
+    shot_first: bool,
+) -> Result<(f32, f32), PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let mut target = BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, cube(0.5));
+    target.restitution = restitution;
+    let start = Vec3::new(-0.6 - speed * DT * 1.5, 0.3, 0.0);
+    let mut shot = BodyDesc::new(BodyKind::Dynamic, start, cube(0.1));
+    shot.restitution = restitution;
+    shot.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+    let (target, shot) = if shot_first {
+        let shot = w.create_body(&shot)?;
+        (w.create_body(&target)?, shot)
+    } else {
+        (w.create_body(&target)?, w.create_body(&shot)?)
+    };
+    let before = angular_momentum(&w, target)?.z + angular_momentum(&w, shot)?.z;
+    for _ in 0..4 {
+        w.step(DT)?;
+    }
+    let after = angular_momentum(&w, target)?.z + angular_momentum(&w, shot)?.z;
+    Ok((w.body(target)?.angular_velocity().z / speed, after / before))
+}
+
+#[test]
+fn a_fast_off_centre_hit_turns_the_body_it_hits_and_keeps_the_angular_momentum()
+-> Result<(), PhysicsError> {
+    // Card 9-70: the time of impact (from 60 m/s at 60 steps a second) parted the two along the
+    // normal only, so the hit body did not turn and the angular momentum was lost (kept: 0.008 at
+    // restitution 0) or turned round (-0.984 at restitution 1). The closed form of one push at
+    // the point, from the masses (unit cube 1 kg, inverse inertia 6 per kg m2; shot 0.008 kg) and
+    // the arm of 0.3 m: the push is (1 + e) v / (1 / 0.008 + 1 + 0.3 * 0.3 * 6) and turns the unit
+    // cube by -1.8 rad/s per unit of push. (The contact solver, below 60 m/s, turns it 4 to 6%
+    // less and keeps 92 to 99% of the angular momentum.)
+    for restitution in [0.0, 0.5, 1.0] {
+        let wanted = -(1.0 + restitution) * 1.8 / (1.0 / 0.008 + 1.0 + 0.54);
+        let cases = [false, true]
+            .into_iter()
+            .flat_map(|first| [61.0, 70.0, 100.0, 150.0, 175.0].map(|speed| (first, speed)));
+        for (shot_first, speed) in cases {
+            let (spin, kept) = off_centre_hit(speed, restitution, shot_first)?;
+            let case = format!("e {restitution}, {speed} m/s, shot first {shot_first}");
+            assert!(
+                (spin - wanted).abs() <= 0.001 * wanted.abs(),
+                "{case}: spin {spin}, wanted {wanted}"
+            );
+            assert!((kept - 1.0).abs() <= 0.001, "{case}: kept {kept}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_lever_of_a_spinning_unit_cube_at_a_point_of_its_face() -> Result<(), PhysicsError> {
+    // Card 9-70: arm r = (-0.5, 0.3, 0), normal n = x, inverse inertia 6 per kg m2 (1 kg), spin
+    // 2 rad/s about z: r x n = (0, 0, -0.3), so the turn is (0, 0, -1.8), the reach 0.3 * 1.8 and
+    // the point moves along n at (w x r) . n = -0.3 * 2.
+    let mut w = world(Vec3::ZERO)?;
+    let mut desc = BodyDesc::new(BodyKind::Dynamic, Vec3::new(1.0, 2.0, 3.0), cube(0.5));
+    desc.angular_velocity = Vec3::new(0.0, 0.0, 2.0);
+    let handle = w.create_body(&desc)?;
+    let point = Vec3::new(0.5, 2.3, 3.0);
+    let lever = D3::lever(w.body(handle)?, point, Vec3::new(1.0, 0.0, 0.0));
+    let lever = lever.ok_or(PhysicsError::Diverged)?;
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-5;
+    assert!(near(lever.turn.z, -1.8) && near(lever.turn.x, 0.0) && near(lever.turn.y, 0.0));
+    assert!(near(lever.reach, 0.54), "{}", lever.reach);
+    assert!(near(lever.spin_speed, -0.6), "{}", lever.spin_speed);
     Ok(())
 }

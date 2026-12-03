@@ -10,7 +10,7 @@ use super::body::{Body, BodyDesc, BodyHandle, BodyKind, BodyTag};
 use super::bounds::Bounds;
 use super::broadphase::Broadphase;
 use super::contact_run::ContactRun;
-use super::dim::{Dim, Magnitude, Placed, Quantity};
+use super::dim::{Dim, Lever, Magnitude, Placed, Quantity};
 use super::error::PhysicsError;
 use super::execution::SolverExecution;
 use super::hash::{HashBits, StateHasher};
@@ -235,23 +235,32 @@ fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
     ended.kind() == BodyKind::Dynamic && length > D::follow_limit() && length <= D::follow_cap()
 }
 
-/// The speed that `first` loses and `second` gains along `normal` (from `first` to `second`) when
-/// two bodies held back to their time of impact are parted (cards 9-61 to 9-63): one push, equal
-/// and opposite, worked out from the speeds they have now, as the contact solver would part them
-/// (the larger of their restitutions when they close at least `threshold`, none below it); `None`
-/// when they do not close or neither can move. Momentum is kept and no energy is added; a pair
-/// whose two hits name each other is parted once (after the first push they no longer close).
+/// The levers of the two bodies at the point where they meet (card 9-70): `None` where the
+/// dimension or the contact gives none.
+type Levers<D> = Option<(Lever<D>, Lever<D>)>;
+
+/// The push (an impulse) that `first` gives `second` along `normal` (from `first` to `second`)
+/// when two bodies held back to their time of impact are parted (cards 9-61 to 9-63): one push,
+/// equal and opposite, worked out from the speeds they have now, as the contact solver would part
+/// them (the larger of their restitutions when they close at least `threshold`, none below it);
+/// `None` when they do not close or neither can move. With `levers` the closing speed and the
+/// mass are those at the point where they meet, so the push turns them too (card 9-70): linear
+/// and angular momentum are kept and no energy is added. A pair whose two hits name each other is
+/// parted once (after the first push they no longer close).
 fn parting_push<D: Dim>(
-    first: &Body<D>,
-    second: &Body<D>,
+    (first, second): (&Body<D>, &Body<D>),
     normal: D::Vec,
+    levers: Option<&(Lever<D>, Lever<D>)>,
     threshold: f32,
-) -> Option<(f32, f32)> {
-    let closing =
-        D::along(first.linear_velocity(), normal) - D::along(second.linear_velocity(), normal);
-    let (inv_first, inv_second) = (first.inverse_mass(), second.inverse_mass());
-    let both = inv_first + inv_second;
-    if !(closing > 0.0 && both > 0.0) {
+) -> Option<f32> {
+    let (spin, reach) = levers.map_or((0.0, 0.0), |(a, b)| {
+        (a.spin_speed - b.spin_speed, a.reach + b.reach)
+    });
+    let closing = D::along(first.linear_velocity(), normal)
+        - D::along(second.linear_velocity(), normal)
+        + spin;
+    let moving = first.inverse_mass() + second.inverse_mass();
+    if !(closing > 0.0 && moving > 0.0) {
         return None;
     }
     let bounce = if closing >= threshold {
@@ -259,8 +268,20 @@ fn parting_push<D: Dim>(
     } else {
         0.0
     };
-    let push = (1.0 + bounce) * closing / both;
-    Some((push * inv_first, push * inv_second))
+    Some((1.0 + bounce) * closing / (moving + reach))
+}
+
+/// Gives a body that can move the share of a parting push of `amount` along `normal` that its
+/// mass takes, and the turn `lever` gives it (card 9-70); a body that cannot move (static,
+/// kinematic) is not pushed, so its state stays as it was.
+fn shove<D: Dim>(body: &mut Body<D>, normal: D::Vec, amount: f32, lever: Option<Lever<D>>) {
+    if body.inverse_mass() <= 0.0 {
+        return;
+    }
+    body.push_along(normal, amount * body.inverse_mass());
+    if let Some(lever) = lever {
+        body.push_turn(lever.turn * amount);
+    }
 }
 
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
@@ -1277,21 +1298,29 @@ impl<D: Dim> World<D> {
         let Some(&Some((_, normal, other))) = self.held.get(index) else {
             return;
         };
-        let pushes = match (self.scratch.get(index), self.scratch.get(other)) {
-            (Some(Some(first)), Some(Some(second))) => {
-                parting_push(first, second, normal, self.restitution_threshold)
-            }
-            _ => None,
-        };
-        let Some((first, second)) = pushes else {
+        let (Some(Some(first)), Some(Some(second))) =
+            (self.scratch.get(index), self.scratch.get(other))
+        else {
             return;
         };
-        // A body that cannot move (static, kinematic) is not pushed, so its state stays as it was.
-        if let Some(Some(body)) = self.scratch.get_mut(index).filter(|_| first > 0.0) {
-            body.push_along(normal, -first);
+        let levers: Levers<D> =
+            D::meeting_point(&first.placed(), &second.placed(), self.speculative_margin).and_then(
+                |point| {
+                    Some((
+                        D::lever(first, point, normal)?,
+                        D::lever(second, point, normal)?,
+                    ))
+                },
+            );
+        let threshold = self.restitution_threshold;
+        let Some(push) = parting_push((first, second), normal, levers.as_ref(), threshold) else {
+            return;
+        };
+        if let Some(Some(body)) = self.scratch.get_mut(index) {
+            shove(body, normal, -push, levers.map(|(lever, _)| lever));
         }
-        if let Some(Some(body)) = self.scratch.get_mut(other).filter(|_| second > 0.0) {
-            body.push_along(normal, second);
+        if let Some(Some(body)) = self.scratch.get_mut(other) {
+            shove(body, normal, push, levers.map(|(_, lever)| lever));
         }
     }
 
@@ -2196,6 +2225,58 @@ mod tests {
             Ok(world) => world,
             Err(error) => panic!("world must build: {error}"),
         }
+    }
+
+    fn lone_body(kind: BodyKind) -> Body<D2> {
+        match Body::from_desc(&Desc2::new(kind, Vec2::ZERO, circle(0.5))) {
+            Ok(body) => body,
+            Err(error) => panic!("body must build: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_parting_push_counts_the_spin_at_the_point_in_the_closing_speed_and_the_turn_in_the_mass()
+    {
+        // Card 9-70. 2D has no `along`, so the closing speed here is the spin's alone: 3 - 1.
+        let (first, second) = (lone_body(BodyKind::Dynamic), lone_body(BodyKind::Dynamic));
+        let a = Lever::<D2> {
+            turn: 2.0,
+            reach: 0.5,
+            spin_speed: 3.0,
+        };
+        let b = Lever::<D2> {
+            turn: -1.0,
+            reach: 0.25,
+            spin_speed: 1.0,
+        };
+        let normal = Vec2::new(1.0, 0.0);
+        let push = parting_push((&first, &second), normal, Some(&(a, b)), 100.0);
+        let mass = first.inverse_mass() + second.inverse_mass() + 0.75;
+        assert_eq!(push, Some(2.0 / mass));
+        assert_eq!(parting_push((&first, &second), normal, None, 100.0), None);
+    }
+
+    #[test]
+    fn a_shove_turns_a_body_that_can_move_by_its_lever_and_leaves_a_static_one_as_it_was() {
+        let lever = Lever::<D2> {
+            turn: 2.0,
+            reach: 0.5,
+            spin_speed: 3.0,
+        };
+        let normal = Vec2::new(0.0, 1.0);
+        let mut body = lone_body(BodyKind::Dynamic);
+        shove(&mut body, normal, -0.5, Some(lever));
+        assert_eq!(body.angular_velocity(), -1.0);
+        assert_eq!(
+            body.linear_velocity(),
+            normal * (-0.5 * body.inverse_mass())
+        );
+        let mut wall = lone_body(BodyKind::Static);
+        shove(&mut wall, normal, -0.5, Some(lever));
+        assert_eq!(
+            (wall.angular_velocity(), wall.linear_velocity()),
+            (0.0, Vec2::ZERO)
+        );
     }
 
     fn body_at(world: &mut World2, kind: BodyKind, x: f32, radius: f32) -> BodyHandle<D2> {

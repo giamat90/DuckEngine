@@ -409,6 +409,12 @@ impl<D: Dim> Body<D> {
         self.linear_velocity = self.linear_velocity + normal * amount;
     }
 
+    /// Adds `change` to the angular velocity (card 9-70: the turn of the push that parts two bodies
+    /// at their time of impact).
+    pub(crate) fn push_turn(&mut self, change: D::Ang) {
+        self.angular_velocity = self.angular_velocity + change;
+    }
+
     /// The shape at the body's position and orientation, as the narrowphase reads it.
     #[must_use]
     pub fn placed(&self) -> Placed<D> {
