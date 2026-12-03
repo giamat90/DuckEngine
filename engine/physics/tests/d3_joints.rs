@@ -897,3 +897,86 @@ fn a_fast_ball_that_hits_a_joined_pair_keeps_the_momentum_of_the_three() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn two_joined_bodies_that_may_collide_are_parted_as_two_when_they_meet_fast()
+-> Result<(), PhysicsError> {
+    // Card 9-72: a joint group moves alike under the push of the time of impact, but two bodies of
+    // one group that meet (a joint that lets its ends collide) are parted as two bodies: as one
+    // group the push would cancel, and they would still close after the step of the hit.
+    for speed in [120.0, 300.0, 1000.0] {
+        let mut w = world(Vec3::ZERO)?;
+        let start = 3.0 - 0.2 - speed * DT * 2.5;
+        let elastic = |d: &mut BodyDesc| d.restitution = 1.0;
+        let shot = bob(&mut w, Vec3::new(start, 0.0, 0.0), |d| {
+            d.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            d.restitution = 1.0;
+        })?;
+        let target = bob(&mut w, Vec3::new(3.0, 0.0, 0.0), elastic)?;
+        let rope = DistanceJoint3 {
+            limits: Some(LengthLimits {
+                min: 0.0,
+                max: 50.0,
+            }),
+            ..DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, 3.0)
+        };
+        let mut desc = JointDesc::new(shot, target, Joint3::Distance(rope));
+        desc.collide_connected = true;
+        w.create_joint(&desc)?;
+        for _ in 0..3 {
+            w.step(DT)?;
+        }
+        let (a, b) = (position(&w, shot)?, position(&w, target)?);
+        assert!(
+            a.x < b.x,
+            "{speed} m/s: the shot passed the target ({a:?}, {b:?})"
+        );
+        let (shot_v, target_v) = (speed_x(&w, shot)?, speed_x(&w, target)?);
+        assert!(
+            target_v > shot_v,
+            "{speed} m/s: they still close ({shot_v}, {target_v})"
+        );
+    }
+    Ok(())
+}
+
+fn speed_x(world: &World, handle: BodyHandle) -> Result<f32, PhysicsError> {
+    Ok(world.body(handle)?.linear_velocity().x)
+}
+
+#[test]
+fn a_ball_that_hits_a_joined_pair_off_centre_bounces_off_the_mass_of_the_pair()
+-> Result<(), PhysicsError> {
+    // Card 9-72: the push on a body of a joint group sees the mass of the whole group and no lever
+    // (the group moves alike, without a turn), so a ball of 1 kg that hits a pair of 1 kg cubes
+    // 0.3 m off the centre of the near one leaves at (1 - 2) / (1 + 2) of its speed, elastic.
+    let cube = Shape3::Box {
+        half_extents: Vec3::new(0.5, 0.5, 0.5),
+    };
+    let dense = 1.0 / (4.0 / 3.0 * core::f32::consts::PI * 0.001);
+    for speed in [120.0, 300.0] {
+        let mut w = world(Vec3::ZERO)?;
+        let shot = bob(&mut w, Vec3::new(-0.6 - speed * DT * 2.5, 0.3, 0.0), |d| {
+            d.linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            d.restitution = 1.0;
+            d.density = dense;
+        })?;
+        let near = bob(&mut w, Vec3::ZERO, |d| {
+            d.shape = cube;
+            d.restitution = 1.0;
+        })?;
+        let far = bob(&mut w, Vec3::new(1.2, 0.0, 0.0), |d| d.shape = cube)?;
+        let joint = BallJoint3::new(Vec3::new(0.6, 0.0, 0.0), Vec3::new(-0.6, 0.0, 0.0));
+        join(&mut w, near, far, Joint3::Ball(joint))?;
+        for _ in 0..4 {
+            w.step(DT)?;
+        }
+        let left = speed_x(&w, shot)?;
+        let wanted = -speed / 3.0;
+        assert!(
+            (left - wanted).abs() <= 0.02 * speed,
+            "{speed} m/s: the ball left at {left}, wanted {wanted}"
+        );
+    }
+    Ok(())
+}
