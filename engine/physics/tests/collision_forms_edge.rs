@@ -7,13 +7,21 @@
 //! finding to report, not a bound to loosen. Card 8-94: the prisms were first scanned in a frame
 //! that `Hull::new` had chosen by rounding; they are now in the frame of their points (a corner
 //! faces the other body) and the pins of the 24- and 32-corner prisms are re-measured there.
+//! Card 9-66 (the bounce goes over the contact points four times, 2026-12-02) moved four pins,
+//! scanned again in the same steps: the prisms are refused head-on from 1200 and 1550 with no
+//! friction and 2450 and 3250 with friction 0.5; the hull of eight corners is refused by spin
+//! about y only in narrow windows near the largest given spin; the capsules at 30 degrees step at
+//! 2000 (refused only at 1350 in a scan from 900 to 2500 in steps of 25); the box hit off the line
+//! is refused from
+//! 2100 with no friction and 2850 with friction 0.5 (36% apart). The 13 to 25% below is the
+//! finding of card 8-58 and was not measured again after card 9-66.
 //!
 //! What the numbers say: hits between different forms are refused from 900 to 4900 m/s (never in
 //! some cells), the lowest 900 at ratio 1000 (not pinned: a knife edge, card 8-96); the prisms of 24 and 32 corners are refused head-on
-//! with no friction from 1250 and 1600 m/s, the box is not; spin about x or y does not refuse a
-//! capsule or a box, but refuses the hull of the 8 corners of a box about y from 750
-//! rad/s (a square prism turned 45 degrees is not refused by spin at all); friction moves the edge
-//! of a hit off the line by 13 to 25%; stacks of 12 and 16 are never refused.
+//! with no friction from 1200 and 1550 m/s, the box is not; spin about x or y does not refuse a
+//! capsule or a box, and refuses the hull of the 8 corners of a box about y only in windows from
+//! 925 rad/s (a square prism turned 45 degrees is not refused by spin at all); friction moves the
+//! edge of a hit off the line by 13 to 25%; stacks of 12 and 16 are never refused.
 
 use base::dmath::sin_cos;
 use base::math::Vec3;
@@ -279,46 +287,63 @@ fn spin_of_1000_about_x_or_y_does_not_refuse_a_capsule_or_a_box() -> Result<(), 
 }
 
 #[test]
-fn a_hull_of_eight_corners_is_refused_by_spin_about_y_from_about_750_and_never_about_x()
+fn a_hull_of_eight_corners_steps_with_a_spin_of_850_about_y_and_1000_about_x()
 -> Result<(), PhysicsError> {
+    // Scan in steps of 25 (card 9-66; before it refused about y from about 750 at every friction):
+    // about y it is refused only from 925 to 975 with no friction, at 1000 with friction 3 and not
+    // at all with friction 0.5, so the refusals are knife edges near the largest given spin and
+    // are not pinned; about x nothing is refused. The pin keeps three scan steps from 925.
+    let about =
+        |axis: Vec3, turn: f32, friction| spinning_is_refused(Form::Hull8, axis * turn, friction);
     for friction in FRICTIONS {
-        let about = |axis: Vec3, turn: f32| spinning_is_refused(Form::Hull8, axis * turn, friction);
-        assert!(!about(Vec3::Y, 600.0)?, "y 600, friction {friction}");
-        assert!(about(Vec3::Y, 900.0)?, "y 900, friction {friction}");
-        assert!(!about(Vec3::X, 1000.0)?, "x 1000, friction {friction}");
-    }
-    Ok(())
-}
-
-#[test]
-fn the_prisms_of_24_and_32_corners_are_refused_head_on_at_2500_with_no_friction_and_not_with_friction_half()
--> Result<(), PhysicsError> {
-    // Edge in the scan, ratio 1000, a corner facing the other body (card 8-94): with friction 0
-    // 1250 (24 corners) and 1600 (32 corners), with friction 0.5 2650 and 3400; the box is not
-    // refused head-on at any friction. Before card 8-94 the prism of 24 corners was not refused
-    // and that of 32 corners was refused from 2050: the frame `Hull::new` chose (reviews/8-67.md).
-    for form in [Form::Prism12, Form::Prism16] {
-        assert!(spinning_is_refused(form, Vec3::ZERO, 0.0)?, "{form:?}");
         assert!(
-            !spinning_is_refused(form, Vec3::ZERO, FRICTION)?,
-            "{form:?}, friction {FRICTION}"
+            !about(Vec3::Y, 850.0, friction)?,
+            "y 850, friction {friction}"
+        );
+        assert!(
+            !about(Vec3::X, 1000.0, friction)?,
+            "x 1000, friction {friction}"
         );
     }
-    assert!(!spinning_is_refused(Form::Box, Vec3::ZERO, 0.0)?);
     Ok(())
 }
 
 #[test]
-fn friction_moves_the_edge_of_a_box_hit_off_the_line_from_about_1850_to_about_2450()
+fn the_prisms_of_24_and_32_corners_are_refused_head_on_at_2300_with_no_friction_and_not_with_friction_half()
 -> Result<(), PhysicsError> {
+    // Edge in the scan, ratio 1000, a corner facing the other body (card 9-66): with friction 0
+    // 1200 (24 corners) and 1550 (32 corners), with friction 0.5 2450 and 3250; the box is not
+    // refused head-on at any friction. Card 8-94 found 1250, 1600, 2650 and 3400 and pinned 2500,
+    // which the prism of 24 corners with friction 0.5 now passes; before card 8-94 the prism of 24
+    // corners was not refused and that of 32 corners was refused from 2050: the frame `Hull::new`
+    // chose (reviews/8-67.md).
+    let refused = |form, friction| -> Result<bool, PhysicsError> {
+        Ok(!Hit {
+            friction,
+            ..Hit::new(form, form, HEAVY, 2300.0)
+        }
+        .steps()?)
+    };
+    for form in [Form::Prism12, Form::Prism16] {
+        assert!(refused(form, 0.0)?, "{form:?}");
+        assert!(!refused(form, FRICTION)?, "{form:?}, friction {FRICTION}");
+    }
+    assert!(!refused(Form::Box, 0.0)?);
+    Ok(())
+}
+
+#[test]
+fn friction_moves_the_edge_of_a_box_hit_off_the_line_from_about_2100_to_about_2850()
+-> Result<(), PhysicsError> {
+    // The edges were 1850 and 2450 before card 9-66 (scanned again in `collision_offline_friction`).
     // Why: card 8-92, `collision_offline_friction.rs` (the spin of the struck body, which friction lowers).
     let off_the_line = |friction| Hit {
         offset: OFFSET,
         friction,
-        ..Hit::new(Form::Box, Form::Box, 1.0, 2150.0)
+        ..Hit::new(Form::Box, Form::Box, 1.0, 2200.0)
     };
-    assert!(!off_the_line(0.0).steps()?, "friction 0 at 2150");
-    assert!(off_the_line(FRICTION).steps()?, "friction 0.5 at 2150");
+    assert!(!off_the_line(0.0).steps()?, "friction 0 at 2200");
+    assert!(off_the_line(FRICTION).steps()?, "friction 0.5 at 2200");
     Ok(())
 }
 
@@ -348,12 +373,13 @@ fn capsules_at_an_angle(speed: f32) -> Result<bool, PhysicsError> {
 }
 
 #[test]
-fn two_capsules_at_30_degrees_step_at_1000_and_are_refused_at_2000_with_a_window_of_steps_near_1400()
--> Result<(), PhysicsError> {
-    // In the scan this cell is refused at 1350, steps from 1375 to 1425 and is refused again from
-    // 1450: not monotone. Only the two points away from that are pinned.
-    assert!(capsules_at_an_angle(1000.0)?);
-    assert!(!capsules_at_an_angle(2000.0)?);
+fn two_capsules_at_30_degrees_step_at_1000_2000_and_2500() -> Result<(), PhysicsError> {
+    // In the scan from 900 to 2500 in steps of 25 (card 9-66) this cell is refused at 1350 only.
+    // Before card 9-66 it was refused at 1350, stepped from 1375 to 1425 and was refused again
+    // from 1450, so 2000 was a refused pin. The single refused point is a knife edge, not pinned.
+    for speed in [1000.0, 2000.0, 2500.0] {
+        assert!(capsules_at_an_angle(speed)?, "{speed}");
+    }
     Ok(())
 }
 
@@ -361,6 +387,23 @@ fn two_capsules_at_30_degrees_step_at_1000_and_are_refused_at_2000_with_a_window
 /// lowest height of any dynamic body after 240 steps, or `None` when a step was refused or a body
 /// is not finite (`f32::min` would skip a NaN).
 fn stack_hit(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<Option<f32>, PhysicsError> {
+    let mut world = stack_scene(boxes, form, speed, clamp)?;
+    for _ in 0..STACK_STEPS {
+        if world.step(DT).is_err() {
+            return Ok(None);
+        }
+    }
+    let heights: Vec<f32> = world
+        .iter()
+        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+        .map(|(_, body)| body.position().y)
+        .collect();
+    let lowest = heights.iter().copied().fold(f32::MAX, f32::min);
+    Ok(heights.iter().all(|y| y.is_finite()).then_some(lowest))
+}
+
+/// `boxes` boxes on a floor, a body of density five on top moving down at `speed`.
+fn stack_scene(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<d3::World, PhysicsError> {
     let mut world = world(32, d3::STANDARD_GRAVITY, clamp)?;
     world.create_body(&d3::BodyDesc::new(
         d3::BodyKind::Static,
@@ -385,18 +428,46 @@ fn stack_hit(boxes: u8, form: Form, speed: f32, clamp: bool) -> Result<Option<f3
             shape(form)?,
         )
     })?;
+    Ok(world)
+}
+
+/// The lowest centre of a dynamic body of `world` that is over the floor (a body knocked beyond
+/// the edge of the floor falls past it and is not counted), or `None` when a body is not finite.
+fn lowest_over_the_floor(world: &d3::World) -> Option<f32> {
+    let centres = world
+        .iter()
+        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
+        .map(|(_, body)| body.position());
+    centres
+        .map(|at| (at.x.is_finite() && at.y.is_finite() && at.z.is_finite()).then_some(at))
+        .try_fold(f32::MAX, |lowest, at| {
+            let at = at?;
+            let over = at.x.abs() < FLOOR_HALF_WIDTH && at.z.abs() < FLOOR_HALF_WIDTH;
+            Some(if over { lowest.min(at.y) } else { lowest })
+        })
+}
+
+/// [`stack_scene`] run for 240 steps: the lowest centre of a body over the floor at the end of any
+/// step, or `None` when a step is refused or a body is not finite. A body wholly inside the floor
+/// has its centre below -0.5.
+fn deepest_in_the_floor(
+    boxes: u8,
+    form: Form,
+    speed: f32,
+    clamp: bool,
+) -> Result<Option<f32>, PhysicsError> {
+    let mut world = stack_scene(boxes, form, speed, clamp)?;
+    let mut deepest = f32::MAX;
     for _ in 0..STACK_STEPS {
         if world.step(DT).is_err() {
             return Ok(None);
         }
+        let Some(lowest) = lowest_over_the_floor(&world) else {
+            return Ok(None);
+        };
+        deepest = deepest.min(lowest);
     }
-    let heights: Vec<f32> = world
-        .iter()
-        .filter(|(_, body)| body.kind() == d3::BodyKind::Dynamic)
-        .map(|(_, body)| body.position().y)
-        .collect();
-    let lowest = heights.iter().copied().fold(f32::MAX, f32::min);
-    Ok(heights.iter().all(|y| y.is_finite()).then_some(lowest))
+    Ok(Some(deepest))
 }
 
 const STACK_FORMS: [Form; 5] = [
@@ -439,16 +510,46 @@ fn a_stack_of_12_or_16_hit_at_10_metres_per_second_stays_on_the_floor() -> Resul
 }
 
 #[test]
-fn a_taller_stack_hit_at_4900_ends_far_below_the_floor_and_the_clamp_bounds_the_fall()
+fn a_taller_stack_hit_at_4900_ends_tens_of_metres_below_the_floor_at_most_and_the_clamp_bounds_the_fall()
 -> Result<(), PhysicsError> {
+    // Card 9-72 replaced `a_taller_stack_hit_at_4900_ends_far_below_the_floor_and_the_clamp_bounds_
+    // the_fall`: with the time of impact following the hitting body, the lowest body ends 67.8 m
+    // (box), 53.6 m (prism of 16) and 106.8 m (irregular hull) below the floor, where all three
+    // ended 19666 m below before; under the clamp every body stays above it (2061 m below before).
+    // A body below the floor now has been knocked beyond its edge and falls past it (card 9-75:
+    // none goes through it, `no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor`).
     for form in [Form::Box, Form::Prism16, Form::Irregular] {
         let free = stack_hit(12, form, 4900.0, false)?;
         let clamped = stack_hit(12, form, 4900.0, true)?;
-        assert!(free.is_some_and(|y| y < -5000.0), "{form:?} free {free:?}");
+        assert!(free.is_some_and(|y| y > -200.0), "{form:?} free {free:?}");
         assert!(
-            clamped.is_some_and(|y| y > -2500.0),
+            clamped.is_some_and(|y| y > 0.0),
             "{form:?} clamped {clamped:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor()
+-> Result<(), PhysicsError> {
+    // Card 9-75: the bodies that end below the floor were knocked beyond its edge. Over the floor
+    // a body sinks into it at most to its centre 0.04 m below the top (a prism of 16 on 12 boxes at
+    // 400 m/s) and 0.31 m below under the clamp (a box on 12 boxes at 400 m/s), and comes back out
+    // (card 9-80); none is ever wholly in it (centre below -0.5). A refused step or a body that is
+    // not finite fails the test.
+    let cases = [12, 16]
+        .into_iter()
+        .flat_map(|n| STACK_FORMS.map(|f| (n, f)))
+        .flat_map(|(n, f)| [400.0, 1000.0, 4900.0].map(|speed| (n, f, speed)));
+    for (boxes, form, speed) in cases {
+        for clamp in [false, true] {
+            let deepest = deepest_in_the_floor(boxes, form, speed, clamp)?;
+            assert!(
+                deepest.is_some_and(|y| y > -0.5),
+                "{boxes}, {form:?} at {speed}, clamp {clamp}: centre {deepest:?}"
+            );
+        }
     }
     Ok(())
 }

@@ -32,5 +32,11 @@ panic = "abort"
 [profile.dev.package.physics]
 opt-level = 2
 
+# Card 9-64: the asset tool too. Its hull test took 37 to 49 s in a debug build alone and went
+# over its limit when other test runs shared the machine. Overflow checks and debug assertions
+# stay on.
+[profile.dev.package.tools_assetc]
+opt-level = 2
+
 [profile.release]
 panic = "abort"

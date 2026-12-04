@@ -61,12 +61,15 @@ fn chain2() -> Result<d2::World, PhysicsError> {
     Ok(world)
 }
 
+/// Four boxes in a row in 3D, the first moving at 1250 m/s, each next three times lighter:
+/// refused at the second step, when the third spins the fourth beyond the bound (card 9-72; the
+/// chain of three at the largest given speed of `chain2` steps in 3D since that card).
 fn chain3() -> Result<d3::World, PhysicsError> {
     let mut world = world3()?;
-    for (index, density) in [9.0, 3.0, 1.0].into_iter().enumerate() {
+    for (index, density) in [27.0, 9.0, 3.0, 1.0].into_iter().enumerate() {
         let first = index == 0;
         world.create_body(&d3::BodyDesc {
-            linear_velocity: Vec3::new(if first { d3::MAX_GIVEN_SPEED } else { 0.0 }, 0.0, 0.0),
+            linear_velocity: Vec3::new(if first { 1250.0 } else { 0.0 }, 0.0, 0.0),
             density,
             restitution: 1.0,
             ..d3::BodyDesc::new(

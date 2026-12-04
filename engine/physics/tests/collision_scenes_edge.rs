@@ -6,10 +6,19 @@
 //! What was found: a chain of spheres does not amplify a speed (the peak stays below twice the
 //! starting speed, for three and four links); boxes are healthy up to the speeds and spins of a
 //! normal scene, and are refused only at the top of the given range, where a box that spins at the
-//! largest given spin hits a much lighter one at rest, or a short chain of boxes moves at the largest
-//! given speed.
+//! largest given spin hits a much lighter one at rest, or a short chain of boxes moves at the
+//! largest given speed. Card 9-66 moved one pin in 3D: the heavy spinning box at 1000 m/s now steps a
+//! hair under the spin bound (not pinned), and is refused from 4000. Card 9-69 did the same in 2D: the
+//! heavy spinning box now steps there from 750 to 4750 m/s.
+//!
+//! Card 9-72 (the time of impact follows every speed, and a row no longer passes through itself)
+//! moved the 3D rows: a chain of spheres now amplifies a speed as an elastic cascade does (the
+//! heaviest first, each next lighter: up to `(2r/(r+1))` per link), never beyond it, and is refused
+//! where that cascade would pass the speed bound; a row of four boxes at 1250 m/s is refused at its
+//! second step for spin (an off-centre hit on the lightest box, card 9-70), and the chain of three
+//! boxes at the largest given speed now steps in 3D, while the row of four is refused at once.
 
-use base::math::{Vec2, Vec3};
+use base::math::{Quat, Vec2, Vec3};
 use physics::core::PhysicsError;
 use physics::{d2, d3};
 
@@ -175,44 +184,76 @@ fn row(form: Form, links: u32, ratio: f32, speed: f32) -> Row {
 
 const CHAINS: [(u32, f32); 4] = [(3, 3.0), (3, 10.0), (4, 3.0), (4, 10.0)];
 
+/// The peak speed an elastic row of `links` spheres, each `ratio` times lighter than the one
+/// before it, can reach from `speed`: one two-body bounce per link, `2 ratio / (ratio + 1)` each.
+fn cascade(links: u32, ratio: f32, speed: f32) -> f32 {
+    (1..links).fold(speed, |reached, _| reached * 2.0 * ratio / (ratio + 1.0))
+}
+
 #[test]
-fn a_chain_of_spheres_does_not_amplify_a_speed_beyond_a_two_body_bounce() -> Result<(), PhysicsError>
+fn a_chain_of_spheres_amplifies_a_speed_no_more_than_an_elastic_cascade() -> Result<(), PhysicsError>
 {
-    let speed = d2::MAX_GIVEN_SPEED;
+    // Card 9-72 replaced `a_chain_of_spheres_does_not_amplify_a_speed_beyond_a_two_body_bounce`:
+    // in 3D the row now carries the cascade, so the peak passed twice the starting speed (2.55 at
+    // three links, ratio 10, 1250 m/s; the cascade is 3.31). 2D is as it was.
     for (links, ratio) in CHAINS {
-        for seen in both(row(Form::Round, links, ratio, speed))? {
-            assert!(seen.refused.is_none(), "{links} links, ratio {ratio}");
-            assert!(
-                seen.linear < 2.0 * speed,
-                "{links} links, ratio {ratio}: {}",
-                seen.linear
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn chains_of_boxes_at_ordinary_fast_speeds_step_in_2d_and_3d() -> Result<(), PhysicsError> {
-    for (links, ratio) in CHAINS {
-        for seen in both(row(Form::Boxy, links, ratio, 1250.0))? {
-            assert!(seen.refused.is_none(), "{links} links, ratio {ratio}");
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_chain_of_three_boxes_at_the_largest_given_speed_is_refused_at_the_second_step()
--> Result<(), PhysicsError> {
-    for seen in both(row(Form::Boxy, 3, 3.0, d2::MAX_GIVEN_SPEED))? {
-        assert_eq!(seen.refused, Some((1, PhysicsError::Diverged)));
+        let flat = run2(row(Form::Round, links, ratio, d2::MAX_GIVEN_SPEED))?;
+        assert!(flat.refused.is_none(), "2D {links} links, ratio {ratio}");
         assert!(
-            seen.linear < d2::MAX_SPEED,
-            "the step before was inside the bound: {}",
-            seen.linear
+            flat.linear < 2.0 * d2::MAX_GIVEN_SPEED,
+            "2D {links}, {ratio}"
         );
     }
+    let cases = CHAINS.into_iter().flat_map(|(links, ratio)| {
+        [1250.0, d2::MAX_GIVEN_SPEED].map(|speed| (links, ratio, speed))
+    });
+    for (links, ratio, speed) in cases {
+        let most = cascade(links, ratio, speed);
+        let seen = run3(row(Form::Round, links, ratio, speed))?;
+        assert!(
+            seen.linear <= most,
+            "{links}, {ratio}, {speed}: {} of {most}",
+            seen.linear
+        );
+        assert!(
+            seen.refused.is_none() || most > d2::MAX_SPEED,
+            "{links} links, ratio {ratio}, {speed} m/s: refused below the bound ({most})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn chains_of_boxes_at_ordinary_fast_speeds_step_in_2d_and_in_3d_but_four_at_ratio_3()
+-> Result<(), PhysicsError> {
+    // Card 9-72 moved the row of four boxes, ratio 3, in 3D: refused at its second step, for spin
+    // beyond the bound after the third box hits the lightest off its centre (speeds below 2207 m/s
+    // and 76 rad/s before it). The others step, as before.
+    for (links, ratio) in CHAINS {
+        let [flat, solid] = both(row(Form::Boxy, links, ratio, 1250.0))?;
+        assert!(flat.refused.is_none(), "2D {links} links, ratio {ratio}");
+        let expected = ((links, ratio) == (4, 3.0)).then_some((1, PhysicsError::Diverged));
+        assert_eq!(solid.refused, expected, "3D {links} links, ratio {ratio}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chain_of_three_boxes_at_the_largest_given_speed_is_refused_at_the_second_step_in_2d()
+-> Result<(), PhysicsError> {
+    // Card 9-72: in 3D the chain of three now steps (peak 8951 m/s, below the bound) and the row
+    // of four is refused at once.
+    let [flat, solid] = both(row(Form::Boxy, 3, 3.0, d2::MAX_GIVEN_SPEED))?;
+    assert_eq!(flat.refused, Some((1, PhysicsError::Diverged)));
+    assert!(
+        flat.linear < d2::MAX_SPEED,
+        "the step before: {}",
+        flat.linear
+    );
+    assert_eq!(solid.refused, None);
+    assert!(solid.linear < d2::MAX_SPEED, "3D peak {}", solid.linear);
+    let four = run3(row(Form::Boxy, 4, 3.0, d2::MAX_GIVEN_SPEED))?;
+    assert_eq!(four.refused, Some((0, PhysicsError::Diverged)));
     Ok(())
 }
 
@@ -250,18 +291,28 @@ fn a_light_box_spinning_at_the_largest_given_spin_hits_a_heavy_one_at_rest_and_s
 }
 
 #[test]
-fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_and_is_refused()
+fn a_heavy_box_spinning_at_the_largest_given_spin_hits_a_light_one_steps_in_2d_and_is_refused_in_3d_at_5000()
 -> Result<(), PhysicsError> {
-    let hit = Row {
+    // Card 9-66 (the 3D bounce goes over the contact points four times, 2026-12-02): at 1000 m/s
+    // the 3D scene now steps with its fastest spin a hair under the bound (1998 of 2000), a knife
+    // edge that is not pinned; in the scan (250 to 5000) 3D is refused at 500, steps from 1000 to
+    // 3000 and is refused at 4000 and 5000. Card 9-69 (the same in 2D): in the scan (250 to 5000,
+    // steps of 250) 2D is refused only at 500 and 5000, single points that are not pinned; it
+    // steps from 750 to 4750 (before card 9-69 it was refused at 1000).
+    let hit = |speed| Row {
         spin: d2::MAX_GIVEN_SPIN,
-        ..row(Form::Boxy, 2, 1000.0, 1000.0)
+        ..row(Form::Boxy, 2, 1000.0, speed)
     };
-    for seen in both(hit)? {
-        assert_eq!(
-            seen.refused.map(|(_, error)| error),
-            Some(PhysicsError::Diverged)
-        );
+    for speed in [1000.0, 2500.0] {
+        let [flat, _] = both(hit(speed))?;
+        assert!(flat.refused.is_none(), "2D at {speed}");
     }
+    let [_, solid] = both(hit(d3::MAX_GIVEN_SPEED))?;
+    assert_eq!(
+        solid.refused.map(|(_, error)| error),
+        Some(PhysicsError::Diverged),
+        "3D at the largest given speed"
+    );
     Ok(())
 }
 
@@ -286,7 +337,8 @@ fn spheres_that_spin_at_the_largest_given_spin_do_not_gain_spin_from_a_hit()
 
 /// Which body is destroyed matters: the error names none. In the refused chain of three boxes the
 /// fast first body is not the cure (the other two already carry the speed and meet), the middle
-/// one is.
+/// one is. In 3D the row is four boxes at 1250 m/s (card 9-72: the chain of three now steps there),
+/// refused when the third box spins the fourth: either of those is the cure, the first is not.
 fn after_destroying2(which: usize) -> Result<Result<(), PhysicsError>, PhysicsError> {
     let mut world = row2(row(Form::Boxy, 3, 3.0, d2::MAX_GIVEN_SPEED))?;
     assert_eq!(world.step(DT), Ok(()));
@@ -301,7 +353,7 @@ fn after_destroying2(which: usize) -> Result<Result<(), PhysicsError>, PhysicsEr
 }
 
 fn after_destroying3(which: usize) -> Result<Result<(), PhysicsError>, PhysicsError> {
-    let mut world = row3(row(Form::Boxy, 3, 3.0, d2::MAX_GIVEN_SPEED))?;
+    let mut world = row3(row(Form::Boxy, 4, 3.0, 1250.0))?;
     assert_eq!(world.step(DT), Ok(()));
     assert_eq!(world.step(DT), Err(PhysicsError::Diverged));
     let victim = world
@@ -317,9 +369,9 @@ fn after_destroying3(which: usize) -> Result<Result<(), PhysicsError>, PhysicsEr
 fn destroying_a_body_of_the_offending_contact_lets_the_world_step_again() -> Result<(), PhysicsError>
 {
     assert_eq!(after_destroying2(1)?, Ok(()));
-    assert_eq!(after_destroying3(1)?, Ok(()));
-    assert_eq!(after_destroying2(2)?, Ok(()));
     assert_eq!(after_destroying3(2)?, Ok(()));
+    assert_eq!(after_destroying2(2)?, Ok(()));
+    assert_eq!(after_destroying3(3)?, Ok(()));
     Ok(())
 }
 
@@ -327,5 +379,153 @@ fn destroying_a_body_of_the_offending_contact_lets_the_world_step_again() -> Res
 fn destroying_the_fast_first_body_does_not_cure_the_refusal() -> Result<(), PhysicsError> {
     assert_eq!(after_destroying2(0)?, Err(PhysicsError::Diverged));
     assert_eq!(after_destroying3(0)?, Err(PhysicsError::Diverged));
+    Ok(())
+}
+
+/// Card 9-72: in the 3D row, the first body that passed through the one ahead of it in
+/// [`STEPS`] steps (the two changed order along the row and their shapes overlapped on the way),
+/// and whether a step was refused. Bodies that change order while passing beside each other are
+/// not counted. Card 9-77 made the test of the overlap use the exact shapes: two balls overlap when their centres
+/// come closer than one metre; two cubes when no axis of the separating-axis test parts them at
+/// one of [`SAMPLES`] poses along the step (card 9-72 took one metre for both, which misses cubes
+/// that touch corner first with their centres up to 1.73 m apart). The cubes are sampled, so an
+/// overlap shorter than a step over [`SAMPLES`] can be missed.
+fn passes_through(row: Row) -> Result<(Option<usize>, bool), PhysicsError> {
+    let mut world = row3(row)?;
+    let mut before = poses(&world);
+    for _ in 0..STEPS {
+        if world.step(DT).is_err() {
+            return Ok((None, true));
+        }
+        let now = poses(&world);
+        let through = (1..now.len()).find(|&i| {
+            now[i].0.x < now[i - 1].0.x
+                && overlapped(row.form, [before[i - 1], now[i - 1]], [before[i], now[i]])
+        });
+        if through.is_some() {
+            return Ok((through, false));
+        }
+        before = now;
+    }
+    Ok((None, false))
+}
+
+/// Where every body of `world` is and how it is turned, in body order.
+fn poses(world: &d3::World) -> Vec<(Vec3, Quat)> {
+    world
+        .iter()
+        .map(|(_, body)| (body.position(), body.rotation()))
+        .collect()
+}
+
+/// Poses of a step at which two cubes are tested for overlap.
+const SAMPLES: u16 = 400;
+
+/// Whether two bodies of `form` that moved from the first to the second pose of `a` and of `b` in
+/// the same time overlapped on the way.
+fn overlapped(form: Form, a: [(Vec3, Quat); 2], b: [(Vec3, Quat); 2]) -> bool {
+    match form {
+        Form::Round => closest(a[0].0, a[1].0, b[0].0, b[1].0) < 1.0,
+        Form::Boxy => (0..=SAMPLES).any(|sample| {
+            let t = f32::from(sample) / f32::from(SAMPLES);
+            cubes_overlap(between(a, t), between(b, t))
+        }),
+    }
+}
+
+/// The pose a fraction `t` of the way from the first to the second of `pose`.
+fn between(pose: [(Vec3, Quat); 2], t: f32) -> (Vec3, Quat) {
+    let [(from, turn_from), (to, turn_to)] = pose;
+    let turn = turn_from.nlerp(turn_to, t).unwrap_or(turn_to);
+    (from + (to - from) * t, turn)
+}
+
+/// Whether two unit cubes at these poses overlap: no axis of the separating-axis test (the three
+/// face normals of each and the nine cross products) parts them.
+fn cubes_overlap(a: (Vec3, Quat), b: (Vec3, Quat)) -> bool {
+    let axes_of = |turn: Quat| [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| turn.rotate(axis));
+    let (faces_a, faces_b) = (axes_of(a.1), axes_of(b.1));
+    let crossed = faces_a
+        .iter()
+        .flat_map(|&first| faces_b.map(|second| first.cross(second)))
+        .filter_map(Vec3::normalized);
+    let reach =
+        |faces: &[Vec3; 3], axis: Vec3| faces.iter().map(|f| 0.5 * f.dot(axis).abs()).sum::<f32>();
+    let apart = b.0 - a.0;
+    faces_a
+        .into_iter()
+        .chain(faces_b)
+        .chain(crossed)
+        .all(|axis| apart.dot(axis).abs() < reach(&faces_a, axis) + reach(&faces_b, axis))
+}
+
+/// The closest two centres come while moving in a straight line from `a0` to `a1` and from `b0`
+/// to `b1` in the same time.
+fn closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> f32 {
+    let (start, change) = (a0 - b0, (a1 - b1) - (a0 - b0));
+    let along = change.dot(change);
+    let t = if along > 0.0 {
+        (-start.dot(change) / along).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (start + change * t).length()
+}
+
+#[test]
+fn two_cubes_turned_corner_to_corner_overlap_with_their_centres_more_than_a_metre_apart() {
+    // Card 9-77: the test of card 9-72 (centres closer than one metre) misses these.
+    let turned =
+        Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_4).unwrap_or(Quat::IDENTITY);
+    let still = (Vec3::ZERO, Quat::IDENTITY);
+    // A cube turned by 45 degrees reaches 0.707 m along x: 1.15 m apart, the two overlap.
+    let near = (Vec3::new(1.15, 0.0, 0.0), turned);
+    assert!(overlapped(Form::Boxy, [still, still], [near, near]));
+    assert!(closest(still.0, still.0, near.0, near.0) > 1.0);
+    // 1.25 m apart they do not, and two straight cubes 1.01 m apart do not either.
+    assert!(!cubes_overlap(still, (Vec3::new(1.25, 0.0, 0.0), turned)));
+    assert!(!cubes_overlap(
+        still,
+        (Vec3::new(1.01, 0.0, 0.0), Quat::IDENTITY)
+    ));
+    // A cube that crosses another within a step overlaps it on the way, though both ends are apart.
+    let crossing = [
+        (Vec3::new(-2.0, 0.0, 0.0), Quat::IDENTITY),
+        (Vec3::new(2.0, 0.0, 0.0), Quat::IDENTITY),
+    ];
+    assert!(overlapped(Form::Boxy, crossing, [still, still]));
+}
+
+#[test]
+fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
+-> Result<(), PhysicsError> {
+    // Card 9-72 (owner, 2026-12-03: fix the chains in this card): rows of four boxes passed through
+    // themselves from 100 m/s with the cap of 180 m/s, longer rows from 60 m/s, and a row of three
+    // from 450 once the cap was lifted. Four causes: a pair that began its step inside each other
+    // was left to its contact; a later round did not search a body whose way ran across the
+    // shortened path of one held back before it; a slow pair that began apart was left to a
+    // contact made from the speeds at the start of the step; four rounds were too few for rows of
+    // six to eight.
+    let cases = [Form::Boxy, Form::Round]
+        .into_iter()
+        .flat_map(|form| (3..=8).map(move |links| (form, links)))
+        .flat_map(|(form, links)| [1.0, 2.0, 3.0, 10.0].map(|ratio| (form, links, ratio)))
+        .flat_map(|(form, links, ratio)| {
+            [60.0, 100.0, 150.0, 250.0, 450.0, 1000.0, 2500.0]
+                .map(|speed| (form, links, ratio, speed))
+        });
+    // A refused row ends its run, so it shows little; 18 of the 336 are refused within three
+    // steps, all at 1000 m/s and above (independent review), so every slower row ran its 40 steps.
+    for (form, links, ratio, speed) in cases {
+        let (through, refused) = passes_through(row(form, links, ratio, speed))?;
+        assert!(
+            through.is_none(),
+            "{links} links, ratio {ratio}, {speed} m/s: body {through:?} passed through"
+        );
+        assert!(
+            !refused || speed >= 1000.0,
+            "{links}, {ratio}, {speed} m/s: refused"
+        );
+    }
     Ok(())
 }

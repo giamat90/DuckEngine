@@ -1,15 +1,19 @@
-//! Card 8-92: why friction moves the speed edge of a box hit 0.4 m off the line (1850 m/s with no
-//! friction, 2450 with friction 0.5, `collision_forms_edge.rs`). Measured on 2026-11-30 in 3D
-//! (release, ratio 1, restitution 1, bodies 0.9 m apart, so 0.1 m overlapped, no gravity).
+//! Card 8-92: why friction moves the speed edge of a box hit 0.4 m off the line (now between 2050
+//! and 2100 m/s with no friction, between 2800 and 2850 with friction 0.5). Measured on 2026-11-30
+//! in 3D (release, ratio 1, restitution 1, bodies 0.9 m apart, so 0.1 m overlapped, no gravity);
+//! measured again on 2026-12-02 after card 9-66 (the bounce goes over the contact points four
+//! times): the edges were 1850 and 2450, the rate 1.085 per m/s, and the refusal named the struck
+//! body only.
 //!
-//! What the numbers say: the refusal is the spin bound of the struck body (card 8-66 found the
-//! same head-on); the spin the first step gives it is proportional to the speed, so the edge is
-//! `MAX_SPIN` over that rate; friction lowers the rate by about 22% (the torque of the friction
-//! impulses opposes the torque of the off-centre normal impulses), so the edge moves up by about a
-//! third; friction does nothing in a solve with no sweep after the first normal impulse, and its
-//! effect is the same from friction 0.5 to 3 (not the cone). The hit and its mirror do not give
-//! the same spin (the order of the contact points, card 8-91). These are observations of one scene,
-//! not promises: a pin that moves is a finding to report, not a bound to loosen.
+//! What the numbers say: the refusal is the spin bound of the two bodies, which now spin alike
+//! (card 8-66 found the same head-on); the spin the first step gives the struck body is
+//! proportional to the speed, so the edge is `MAX_SPIN` over that rate; friction lowers the rate by
+//! about a quarter (the torque of the friction impulses opposes the torque of the off-centre normal
+//! impulses), so the edge moves up by about a third; friction does nothing in a solve with no sweep
+//! after the first normal impulse, and its effect is the same from friction 0.5 to 3 (not the
+//! cone). The hit and its mirror give the same spin since card 9-66 (before it they did not: the
+//! order of the contact points, card 8-91). These are observations of one scene, not promises: a
+//! pin that moves is a finding to report, not a bound to loosen.
 
 use base::math::Vec3;
 use physics::core::{MAX_SPEED, MAX_SPIN, PhysicsError};
@@ -108,10 +112,11 @@ impl Hit {
 }
 
 #[test]
-fn the_refusal_is_the_spin_bound_of_the_struck_body_with_and_without_friction()
+fn the_refusal_is_the_spin_bound_of_both_bodies_with_and_without_friction()
 -> Result<(), PhysicsError> {
-    // (friction, a speed that steps, a speed that is refused): the edges are 1850 and 2450.
-    for (friction, below, above) in [(0.0, 1800.0, 1900.0), (0.5, 2400.0, 2500.0)] {
+    // (friction, a speed that steps, a speed that is refused): one scan step of 50 from the edges,
+    // which lie between 2050 and 2100, and between 2800 and 2850.
+    for (friction, below, above) in [(0.0, 2000.0, 2150.0), (0.5, 2750.0, 2900.0)] {
         let [thrown, struck] = Hit::new(below, friction).after_one_step()?;
         assert!(
             struck.1 > 0.9 * MAX_SPIN,
@@ -123,7 +128,7 @@ fn the_refusal_is_the_spin_bound_of_the_struck_body_with_and_without_friction()
             "friction {friction}: spin {}",
             struck.1
         );
-        // The worst case measured is 21% of the linear bound.
+        // The worst case measured is 24% of the linear bound.
         assert!(
             thrown.0.max(struck.0) < 0.25 * MAX_SPEED,
             "friction {friction}: linear"
@@ -135,13 +140,13 @@ fn the_refusal_is_the_spin_bound_of_the_struck_body_with_and_without_friction()
         assert!(Hit::new(below, friction).refusal()?.is_none());
         let (_, handles) = Hit::new(above, friction).world()?;
         let named = Hit::new(above, friction).refusal()?;
-        assert_eq!(named, Some((0, vec![handles[1]])), "friction {friction}");
+        assert_eq!(named, Some((0, handles.to_vec())), "friction {friction}");
     }
     Ok(())
 }
 
 #[test]
-fn the_spin_is_proportional_to_the_speed_and_friction_lowers_the_rate_by_about_a_fifth()
+fn the_spin_is_proportional_to_the_speed_and_friction_lowers_the_rate_by_about_a_quarter()
 -> Result<(), PhysicsError> {
     let rate = |speed, friction| Hit::new(speed, friction).spin_per_speed();
     for friction in [0.0, 0.5] {
@@ -153,15 +158,16 @@ fn the_spin_is_proportional_to_the_speed_and_friction_lowers_the_rate_by_about_a
         );
     }
     let (frictionless, rough) = (rate(PROBE_SPEED, 0.0)?, rate(PROBE_SPEED, 0.5)?);
-    assert!((1.05..1.12).contains(&frictionless), "rate {frictionless}");
+    assert!((0.94..1.0).contains(&frictionless), "rate {frictionless}");
     assert!(
         (0.74..0.82).contains(&(rough / frictionless)),
         "ratio {}",
         rough / frictionless
     );
-    // The edge is the speed at which the rate reaches the bound; the scan found 1850 and 2450.
-    assert!((MAX_SPIN / frictionless / 1850.0 - 1.0).abs() < 0.05);
-    assert!((MAX_SPIN / rough / 2450.0 - 1.0).abs() < 0.05);
+    // The edge is the speed at which the rate reaches the bound; the scan found it between 2050
+    // and 2100, and between 2800 and 2850.
+    assert!((MAX_SPIN / frictionless / 2075.0 - 1.0).abs() < 0.05);
+    assert!((MAX_SPIN / rough / 2825.0 - 1.0).abs() < 0.05);
     Ok(())
 }
 
@@ -224,12 +230,12 @@ fn friction_acts_only_in_a_sweep_after_the_first_normal_impulse() -> Result<(), 
 }
 
 #[test]
-fn a_hit_and_its_mirror_give_the_struck_body_different_spins_with_no_friction()
+fn a_hit_and_its_mirror_give_the_struck_body_the_same_spin_with_no_friction()
 -> Result<(), PhysicsError> {
-    // Finding (consistent with card 8-91, the points of a manifold are solved in order; the order
-    // was not permuted here): mirrored in y the scene is the same one reflected, yet the spin of
-    // the struck body is 1.085 per m/s one way and 0.879 the other (the thrown body gets the other
-    // value in the probe, not asserted); in z the first refused speed is 1850 and 1600. If a symmetric solve is made, this test must fail and be replaced by an equality.
+    // Card 9-66: with the bounce gone over the points four times, the hit and its mirror give the
+    // same spin (before it 1.085 per m/s one way and 0.879 the other, and in z the first refused
+    // speed was 1850 one way and 1600 the other, the order of the points of card 8-91). In y the
+    // two differ by about 0.02% (0.96779 and 0.96764), in z not at all in this probe.
     let rate = |offset| {
         Hit {
             offset,
@@ -238,15 +244,25 @@ fn a_hit_and_its_mirror_give_the_struck_body_different_spins_with_no_friction()
         .spin_per_speed()
     };
     let (up, down) = (rate((OFFSET, 0.0))?, rate((-OFFSET, 0.0))?);
-    assert!(up > 1.15 * down, "{up} and {down}");
-    let refused = |z| {
+    assert!((up / down - 1.0).abs() < 0.001, "{up} and {down}");
+    let (out, back) = (rate((0.0, OFFSET))?, rate((0.0, -OFFSET))?);
+    assert!((out / back - 1.0).abs() < 0.001, "{out} and {back}");
+    let refused = |offset, speed| {
         Hit {
-            offset: (0.0, z),
-            ..Hit::new(1700.0, 0.0)
+            offset,
+            ..Hit::new(speed, 0.0)
         }
         .refusal()
     };
-    assert!(refused(-OFFSET)?.is_some(), "z -0.4 at 1700 is refused");
-    assert!(refused(OFFSET)?.is_none(), "z +0.4 at 1700 steps");
+    for offset in [(OFFSET, 0.0), (-OFFSET, 0.0), (0.0, OFFSET), (0.0, -OFFSET)] {
+        assert!(
+            refused(offset, 2000.0)?.is_none(),
+            "{offset:?} at 2000 steps"
+        );
+        assert!(
+            refused(offset, 2150.0)?.is_some(),
+            "{offset:?} at 2150 is refused"
+        );
+    }
     Ok(())
 }

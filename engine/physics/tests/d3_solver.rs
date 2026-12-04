@@ -216,6 +216,171 @@ fn a_dropped_ball_bounces_back_up_to_its_restitution() -> Result<(), PhysicsErro
     Ok(())
 }
 
+/// A cube of a metre that moves down at `speed` onto a plate of 2 m by 0.1 m: a dynamic plate
+/// that moves up at `speed` when `plate_moves`, else a static one; restitution `restitution` on
+/// both, no gravity. Returns the fastest speed at which the two part along y in 30 steps, the speed
+/// at which they closed, and the cube's spin at the end.
+fn head_on(
+    speed: f32,
+    restitution: f32,
+    plate_moves: bool,
+) -> Result<(f32, f32, f32), PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let kind = if plate_moves {
+        BodyKind::Dynamic
+    } else {
+        BodyKind::Static
+    };
+    let mut plate = BodyDesc::new(kind, Vec3::ZERO, cuboid(1.0, 0.05, 1.0));
+    plate.restitution = restitution;
+    if plate_moves {
+        plate.linear_velocity = Vec3::new(0.0, speed, 0.0);
+    }
+    let plate = w.create_body(&plate)?;
+    let cube = dynamic(
+        &mut w,
+        Vec3::new(0.0, 0.552, 0.0),
+        &cuboid(0.5, 0.5, 0.5),
+        |d| {
+            d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+            d.restitution = restitution;
+        },
+    )?;
+    let closing = if plate_moves { 2.0 * speed } else { speed };
+    let mut parting = 0.0_f32;
+    for _ in 0..30 {
+        w.step(DT)?;
+        parting = parting.max(velocity(&w, cube)?.y - velocity(&w, plate)?.y);
+    }
+    let spin = w.body(cube)?.angular_velocity().length_squared().sqrt();
+    Ok((parting, closing, spin))
+}
+
+#[test]
+fn two_boxes_that_meet_flat_part_at_their_restitution_times_their_closing_speed()
+-> Result<(), PhysicsError> {
+    // Card 9-66: a moving pair bounced about 11% too hard and a box on a static plate 3.5% too
+    // softly, and a flat, centred hit set the cube spinning.
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|moves| [0.5, 1.0].map(|e| (moves, e)))
+        .flat_map(|(moves, e)| [2.0, 20.0, 50.0].map(|speed| (moves, e, speed)));
+    for (plate_moves, restitution, speed) in cases {
+        let (parting, closing, spin) = head_on(speed, restitution, plate_moves)?;
+        let wanted = restitution * closing;
+        let case = format!("moving plate {plate_moves}, e {restitution}, {speed} m/s");
+        assert!(
+            (parting - wanted).abs() <= 0.01 * wanted,
+            "{case}: parted at {parting}, wanted {wanted}"
+        );
+        assert!(
+            spin < 0.04 * closing,
+            "{case}: the cube spins at {spin} rad/s"
+        );
+    }
+    Ok(())
+}
+
+// ---- three bodies at once -----------------------------------------------------------------
+
+/// Kinetic energy of a body, of its motion and of its turn.
+fn kinetic_energy(world: &World, handle: BodyHandle) -> Result<f32, PhysicsError> {
+    let body = world.body(handle)?;
+    let local = (body.rotation() * body.inertia_frame())
+        .conjugate()
+        .rotate(body.angular_velocity());
+    let inverse = body.inverse_inertia();
+    let turn = local.x * local.x / inverse.x
+        + local.y * local.y / inverse.y
+        + local.z * local.z / inverse.z;
+    Ok(0.5 * (body.mass() * body.linear_velocity().length_squared() + turn))
+}
+
+/// Card 9-68: a cube of half side 0.5 at height 4 falls at `cube_speed` on a plate of half size
+/// (1, 0.05, 1) at height 1.5 that falls at `plate_speed` on a static floor plate, all with the
+/// given restitution and no gravity: the largest ratio of the energy after a step to the energy
+/// before it, over 30 steps.
+fn three_bodies(restitution: f32, plate_speed: f32, cube_speed: f32) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let mut floor = BodyDesc::new(BodyKind::Static, Vec3::ZERO, cuboid(10.0, 0.05, 10.0));
+    floor.restitution = restitution;
+    w.create_body(&floor)?;
+    let falling = |speed: f32| {
+        move |d: &mut BodyDesc| {
+            d.linear_velocity = Vec3::new(0.0, -speed, 0.0);
+            d.restitution = restitution;
+        }
+    };
+    let plate = Vec3::new(0.0, 1.5, 0.0);
+    let plate = dynamic(&mut w, plate, &cuboid(1.0, 0.05, 1.0), falling(plate_speed))?;
+    let cube = Vec3::new(0.0, 4.0, 0.0);
+    let cube = dynamic(&mut w, cube, &cuboid(0.5, 0.5, 0.5), falling(cube_speed))?;
+    let energy =
+        |w: &World| Ok::<_, PhysicsError>(kinetic_energy(w, plate)? + kinetic_energy(w, cube)?);
+    let mut before = energy(&w)?;
+    let mut largest = 0.0_f32;
+    for _ in 0..30 {
+        w.step(DT)?;
+        let after = energy(&w)?;
+        largest = largest.max(after / before);
+        before = after;
+    }
+    Ok(largest)
+}
+
+/// The largest step ratio of [`three_bodies`] over plate speeds 0 to 40 m/s (steps of 2) and
+/// cube speeds 20 to 150 m/s (steps of 5), with the speeds where it was reached.
+fn largest_over_the_grid(restitution: f32) -> Result<(f32, f32, f32), PhysicsError> {
+    let speeds = (0..=20_u8)
+        .flat_map(|p| (4..=30_u8).map(move |c| (f32::from(p) * 2.0, f32::from(c) * 5.0)));
+    let mut largest = (0.0_f32, 0.0, 0.0);
+    for (plate, cube) in speeds {
+        let ratio = three_bodies(restitution, plate, cube)?;
+        if ratio > largest.0 {
+            largest = (ratio, plate, cube);
+        }
+    }
+    Ok(largest)
+}
+
+#[test]
+fn an_elastic_cube_and_plate_that_meet_while_the_plate_bounces_off_the_floor_gain_energy_in_that_step()
+-> Result<(), PhysicsError> {
+    // Card 9-68, an observation of a known limit (not a promise): each contact point is aimed at
+    // minus the restitution times its own closing speed (Newton's rule, as Box2D and Jolt do).
+    // When the cube meets the plate in the step where the plate bounces off the floor, the two
+    // contacts' aims, when met, add energy: the scene of card 9-66 gains 22.0%
+    // in that one step (0.2 points of it in spin), and the worst of 567 scenes 31.1%.
+    let scene = three_bodies(1.0, 20.0, 100.0)?;
+    assert!((1.21..1.23).contains(&scene), "{scene}");
+    let (worst, plate, cube) = largest_over_the_grid(1.0)?;
+    assert!((1.30..1.32).contains(&worst), "{worst} at {plate}, {cube}");
+    Ok(())
+}
+
+#[test]
+fn at_restitution_0_9_three_bodies_that_meet_at_once_gain_up_to_a_twentieth_in_a_step()
+-> Result<(), PhysicsError> {
+    // Card 9-68: the gain rises steeply above 0.8 (worst of the grid: 0.85 0.19%, 0.9 5.5%, 0.95
+    // 18.0%, 0.99 28.4%), so a game that wants no gain keeps restitution at 0.8 or lower.
+    let (worst, plate, cube) = largest_over_the_grid(0.9)?;
+    assert!((1.05..1.06).contains(&worst), "{worst} at {plate}, {cube}");
+    Ok(())
+}
+
+#[test]
+fn below_full_restitution_three_bodies_that_meet_at_once_do_not_gain_more_than_a_fifth_of_a_percent()
+-> Result<(), PhysicsError> {
+    // Card 9-68: the same 567 scenes at restitution 0.8 and 0.5 gained at most 0.15% and 0.17% in
+    // a step (one scene each, the same in debug and release builds); the bound is tight on purpose,
+    // so that a change of the solver that adds energy here shows.
+    for restitution in [0.8, 0.5] {
+        let (worst, plate, cube) = largest_over_the_grid(restitution)?;
+        assert!(worst < 1.002, "e {restitution}: {worst} at {plate}, {cube}");
+    }
+    Ok(())
+}
+
 // ---- friction -----------------------------------------------------------------------------
 
 /// A box on the floor under gravity tilted by `angle` radians: the same as a box on a slope.

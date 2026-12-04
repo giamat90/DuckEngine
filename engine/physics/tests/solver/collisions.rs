@@ -148,3 +148,73 @@ fn a_ball_flying_away_from_a_wall_is_not_held_back() -> Result<(), PhysicsError>
     assert!((velocity(&world, ball)?.x + 5.0).abs() < 1.0e-4);
     Ok(())
 }
+
+/// Card 9-69: a box of half side 0.5 that falls flat on a plank of half size (1, 0.05) with the
+/// given restitution (the plank static, or rising at the same speed): the largest parting speed
+/// over 30 steps, the closing speed and the box's spin at the end.
+fn flat_hit(
+    speed: f32,
+    restitution: f32,
+    plank_moves: bool,
+) -> Result<(f32, f32, f32), PhysicsError> {
+    let mut world = world(4, Vec2::ZERO)?;
+    let kind = if plank_moves {
+        BodyKind::Dynamic
+    } else {
+        BodyKind::Static
+    };
+    let mut plank = BodyDesc::new(
+        kind,
+        Vec2::ZERO,
+        Shape2::Box {
+            half_extents: Vec2::new(1.0, 0.05),
+        },
+    );
+    plank.restitution = restitution;
+    if plank_moves {
+        plank.linear_velocity = Vec2::new(0.0, speed);
+    }
+    let plank = world.create_body(&plank)?;
+    let mut cube = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec2::new(0.0, 0.552),
+        Shape2::Box {
+            half_extents: Vec2::new(0.5, 0.5),
+        },
+    );
+    cube.linear_velocity = Vec2::new(0.0, -speed);
+    cube.restitution = restitution;
+    let cube = world.create_body(&cube)?;
+    let closing = if plank_moves { 2.0 * speed } else { speed };
+    let mut parting = 0.0_f32;
+    for _ in 0..30 {
+        world.step(DT)?;
+        parting = parting.max(velocity(&world, cube)?.y - velocity(&world, plank)?.y);
+    }
+    Ok((parting, closing, world.body(cube)?.angular_velocity().abs()))
+}
+
+#[test]
+fn two_boxes_that_meet_flat_part_at_their_restitution_times_their_closing_speed()
+-> Result<(), PhysicsError> {
+    // Card 9-69 (as card 9-66 in 3D): with the bounce gone over the two points once, a box on a
+    // static plank parted at 0.886 of the aim and turned (up to 0.23 rad/s per m/s of closing),
+    // and on a moving plank at 1.031; two passes left 0.5% (the bound here is 0.1%). A residue of
+    // spin, about 0.0016 rad/s per m/s of closing on a moving plank, is the sub-steps' own.
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|moves| [0.5, 1.0].map(|e| (moves, e)))
+        .flat_map(|(moves, e)| [2.0, 20.0, 50.0].map(|speed| (moves, e, speed)));
+    for (plank_moves, restitution, speed) in cases {
+        let (parting, closing, spin) = flat_hit(speed, restitution, plank_moves)?;
+        let wanted = restitution * closing;
+        let case = format!("moving plank {plank_moves}, e {restitution}, {speed} m/s");
+        assert!(
+            (parting - wanted).abs() <= 0.001 * wanted,
+            "{case}: parted at {}, wanted 1",
+            parting / wanted
+        );
+        assert!(spin < 0.01 * closing, "{case}: spin {spin}");
+    }
+    Ok(())
+}

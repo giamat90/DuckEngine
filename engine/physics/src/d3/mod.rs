@@ -29,7 +29,7 @@ mod shape;
 mod solver;
 mod wide;
 
-use crate::core::{Dim, HashBits, MassProperties, Placed, Quantity, StateHasher};
+use crate::core::{Dim, HashBits, Lever, MassProperties, Placed, Quantity, StateHasher};
 use base::math::{Quat, Vec3};
 
 pub use crate::core::{
@@ -121,11 +121,6 @@ fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
 /// bound's business, and the recorded observations at the largest given speeds stay what they were.
 const MAX_SWEEP: f32 = 1.0;
 
-/// The most a body is followed by its time of impact, in metres of one step (card 9-59): 180 m/s at
-/// 60 steps a second. Faster bodies are left as they were: the recorded observations of the speed
-/// edge start at 200 m/s, and with the path followed some of those scenes are refused.
-const MAX_FOLLOW: f32 = 3.0;
-
 impl Dim for D3 {
     type Vec = Vec3;
     type Ang = Vec3;
@@ -205,8 +200,11 @@ impl Dim for D3 {
         MAX_SWEEP
     }
 
+    /// No cap (card 9-72, the owner's choice of 2026-12-03): every body up to the speed bound is
+    /// followed, so there is no speed above which a fast body passes a thin wall again (card 9-59
+    /// had stopped at 180 m/s at 60 steps a second, a cliff).
     fn follow_cap() -> f32 {
-        MAX_FOLLOW
+        f32::INFINITY
     }
 
     fn gap_ahead(
@@ -218,17 +216,50 @@ impl Dim for D3 {
         narrowphase::gap_ahead(moving, other, direction, limit)
     }
 
+    fn depth(a: &Placed<Self>, b: &Placed<Self>) -> f32 {
+        narrowphase::depth(a, b)
+    }
+
     fn along(velocity: Vec3, normal: Vec3) -> f32 {
         velocity.dot(normal)
     }
 
-    fn approach_limited(velocity: Vec3, normal: Vec3, target: f32) -> Vec3 {
-        let along = velocity.dot(normal);
-        if along > target {
-            velocity - normal * (along - target)
-        } else {
-            velocity
+    fn turn(from: Quat, to: Quat) -> f32 {
+        if from == to {
+            return 0.0;
         }
+        2.0 * base::dmath::acos(from.dot(to).abs().min(1.0))
+    }
+
+    fn turned(from: Quat, to: Quat, t: f32) -> Quat {
+        // A turn too small to measure keeps the end orientation, as the search did before.
+        if Self::turn(from, to) <= 0.0 {
+            return to;
+        }
+        from.slerp(to, t).unwrap_or(to)
+    }
+
+    fn reach(shape: &Shape3) -> f32 {
+        shape::radius(shape)
+    }
+
+    fn gap_between(a: &Placed<Self>, b: &Placed<Self>, limit: f32) -> Option<(f32, Vec3)> {
+        narrowphase::gap_between(a, b, limit)
+    }
+
+    fn meeting_point(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Vec3> {
+        narrowphase::meeting_point(a, b, margin)
+    }
+
+    fn lever(body: &Body, point: Vec3, normal: Vec3) -> Option<Lever<Self>> {
+        let arm = point + body.position() * -1.0;
+        let moment = arm.cross(normal);
+        let turn = world_inverse_inertia(body.principal_rotation(), body.inverse_inertia(), moment);
+        Some(Lever {
+            turn,
+            reach: moment.dot(turn),
+            spin_speed: normal.dot(body.angular_velocity().cross(arm)),
+        })
     }
 
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {
