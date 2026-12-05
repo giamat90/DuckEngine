@@ -7,7 +7,8 @@ use base::math::{Quat, Vec3};
 use physics::core::{Dim, PhysicsError};
 use physics::d3::{
     BodyDesc, BodyHandle, BodyKind, D3, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
-    Hull, STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, World, WorldConfig,
+    HingeJoint3, Hull, Joint3, JointDesc, STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig,
+    World, WorldConfig,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -19,7 +20,7 @@ fn world(gravity: Vec3) -> Result<World, PhysicsError> {
         max_pairs: 256,
         broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
         max_manifolds: 256,
-        max_joints: 0,
+        max_joints: 1,
         speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
         solver: SolverConfig::DEFAULT,
         sleep: SleepConfig::DEFAULT,
@@ -1423,6 +1424,12 @@ fn the_lever_of_a_spinning_unit_cube_at_a_point_of_its_face() -> Result<(), Phys
 /// at `spin`, with no gravity, over a static wall of half size (2, 0.05, 2) at height 0.75 that
 /// its tip sweeps through: the deepest the two go into each other after each of `steps` steps.
 fn spinning_rod_over_a_wall(spin: f32, steps: u32) -> Result<f32, PhysicsError> {
+    spinning_rod(spin, steps, false)
+}
+
+/// The rod of [`spinning_rod_over_a_wall`], held at its centre by a hinge about z to a small static
+/// pivot when `hinged` (card 9-74: a body with a joint is followed for its turn too).
+fn spinning_rod(spin: f32, steps: u32, hinged: bool) -> Result<f32, PhysicsError> {
     let mut w = world(Vec3::ZERO)?;
     let wall = BodyDesc::new(
         BodyKind::Static,
@@ -1441,6 +1448,16 @@ fn spinning_rod_over_a_wall(spin: f32, steps: u32) -> Result<f32, PhysicsError> 
     );
     rod.angular_velocity = Vec3::new(0.0, 0.0, spin);
     let rod = w.create_body(&rod)?;
+    if hinged {
+        let pivot = BodyDesc::new(
+            BodyKind::Static,
+            Vec3::new(0.0, 1.5, 0.0),
+            Shape3::Sphere { radius: 0.01 },
+        );
+        let pivot = w.create_body(&pivot)?;
+        let hinge = HingeJoint3::new(Vec3::ZERO, Vec3::ZERO, Vec3::Z, Vec3::Z);
+        w.create_joint(&JointDesc::new(pivot, rod, Joint3::Hinge(hinge)))?;
+    }
     let mut deepest = 0.0_f32;
     for _ in 0..steps {
         w.step(DT)?;
@@ -1457,11 +1474,98 @@ fn a_rod_that_turns_its_tip_through_a_wall_faster_than_the_follow_limit_stays_ou
     // step, so a rod whose tip swept through the wall in one step went 0.27 to 0.30 m into it (90
     // to 180 rad/s). It now turns the bodies along the search and follows a body whose corners
     // move more than the follow limit by turning (from about 60 rad/s here): 0 m. Below that the
-    // rod is left to its contacts, which do not reach ahead of a turn (0.11 to 0.27 m at 20 to 60
-    // rad/s, before and after this card; a known limit).
+    // rod was left to its contacts, which do not reach ahead of a turn (0.11 to 0.27 m at 20 to 60
+    // rad/s); card 9-74 follows it too, see the next test.
     for spin in [90.0, 120.0, 150.0, 180.0] {
         let deepest = spinning_rod_over_a_wall(spin, 20)?;
         assert!(deepest < 0.01, "{spin} rad/s: {deepest} m into the wall");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rod_that_turns_its_tip_through_a_wall_below_the_follow_limit_stays_out_of_it()
+-> Result<(), PhysicsError> {
+    // Card 9-74: below the follow limit the rod was left to its contacts, which reach ahead of a
+    // move but not of a turn, so its tip went into the wall: 0.05, 0.15, 0.14, 0.27, 0.02 and
+    // 0.11 m at 10, 20, 30, 40, 50 and 60 rad/s (40 steps). A body without a joint whose turn
+    // moves a point farther than its own thinnest size in a step is now followed: 0 m.
+    for spin in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
+        let deepest = spinning_rod_over_a_wall(spin, 40)?;
+        assert!(deepest < 0.01, "{spin} rad/s: {deepest} m into the wall");
+    }
+    Ok(())
+}
+
+/// Card 9-74 (review): a plate of half size (1, 0.02, 1) dropped from 1.5 m with gravity, turning
+/// about x at `spin`, onto a static box of `half_thickness` (top at 0): over 30 steps, the fastest
+/// it moves up and along z.
+fn tumbling_plate_landing(half_thickness: f32, spin: f32) -> Result<(f32, f32), PhysicsError> {
+    let mut w = world(STANDARD_GRAVITY)?;
+    let floor = BodyDesc::new(
+        BodyKind::Static,
+        Vec3::new(0.0, -half_thickness, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(20.0, half_thickness, 20.0),
+        },
+    );
+    w.create_body(&floor)?;
+    let mut plate = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 1.5, 0.0),
+        Shape3::Box {
+            half_extents: Vec3::new(1.0, 0.02, 1.0),
+        },
+    );
+    plate.angular_velocity = Vec3::new(spin, 0.0, 0.0);
+    plate.restitution = 0.0;
+    let plate = w.create_body(&plate)?;
+    let (mut up, mut along) = (f32::MIN, 0.0_f32);
+    for _ in 0..30 {
+        w.step(DT)?;
+        let velocity = w.body(plate)?.linear_velocity();
+        up = up.max(velocity.y);
+        along = along.max(velocity.z.abs());
+    }
+    Ok((up, along))
+}
+
+#[test]
+fn a_tumbling_plate_that_lands_on_a_thick_floor_rolls_on_by_friction_and_does_not_bounce()
+-> Result<(), PhysicsError> {
+    // Card 9-74, independent review: with every turning thin body followed by the time of impact,
+    // the plate was parted from the floor by the push, which then had no friction: it bounced up at
+    // 1.43 m/s and kept its spin, with no speed along z. A turn reaches only through a shape
+    // thinner than the turn, so a pair is searched for a turn alone only then; the floor is left
+    // to its contact, whose friction turns the spin into 2.45 m/s along z (as before the card).
+    let (up, along) = tumbling_plate_landing(0.5, 15.0)?;
+    assert!(up < 0.2, "bounced up at {up} m/s");
+    assert!(along > 2.0, "{along} m/s along z");
+    Ok(())
+}
+
+#[test]
+fn a_tumbling_plate_that_lands_on_a_slab_thinner_than_its_turn_hops_and_rolls_on_by_friction()
+-> Result<(), PhysicsError> {
+    // Card 9-74, independent review (loop 2): a slab of 2 to 20 cm is thinner than the plate's
+    // swing, so the plate is followed and parted from it by the push of the time of impact. Since
+    // card 9-90 the push has friction, so the plate rolls on (2.72 m/s along z at 15 rad/s and
+    // 4.14 at 25, with the default friction; 0 before). It still hops at the hit, the same with
+    // or without friction: the push stops its falling edge, which tips its middle up. The owner
+    // chose to keep the rule and record the hop (2026-12-05): 1.431 m/s at 15 rad/s and 3.799 at
+    // 25, where the contact of a thick floor gives 0.07 and 1.01 for this drop.
+    for (spin, hop) in [(15.0, 1.431), (25.0, 3.799)] {
+        for half_thickness in [0.01, 0.03, 0.1] {
+            let (up, along) = tumbling_plate_landing(half_thickness, spin)?;
+            assert!(
+                (up - hop).abs() < 0.05,
+                "{spin} rad/s, slab {half_thickness}: up at {up} m/s"
+            );
+            assert!(
+                along > 2.5,
+                "{spin} rad/s, slab {half_thickness}: {along} m/s along z"
+            );
+        }
     }
     Ok(())
 }
@@ -1534,4 +1638,65 @@ fn a_turn_too_small_to_measure_keeps_the_end_orientation_exactly() {
     let end = Quat::from_axis_angle(Vec3::Z, 1.0e-4).unwrap_or(Quat::IDENTITY);
     assert!(D3::turn(Quat::IDENTITY, end) <= 0.0);
     assert_eq!(D3::turned(Quat::IDENTITY, end, 0.0), end);
+}
+
+/// Card 9-74 (mutation testing): a ball of radius 0.1 dropped at 120 m/s (2 m a step, followed for
+/// its way) onto a free thin plate that turns about y at 6 rad/s (its corners swing 0.07 m a step,
+/// more than its thickness of 0.02 but less than the ball's 0.2), with no gravity; `plate_first`
+/// picks which body is made first. Returns the lowest height of the ball under the plate's centre.
+fn fast_ball_onto_a_turning_plate(plate_first: bool) -> Result<f32, PhysicsError> {
+    let mut w = world(Vec3::ZERO)?;
+    let mut plate = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::ZERO,
+        Shape3::Box {
+            half_extents: Vec3::new(0.5, 0.01, 0.5),
+        },
+    );
+    plate.angular_velocity = Vec3::new(0.0, 6.0, 0.0);
+    let mut ball = BodyDesc::new(
+        BodyKind::Dynamic,
+        Vec3::new(0.0, 3.0, 0.0),
+        Shape3::Sphere { radius: 0.1 },
+    );
+    ball.linear_velocity = Vec3::new(0.0, -120.0, 0.0);
+    let (plate, ball) = if plate_first {
+        let plate = w.create_body(&plate)?;
+        (plate, w.create_body(&ball)?)
+    } else {
+        let ball = w.create_body(&ball)?;
+        (w.create_body(&plate)?, ball)
+    };
+    let mut lowest = f32::MAX;
+    for _ in 0..10 {
+        w.step(DT)?;
+        let above = w.body(ball)?.position().y - w.body(plate)?.position().y;
+        lowest = lowest.min(above);
+    }
+    Ok(lowest)
+}
+
+#[test]
+fn a_fast_ball_onto_a_thin_plate_that_turns_less_than_the_ball_is_thick_does_not_pass_through_it()
+-> Result<(), PhysicsError> {
+    // A pair with a body followed for its way is always searched, whatever the turn of the other.
+    for plate_first in [true, false] {
+        let lowest = fast_ball_onto_a_turning_plate(plate_first)?;
+        assert!(
+            lowest > 0.0,
+            "plate made first: {plate_first}: the ball went {lowest} m past the plate's centre"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rod_on_a_hinge_that_turns_its_tip_through_a_wall_below_the_follow_limit_stays_out_of_it()
+-> Result<(), PhysicsError> {
+    // Card 9-74: a body with a joint is followed for its turn as any other (a door or a flail).
+    for spin in [10.0, 20.0, 30.0, 40.0, 50.0, 60.0] {
+        let deepest = spinning_rod(spin, 40, true)?;
+        assert!(deepest < 0.01, "{spin} rad/s: {deepest} m into the wall");
+    }
+    Ok(())
 }

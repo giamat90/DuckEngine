@@ -144,6 +144,8 @@ pub struct World<D: Dim> {
     group_mass: Vec<(f32, u32)>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
+    /// The swing of each body followed for its turn alone in this step (card 9-74), by slot.
+    turn_only: Vec<Option<f32>>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -324,14 +326,41 @@ fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
         .sqrt()
 }
 
-/// True when the body that went from `begun` to `ended` is followed by its time of impact: dynamic,
-/// its way and its [`swing`] together farther than [`Dim::follow_limit`] (card 9-71: a body whose
-/// corners move fast by turning is followed too), and its way not farther than [`Dim::follow_cap`]
-/// (card 9-59).
-fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
+/// How the body that went from `begun` to `ended` is followed by its time of impact.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Follow {
+    /// Not followed.
+    No,
+    /// Dynamic, its way and its [`swing`] together farther than [`Dim::follow_limit`] (card 9-71: a
+    /// body whose corners move fast by turning is followed too), and its way not farther than
+    /// [`Dim::follow_cap`] (card 9-59).
+    Fast,
+    /// Dynamic and below the limit, but its [`swing`] farther than its own thinnest size (card
+    /// 9-74): a thin body that turns this fast can sweep through a thin shape, and its contacts do
+    /// not reach ahead of a turn. Searched only against shapes thinner than the swing
+    /// ([`is_searched`]; the review: a tumbling plate that landed on a thick floor and was parted by
+    /// the push hopped up, where its contact lets it roll on). Holds the swing in metres.
+    Turning(f32),
+}
+
+fn follow_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> Follow {
+    if ended.kind() != BodyKind::Dynamic {
+        return Follow::No;
+    }
     let length = way_length(begun, ended);
-    let moved = length + swing(begun, ended);
-    ended.kind() == BodyKind::Dynamic && moved > D::follow_limit() && length <= D::follow_cap()
+    let swung = swing(begun, ended);
+    if length + swung > D::follow_limit() {
+        return if length <= D::follow_cap() {
+            Follow::Fast
+        } else {
+            Follow::No
+        };
+    }
+    if swung > D::thickness(&ended.shape()) {
+        Follow::Turning(swung)
+    } else {
+        Follow::No
+    }
 }
 
 /// The levers of the two bodies at the point where they meet (card 9-70): `None` where the
@@ -551,6 +580,8 @@ struct Travel<'a, D: Dim> {
     joints: &'a JointTable<D>,
     /// The slots of the followed bodies, in order.
     followed: &'a [usize],
+    /// The swing of each body followed for its turn alone ([`Follow::Turning`]).
+    turn_only: &'a [Option<f32>],
     margin: f32,
     /// True after the first round of the step ([`impact_with`]).
     later: bool,
@@ -590,6 +621,7 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
                 && !travel
                     .joints
                     .forbids_contact(slot_number(index), slot_number(other))
+                && is_searched(travel, index, other)
         })
         .filter_map(|other| {
             let begun = &travel.slots.get(other)?.as_ref()?.body;
@@ -603,6 +635,37 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
             impact_with::<D>((begun, ended), other, (travel.margin, round))
         })
         .reduce(earlier::<D>)
+}
+
+/// True when the pair of the bodies in `a` and `b` is searched by the time of impact: always when
+/// one of them is followed for its way ([`Follow::Fast`]) or neither is followed for its turn alone;
+/// otherwise only when the swing of one is more than the thinnest size of the other's shape (card
+/// 9-74: a turn carries a point through a shape thinner than the turn only).
+fn is_searched<D: Dim>(travel: &Travel<'_, D>, a: usize, b: usize) -> bool {
+    let swing_of = |slot: usize| travel.turn_only.get(slot).copied().flatten();
+    let fast =
+        |slot: usize| travel.followed.binary_search(&slot).is_ok() && swing_of(slot).is_none();
+    if swing_of(a).is_none() && swing_of(b).is_none() || fast(a) || fast(b) {
+        return true;
+    }
+    let thickness = |slot: usize| {
+        travel
+            .scratch
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map_or(f32::INFINITY, |body| D::thickness(&body.shape()))
+    };
+    let reaches = |turning: usize, other: usize| {
+        swing_of(turning).is_some_and(|swung| swung > thickness(other))
+    };
+    reaches(a, b) || reaches(b, a)
+}
+
+/// `count` empty places, for types that are not `Clone`.
+fn nones<T>(count: usize) -> Vec<Option<T>> {
+    let mut all = Vec::with_capacity(count);
+    all.resize_with(count, || None);
+    all
 }
 
 /// Puts in `out` the path of every body of the step as it now is ([`path_of`]), `None` for an empty
@@ -620,22 +683,33 @@ fn list_paths<D: Dim>(
     }
 }
 
-/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact.
+/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact,
+/// and in `turn_only` the swing of each body followed for its turn alone (card 9-74).
 fn list_followed<D: Dim>(
     slots: &[Option<Slot<D>>],
     scratch: &[Option<Body<D>>],
-    out: &mut Vec<usize>,
+    (out, turn_only): (&mut Vec<usize>, &mut [Option<f32>]),
 ) {
     out.clear();
+    turn_only.fill(None);
     let followed = slots
         .iter()
         .zip(scratch)
         .enumerate()
         .filter_map(|(index, pair)| match pair {
-            (Some(slot), Some(copy)) => is_followed(&slot.body, copy).then_some(index),
+            (Some(slot), Some(copy)) => match follow_of(&slot.body, copy) {
+                Follow::Fast => Some((index, None)),
+                Follow::Turning(swung) => Some((index, Some(swung))),
+                Follow::No => None,
+            },
             _ => None,
         });
-    out.extend(followed);
+    for (index, swung) in followed {
+        out.push(index);
+        if let Some(only) = turn_only.get_mut(index) {
+            *only = swung;
+        }
+    }
 }
 
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
@@ -763,13 +837,9 @@ impl<D: Dim> World<D> {
             config.max_joints,
         )?;
         config.sleep.validate()?;
-        let mut scratch = Vec::with_capacity(config.max_bodies as usize);
-        scratch.resize_with(config.max_bodies as usize, || None);
-        let mut slots = Vec::with_capacity(config.max_bodies as usize);
-        slots.resize_with(config.max_bodies as usize, || None);
         Ok(Self {
             handles: Pool::with_capacity(config.max_bodies),
-            slots,
+            slots: nones(config.max_bodies as usize),
             capacity: config.max_bodies,
             gravity: config.gravity,
             steps: 0,
@@ -789,7 +859,7 @@ impl<D: Dim> World<D> {
             clamped: 0,
             diverged: Vec::with_capacity(config.max_bodies as usize),
             islands: Islands::new(config.max_bodies as usize),
-            scratch,
+            scratch: nones(config.max_bodies as usize),
             held: vec![None; config.max_bodies as usize],
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
@@ -797,6 +867,7 @@ impl<D: Dim> World<D> {
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
+            turn_only: vec![None; config.max_bodies as usize],
             contacts_stale: false,
             contact_run: None,
         })
@@ -1486,18 +1557,24 @@ impl<D: Dim> World<D> {
         self.boxes_stale = false;
     }
 
-    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
-    /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
-    /// rest of its velocity, and the two are parted along the normal as the contact solver would
-    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63). This goes in
-    /// rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing back (card 9-67).
+    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`] or
+    /// turned a point farther than its own thinnest size into a shape thinner than that ([`Follow`],
+    /// [`is_searched`], card 9-74), and every body such a body meets, to where they first meet
+    /// (cards 9-59, 9-61); each keeps the rest of its velocity, and the two are parted along the
+    /// normal as the contact solver would part them: momentum kept, bouncing by their restitution
+    /// (cards 9-62, 9-63). This goes in rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing
+    /// back (card 9-67).
     fn limit_travel(&mut self) {
         self.held.fill(None);
         self.reshaped.fill(false);
         if !D::follow_limit().is_finite() {
             return;
         }
-        list_followed(&self.slots, &self.scratch, &mut self.followed);
+        list_followed(
+            &self.slots,
+            &self.scratch,
+            (&mut self.followed, &mut self.turn_only),
+        );
         if self.followed.is_empty() {
             return;
         }
@@ -1519,6 +1596,7 @@ impl<D: Dim> World<D> {
             scratch: &self.scratch,
             joints: &self.joints,
             followed: &self.followed,
+            turn_only: &self.turn_only,
             margin: self.speculative_margin,
             later,
             reshaped: &self.reshaped,
