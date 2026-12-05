@@ -262,6 +262,14 @@ impl Dim for D3 {
         })
     }
 
+    fn slide(first: &Body, second: &Body, point: Vec3, normal: Vec3) -> Option<Vec3> {
+        let at = |body: &Body| {
+            body.linear_velocity() + body.angular_velocity().cross(point - body.position())
+        };
+        let relative = at(first) - at(second);
+        Some(relative - normal * relative.dot(normal))
+    }
+
     fn collide(a: &Placed<Self>, b: &Placed<Self>, margin: f32) -> Option<Manifold3> {
         narrowphase::collide(a, b, margin)
     }

@@ -311,6 +311,20 @@ pub trait Dim: Sized {
         None
     }
 
+    /// How fast the point `point` of `first` slides past the same point of `second`, across the
+    /// unit vector `normal`: their speeds there, with each body's turn, less the part along
+    /// `normal` (card 9-90: what the friction of a parting push brakes). The default is none: a
+    /// dimension without it parts bodies without friction.
+    #[must_use]
+    fn slide(
+        _first: &Body<Self>,
+        _second: &Body<Self>,
+        _point: Self::Vec,
+        _normal: Self::Vec,
+    ) -> Option<Self::Vec> {
+        None
+    }
+
     /// The part of `velocity` along the unit vector `normal` (card 9-61). The default is zero.
     #[must_use]
     fn along(_velocity: Self::Vec, _normal: Self::Vec) -> f32 {

@@ -352,12 +352,11 @@ fn parting_push<D: Dim>(
     normal: D::Vec,
     threshold: f32,
 ) -> Option<f32> {
-    let lever = |side: &Side<'_, D>| side.lever.map_or((0.0, 0.0), |l| (l.spin_speed, l.reach));
-    let ((spin1, reach1), (spin2, reach2)) = (lever(first), lever(second));
+    let spin = |side: &Side<'_, D>| side.lever.map_or(0.0, |lever| lever.spin_speed);
     let closing = D::along(first.body.linear_velocity(), normal)
         - D::along(second.body.linear_velocity(), normal)
-        + (spin1 - spin2);
-    let moving = first.inverse_mass + second.inverse_mass;
+        + (spin(first) - spin(second));
+    let (moving, reach) = give(first, second);
     if !(closing > 0.0 && moving > 0.0) {
         return None;
     }
@@ -366,7 +365,18 @@ fn parting_push<D: Dim>(
     } else {
         0.0
     };
-    Some((1.0 + bounce) * closing / (moving + (reach1 + reach2)))
+    Some((1.0 + bounce) * closing / (moving + reach))
+}
+
+/// How much a push moves the bodies of a pair at the point where they meet (card 9-90, shared by
+/// [`parting_push`] and the friction of its push): the sum of their inverse masses, and the sum of
+/// the reaches of their levers there (zero for a side without one).
+fn give<D: Dim>(first: &Side<'_, D>, second: &Side<'_, D>) -> (f32, f32) {
+    let reach = |side: &Side<'_, D>| side.lever.map_or(0.0, |lever| lever.reach);
+    (
+        first.inverse_mass + second.inverse_mass,
+        reach(first) + reach(second),
+    )
 }
 
 /// One body of a pair that [`parting_push`] parts (card 9-72): the body, the inverse mass the
@@ -1561,15 +1571,15 @@ impl<D: Dim> World<D> {
         else {
             return;
         };
-        let levers: Levers<D> =
-            D::meeting_point(&first.placed(), &second.placed(), self.speculative_margin).and_then(
-                |point| {
-                    Some((
-                        D::lever(first, point, normal)?,
-                        D::lever(second, point, normal)?,
-                    ))
-                },
-            );
+        let point = D::meeting_point(&first.placed(), &second.placed(), self.speculative_margin);
+        let levers: Levers<D> = point.and_then(|point| {
+            Some((
+                D::lever(first, point, normal)?,
+                D::lever(second, point, normal)?,
+            ))
+        });
+        let fixed = first.inverse_mass() <= 0.0 || second.inverse_mass() <= 0.0;
+        let friction = (first.friction() * second.friction()).sqrt();
         // Two bodies of one group that meet are parted as single bodies.
         let apart = self.group.get(index) != self.group.get(other);
         let (group1, group2) = (self.grouped(index, apart), self.grouped(other, apart));
@@ -1581,6 +1591,49 @@ impl<D: Dim> World<D> {
         let (turn_first, turn_second) = (first.lever, second.lever);
         self.shove_group((index, group1), normal, -push, turn_first);
         self.shove_group((other, group2), normal, push, turn_second);
+        if let (Some(point), true, None, None) = (point, fixed, group1, group2) {
+            let most = friction * push;
+            self.brake((index, group1), (other, group2), (point, normal, most));
+        }
+    }
+
+    /// Brakes the slide of the copies in `index` and `other` past each other at `point`, across
+    /// `normal`, by one push along the slide of at most `most` (card 9-90: the friction of the
+    /// pair times the parting push, as the contact solver brakes a slide), so a fast body that
+    /// hits a floor leaves it rolling, as its contact would have made it; the push stops the slide
+    /// at most, so it adds no energy. Called only for a pair one body of which cannot move (a floor,
+    /// a wall) and neither in a joint group: between two moving bodies the normal of the search is
+    /// a little off, and braking the slide it leaves turned a row of boxes hit head-on until one
+    /// passed through the next; a group is pushed without a turn, so a slide from its spin cannot
+    /// be stopped and the push would only shove the group along (the independent review). It runs
+    /// only after [`parting_push`] gave a push, so the pair moves under a push; a slide of zero has
+    /// no direction and is left alone.
+    fn brake(
+        &mut self,
+        (index, group1): (usize, Option<usize>),
+        (other, group2): (usize, Option<usize>),
+        (point, normal, most): (D::Vec, D::Vec, f32),
+    ) {
+        let (Some(Some(first)), Some(Some(second))) =
+            (self.scratch.get(index), self.scratch.get(other))
+        else {
+            return;
+        };
+        let Some(slide) = D::slide(first, second, point, normal) else {
+            return;
+        };
+        let speed = slide.length_squared().sqrt();
+        if speed <= 0.0 {
+            return;
+        }
+        let along = slide * (1.0 / speed);
+        let first = self.side(first, group1, D::lever(first, point, along));
+        let second = self.side(second, group2, D::lever(second, point, along));
+        let (moving, reach) = give(&first, &second);
+        let amount = (speed / (moving + reach)).min(most);
+        let (turn_first, turn_second) = (first.lever, second.lever);
+        self.shove_group((index, group1), along, -amount, turn_first);
+        self.shove_group((other, group2), along, amount, turn_second);
     }
 
     /// The group of the body in `index` when it has more than one body and `apart` (card 9-72).
