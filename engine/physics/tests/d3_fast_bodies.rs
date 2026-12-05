@@ -1548,13 +1548,14 @@ fn a_tumbling_plate_that_lands_on_a_thick_floor_rolls_on_by_friction_and_does_no
 fn a_tumbling_plate_that_lands_on_a_slab_thinner_than_its_turn_hops_and_rolls_on_by_friction()
 -> Result<(), PhysicsError> {
     // Card 9-74, independent review (loop 2): a slab of 2 to 20 cm is thinner than the plate's
-    // swing, so the plate is followed and parted from it by the push of the time of impact. Since
-    // card 9-90 the push has friction, so the plate rolls on (2.72 m/s along z at 15 rad/s and
-    // 4.14 at 25, with the default friction; 0 before). It still hops at the hit, the same with
-    // or without friction: the push stops its falling edge, which tips its middle up. The owner
-    // chose to keep the rule and record the hop (2026-12-05): 1.431 m/s at 15 rad/s and 3.799 at
-    // 25, where the contact of a thick floor gives 0.07 and 1.01 for this drop.
-    for (spin, hop) in [(15.0, 1.431), (25.0, 3.799)] {
+    // swing, so the plate is followed and parted from it by the push of the time of impact; since
+    // card 9-90 the push has friction, so the plate rolls on (2.28 m/s along z at 15 rad/s and 3.47
+    // at 25, with the default friction; 0 before). It hops at the hit: the push stops its falling
+    // edge, which tips its middle up. Card 9-92 parts it where it touches, as a rigid edge hit
+    // would (0.687 m/s up at 15 rad/s and 2.676 at 25, against 1.431 and 3.799 parted where it was
+    // held; `tests/d3_edge_hit.rs`), where the contact of a thick floor gives 0.07 and 1.01 for
+    // this drop.
+    for (spin, hop) in [(15.0, 0.687), (25.0, 2.676)] {
         for half_thickness in [0.01, 0.03, 0.1] {
             let (up, along) = tumbling_plate_landing(half_thickness, spin)?;
             assert!(
@@ -1562,7 +1563,7 @@ fn a_tumbling_plate_that_lands_on_a_slab_thinner_than_its_turn_hops_and_rolls_on
                 "{spin} rad/s, slab {half_thickness}: up at {up} m/s"
             );
             assert!(
-                along > 2.5,
+                along > 2.0,
                 "{spin} rad/s, slab {half_thickness}: {along} m/s along z"
             );
         }

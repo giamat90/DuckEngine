@@ -201,6 +201,13 @@ const IMPACT_REACHED: f32 = 0.9;
 /// Each step of the search leaves this part of the speculative margin before the other shape.
 const IMPACT_LEFT: f32 = 0.5;
 
+/// The most steps of the search for where a pair held back touches ([`time_to_touch`]).
+const TOUCH_STEPS: usize = 64;
+
+/// A pair held back touches when the gap is down to this part of the speculative margin (0.2 mm
+/// at the default margin).
+const TOUCH_REACHED: f32 = 0.01;
+
 /// How far along `direction` the body `start` may go before it meets `other`, as a distance from
 /// the start of the step, and the normal there; `None` when it does not within `length` (card
 /// 9-59). Conservative advancement: the body moves by the gap less half a margin each time, at most
@@ -312,6 +319,58 @@ fn part_to_impact<D: Dim>(
         t = (t + (gap - margin * IMPACT_LEFT) / (by_way.max(0.0) + swings)).min(1.0);
     }
     None
+}
+
+/// The shape of `body` as it will be after `time`, moving and turning on at its speeds.
+fn ahead<D: Dim>(body: &Body<D>, time: f32) -> Placed<D> {
+    Placed::new(
+        body.shape(),
+        body.position() + body.linear_velocity() * time,
+        D::advance_rotation(body.rotation(), body.angular_velocity(), time),
+    )
+}
+
+/// How long after now the bodies `first` and `second`, held back by their time of impact within
+/// `margin` of each other, first touch as they move and turn on, searched up to `horizon` (card
+/// 9-92); none when they do not touch by then. The search held them up to 90% of the margin
+/// apart, and a turning body closes at another speed, or passes by, when it gets there: a tumbling
+/// plate parted where it was held left a thin slab at 1.43 m/s, where a rigid hit where it touches
+/// gives 0.67. Each step moves them as far as the gap allows at the most they close (their speed
+/// apart and the turn of each times its reach), so the first touch is not passed. Gives the time
+/// and the gap left then; none as well if the steps run out first.
+fn time_to_touch<D: Dim>(
+    first: &Body<D>,
+    second: &Body<D>,
+    (horizon, margin): (f32, f32),
+) -> Option<(f32, f32, D::Vec)> {
+    let swing =
+        |body: &Body<D>| body.angular_velocity().length_squared().sqrt() * D::reach(&body.shape());
+    let apart = first.linear_velocity() + second.linear_velocity() * -1.0;
+    let most = apart.length_squared().sqrt() + swing(first) + swing(second);
+    let limit = most * horizon + margin;
+    let mut time = 0.0_f32;
+    for _ in 0..TOUCH_STEPS {
+        let (gap, normal) = D::gap_between(&ahead(first, time), &ahead(second, time), limit)?;
+        if gap <= margin * TOUCH_REACHED {
+            return Some((time, gap, normal));
+        }
+        let next = time + gap / most;
+        if next > horizon {
+            return None;
+        }
+        time = next;
+    }
+    None
+}
+
+/// Puts the copy in `slot` at `position`, turned to `rotation` (card 9-92).
+fn place_copy<D: Dim>(
+    scratch: &mut [Option<Body<D>>],
+    (slot, position, rotation): (usize, D::Vec, D::Rot),
+) {
+    if let Some(Some(body)) = scratch.get_mut(slot) {
+        body.place(position, rotation);
+    }
 }
 
 /// A body's first meeting in a step with a followed body (or a followed body's with any other): the
@@ -1441,7 +1500,7 @@ impl<D: Dim> World<D> {
             frame,
         );
         let thinnest = thinnest_shape(&self.slots);
-        self.limit_travel();
+        self.limit_travel(dt);
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
@@ -1564,7 +1623,7 @@ impl<D: Dim> World<D> {
     /// normal as the contact solver would part them: momentum kept, bouncing by their restitution
     /// (cards 9-62, 9-63). This goes in rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing
     /// back (card 9-67).
-    fn limit_travel(&mut self) {
+    fn limit_travel(&mut self, dt: f32) {
         self.held.fill(None);
         self.reshaped.fill(false);
         if !D::follow_limit().is_finite() {
@@ -1580,7 +1639,7 @@ impl<D: Dim> World<D> {
         }
         self.make_groups();
         // Stops at the first round that holds nothing back.
-        (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0));
+        (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0, dt));
     }
 
     /// One round of [`Self::limit_travel`]: every body's first hit on the paths as they now are,
@@ -1588,7 +1647,7 @@ impl<D: Dim> World<D> {
     /// 9-67: a later round searches the pairs the rounds before left inside each other, on the
     /// paths they shortened, so a body that chases one held back by a third is held too, instead of
     /// ending the step inside it).
-    fn travel_round(&mut self, later: bool) -> bool {
+    fn travel_round(&mut self, later: bool, dt: f32) -> bool {
         list_paths(&self.slots, &self.scratch, &mut self.paths);
         let travel = Travel {
             paths: &self.paths,
@@ -1618,7 +1677,7 @@ impl<D: Dim> World<D> {
             self.hold_back(index);
         }
         for index in 0..self.scratch.len() {
-            self.part(index);
+            self.part(index, dt);
         }
         true
     }
@@ -1639,17 +1698,70 @@ impl<D: Dim> World<D> {
     }
 
     /// Parts the copy in `index` from what it met at its time of impact, if the two still close
-    /// (card 9-63: one push on both, in slot order, from the speeds they have by then).
-    fn part(&mut self, index: usize) {
+    /// (card 9-63: one push on both, in slot order, from the speeds they have by then), at the pose
+    /// where they touch, at most a step of `dt` on (card 9-92, [`time_to_touch`]): the two are moved
+    /// there for the push and put back where they were held, and the push acts at the middle of the
+    /// points of their contact within [`TOUCH_REACHED`] of the nearest (a rigid hit acts where they
+    /// touch: a thin plate that lands near upright touches with one edge of its narrow face, and the
+    /// middle of that face, the other edge 2.4 mm above the slab, gave it 0.07 m of arm for 0.04). A
+    /// pair that does not touch by then is not pushed and is left to its contact. This is done only
+    /// for a pair one body of which is followed for its turn alone ([`Follow::Turning`]); any other
+    /// pair is parted where it was held, as before: parting every pair where it touches moved 14
+    /// recorded tests, and a row of eight boxes hit at 450 m/s passed through itself. A pair that
+    /// touches at once is moved by no time, but its rotations are normalised again for the push
+    /// (the last bits only); where they were held is put back exactly.
+    fn part(&mut self, index: usize, dt: f32) {
         let Some(&Some((_, normal, other))) = self.held.get(index) else {
             return;
         };
+        let margin = self.speculative_margin;
+        let turning = |slot: usize| self.turn_only.get(slot).copied().flatten().is_some();
+        if !(turning(index) || turning(other)) {
+            self.push_apart((index, other), normal, margin);
+            return;
+        }
         let (Some(Some(first)), Some(Some(second))) =
             (self.scratch.get(index), self.scratch.get(other))
         else {
             return;
         };
-        let point = D::meeting_point(&first.placed(), &second.placed(), self.speculative_margin);
+        let Some((time, gap, normal)) = time_to_touch(first, second, (dt, margin)) else {
+            return;
+        };
+        let held = [
+            (index, first.position(), first.rotation()),
+            (other, second.position(), second.rotation()),
+        ];
+        let (near, far) = (ahead(first, time), ahead(second, time));
+        let touching = [
+            (index, near.position, near.rotation),
+            (other, far.position, far.rotation),
+        ];
+        self.place_copies(touching);
+        self.push_apart(
+            (index, other),
+            normal,
+            gap.max(0.0) + margin * TOUCH_REACHED,
+        );
+        self.place_copies(held);
+    }
+
+    /// Puts each copy of `poses` (slot, position, orientation) there (card 9-92).
+    fn place_copies(&mut self, poses: [(usize, D::Vec, D::Rot); 2]) {
+        for pose in poses {
+            place_copy(&mut self.scratch, pose);
+        }
+    }
+
+    /// The push of [`Self::part`] on the copy in `index` and what it met, where they now are, at the
+    /// middle of the points of their contact within `reach`.
+    fn push_apart(&mut self, (index, other): (usize, usize), normal: D::Vec, reach: f32) {
+        let (Some(Some(first)), Some(Some(second))) =
+            (self.scratch.get(index), self.scratch.get(other))
+        else {
+            return;
+        };
+        let point = D::meeting_point(&first.placed(), &second.placed(), reach);
         let levers: Levers<D> = point.and_then(|point| {
             Some((
                 D::lever(first, point, normal)?,
@@ -2000,6 +2112,82 @@ mod tests {
         }
         assert_eq!(world.paths.get(gone.index() as usize), Some(&None));
         Ok(())
+    }
+
+    /// A 3D body of `shape` at `position`, moving at `velocity` and turning at `spin`.
+    fn moving_3d(
+        shape: &crate::d3::Shape3,
+        position: base::math::Vec3,
+        (velocity, spin): (base::math::Vec3, base::math::Vec3),
+    ) -> Body<crate::d3::D3> {
+        let desc = BodyDesc::<crate::d3::D3> {
+            linear_velocity: velocity,
+            angular_velocity: spin,
+            ..BodyDesc::new(BodyKind::Dynamic, position, *shape)
+        };
+        match Body::from_desc(&desc) {
+            Ok(body) => body,
+            Err(error) => panic!("body must build: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_touch_of_two_balls_counts_the_speed_of_both_and_is_found_up_to_the_horizon() {
+        // Card 9-92: balls of radius 0.5 whose centres are `gap + 1` apart and close at 2 m/s.
+        use crate::d3::Shape3;
+        use base::math::Vec3;
+        let ball = Shape3::Sphere { radius: 0.5 };
+        let pair = |gap: f32| {
+            let first = moving_3d(&ball, Vec3::ZERO, (Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO));
+            let at = Vec3::new(gap + 1.0, 0.0, 0.0);
+            let second = moving_3d(&ball, at, (Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO));
+            (first, second)
+        };
+        let margin = DEFAULT_SPECULATIVE_MARGIN;
+        // A touch exactly at the horizon is found; one just past it is not.
+        let (first, second) = pair(2.0);
+        let touch = time_to_touch(&first, &second, (1.0, margin));
+        assert_eq!(touch.map(|(time, gap, _)| (time, gap)), Some((1.0, 0.0)));
+        assert_eq!(time_to_touch(&first, &second, (0.999, margin)), None);
+        // A touch far off: the search looks as far as the bodies can close by the horizon (at least
+        // 2 m/s for 4 s, not less).
+        let (first, second) = pair(7.99);
+        let touch = time_to_touch(&first, &second, (4.0, margin));
+        let time = touch.map_or(0.0, |(time, _, _)| time);
+        assert!((time - 3.995).abs() <= 1e-3, "touch at {time}");
+    }
+
+    #[test]
+    fn the_touch_of_a_turning_bar_counts_its_turn_times_its_reach_and_is_not_passed() {
+        // Card 9-92: a bar 4 m long and 0.2 m thick turning at 10 rad/s about its middle lifts its
+        // top face into a still ball 0.3 m above its axis and 1.5 m out, closing at about 15 m/s
+        // there: more than its angular speed plus its reach (12), less than angular speed times reach (20).
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let bar = Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.1, 0.1),
+        };
+        let turning = moving_3d(&bar, Vec3::ZERO, (Vec3::ZERO, Vec3::new(0.0, 0.0, 10.0)));
+        let ball = Shape3::Sphere { radius: 0.05 };
+        let still = moving_3d(&ball, Vec3::new(1.5, 0.3, 0.0), (Vec3::ZERO, Vec3::ZERO));
+        let margin = DEFAULT_SPECULATIVE_MARGIN;
+        let touch = time_to_touch(&still, &turning, (0.02, margin));
+        let Some((time, gap, _)) = touch else {
+            panic!("the bar must reach the ball");
+        };
+        assert!(gap <= margin * TOUCH_REACHED && gap >= 0.0, "gap {gap}");
+        // No earlier time on a fine grid has them touching: the first touch was not passed.
+        let gap_at = |at: f32| {
+            D3::gap_between(&ahead(&still, at), &ahead(&turning, at), 10.0).map(|(gap, _)| gap)
+        };
+        for sample in 0..1000_u16 {
+            let at = time * f32::from(sample) / 1000.0;
+            assert!(gap_at(at).is_some_and(|gap| gap > 0.0), "touching at {at}");
+        }
+        // The bar meets the ball when it has turned by 0.0992 rad (0.3 cos - 1.5 sin = 0.15); it
+        // turns as one step of the engine does (the pair of its rotation moved on and normalised,
+        // 2 atan(10 t / 2)), and gets there at 0.00993 s.
+        assert!((0.0095..0.0105).contains(&time), "touch at {time}");
     }
 
     // ---- creation and capacity -------------------------------------------------------------
