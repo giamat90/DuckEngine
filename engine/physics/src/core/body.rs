@@ -409,6 +409,13 @@ impl<D: Dim> Body<D> {
         self.rotation = D::turned(start, self.rotation, fraction);
     }
 
+    /// Puts the body at `position`, turned to `rotation` (card 9-92: to the pose where a pair held
+    /// back by its time of impact touches, and back). The velocity is not changed.
+    pub(crate) fn place(&mut self, position: D::Vec, rotation: D::Rot) {
+        self.position = position;
+        self.rotation = rotation;
+    }
+
     /// Adds `amount` along `normal` to the linear velocity (card 9-63: the push that parts two
     /// bodies at their time of impact).
     pub(crate) fn push_along(&mut self, normal: D::Vec, amount: f32) {
