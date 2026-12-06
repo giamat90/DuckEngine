@@ -272,6 +272,15 @@ pub trait Dim: Sized {
         0.0
     }
 
+    /// True only when the two placed shapes surely overlap by less than `limit`, or not at all
+    /// (card 9-96): a test cheaper than [`Dim::depth`] that rules a pair out before it. A pair it
+    /// rules out is no deeper than twice `limit` (for shapes of ordinary size; an implementation may rule out nothing for a very large one); false says nothing about the pair. The default is
+    /// false, so a dimension that does not take the card runs the depth as before.
+    #[must_use]
+    fn shallower_than(_a: &Placed<Self>, _b: &Placed<Self>, _limit: f32) -> bool {
+        false
+    }
+
     /// How far, in radians, a body turned from `from` to `to`, along the shorter arc (card 9-71: a
     /// body that turns more than half a turn in a step is searched along the shorter arc). The
     /// default is zero: the search keeps the orientation the body ends the step with.

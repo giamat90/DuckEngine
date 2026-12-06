@@ -495,6 +495,13 @@ fn shove<D: Dim>(body: &mut Body<D>, normal: D::Vec, amount: f32, lever: Option<
     }
 }
 
+/// The part of the speculative margin that the boxes around the shapes of a pair may need to be
+/// parted by along an axis ([`Dim::shallower_than`]) for [`impact_with`] to skip the depth at the
+/// start of the step (card 9-96): the depth of such a pair is no more than twice that move (the
+/// margin), the rest being the tolerance of the manifold. The test of the bounds costs less than
+/// the depth, and most pairs a followed swarm in touch looks at are ruled out by it.
+const RULED_OUT_SHARE: f32 = 0.5;
+
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
 /// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
 /// from where both began, so two bodies that cross meet; in the first round of the step only when
@@ -514,7 +521,9 @@ fn impact_with<D: Dim>(
     let swings = swing(begun, ended) + swing(other_begun, other_ended);
     let start = pose(begun, ended, begun.position(), 0.0);
     let other = pose(other_begun, other_ended, other_begun.position(), 0.0);
-    if D::depth(&start, &other) > margin {
+    if !D::shallower_than(&start, &other, margin * RULED_OUT_SHARE)
+        && D::depth(&start, &other) > margin
+    {
         return sinking_in::<D>(&start, &other, way, margin)
             .map(|(part, normal)| (part, normal, slot));
     }
@@ -2380,6 +2389,66 @@ mod tests {
         // turns as one step of the engine does (the pair of its rotation moved on and normalised,
         // 2 atan(10 t / 2)), and gets there at 0.00993 s.
         assert!((0.0095..0.0105).contains(&time), "touch at {time}");
+    }
+
+    /// The calls of the depth that one step of a world of a fast box (along x, 120 m/s, at the
+    /// origin) and a still box at `other` makes (card 9-96).
+    fn depth_calls_of_a_fast_box_and_a_still_one(other: base::math::Vec3) -> u32 {
+        use crate::d3::{D3, Shape3, depth_calls};
+        use base::math::Vec3;
+        let mut world = match World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        }) {
+            Ok(world) => world,
+            Err(error) => panic!("world must build: {error}"),
+        };
+        let shape = Shape3::Box {
+            half_extents: Vec3::splat(0.5),
+        };
+        let fast = BodyDesc::<D3> {
+            linear_velocity: Vec3::new(120.0, 0.0, 0.0),
+            ..BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, shape)
+        };
+        let still = BodyDesc::<D3>::new(BodyKind::Static, other, shape);
+        assert!(world.create_body(&fast).is_ok() && world.create_body(&still).is_ok());
+        let before = depth_calls();
+        assert_eq!(world.step(DT), Ok(()));
+        depth_calls() - before
+    }
+
+    #[test]
+    fn a_pair_in_touch_at_the_start_of_the_step_is_not_measured_for_its_depth() {
+        // Card 9-96: the still box lies against the side of the way of the fast one, in touch: the
+        // bounds say the pair is not inside each other, so the depth is not asked for.
+        let calls = depth_calls_of_a_fast_box_and_a_still_one(base::math::Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn the_depth_is_skipped_up_to_half_the_margin_of_overlap_and_asked_for_beyond_it() {
+        // Card 9-96: the fast box slides along the face of a still one that it overlaps by 5 mm
+        // (under half the margin of 2 cm) or by 2 cm on y: the first is ruled out, the second not.
+        use base::math::Vec3;
+        assert_eq!(
+            depth_calls_of_a_fast_box_and_a_still_one(Vec3::new(0.0, 0.995, 0.0)),
+            0
+        );
+        assert!(depth_calls_of_a_fast_box_and_a_still_one(Vec3::new(0.0, 0.98, 0.0)) > 0);
+    }
+
+    #[test]
+    fn a_pair_inside_each_other_at_the_start_of_the_step_is_measured_for_its_depth() {
+        // Card 9-96: a pair 0.5 m inside each other on every axis is no shallower than the limit.
+        let calls = depth_calls_of_a_fast_box_and_a_still_one(base::math::Vec3::new(0.5, 0.5, 0.5));
+        assert!(calls > 0, "calls: {calls}");
     }
 
     #[test]
