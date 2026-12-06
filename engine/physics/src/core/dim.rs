@@ -227,6 +227,13 @@ pub trait Dim: Sized {
         f32::INFINITY
     }
 
+    /// The low and the high end of `bounds` along the axis the time of impact sorts the paths by
+    /// (card 9-84: a followed body looks only at the paths whose span meets its own). The default
+    /// is the whole line: every path meets every other, as before the card.
+    fn span(_bounds: &Self::Bounds) -> (f32, f32) {
+        (f32::NEG_INFINITY, f32::INFINITY)
+    }
+
     /// The distance, in metres, a body may move in one step before the world looks for the time of
     /// impact of its path (card 9-59): a body that moves farther is held back to where it would
     /// first meet a shape on its way. The default is infinite: a dimension that has not taken the

@@ -20,6 +20,7 @@ use super::manifolds::{ContactManifold, ManifoldList, Overlap};
 use super::pairs::{Pair, PairList};
 use super::sleep::SleepConfig;
 use super::solver::{ContactSolver, SolverConfig, SolverStats, StepFrame};
+use super::sort::heap_sort_by_key;
 use super::speed::SpeedPolicy;
 use super::tree::ProxyId;
 use base::fpenv::FpGuard;
@@ -137,6 +138,11 @@ pub struct World<D: Dim> {
     /// The path of each body in a round of the time of impact ([`path_of`]), `None` for an empty
     /// slot: worked out once a round, not once for every pair a followed body looks at (card 9-78).
     paths: Vec<Option<D::Bounds>>,
+    /// The span of each path along the sweep axis, one entry for each slot, sorted by low end and
+    /// kept in that order from one round to the next ([`list_swept`], card 9-84).
+    swept: Vec<Swept>,
+    /// The spans of the paths of the followed bodies alone, sorted ([`list_followed_swept`]).
+    followed_swept: Vec<Swept>,
     /// The joint group of each slot in this step (card 9-72): the smallest slot of the dynamic
     /// bodies joined to it, directly or along a chain; its own slot when it is joined to none.
     group: Vec<usize>,
@@ -626,10 +632,15 @@ fn join_two(
     changed
 }
 
-/// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
-/// slot order, and every body's hit is worked out before any is held back).
+/// The earlier of two hits; of two at the same time, the one of the lower slot, whichever order
+/// they come in (card 9-84: a followed body looks at the paths near its own in the order of the
+/// sweep; every body's hit is worked out before any is held back).
 fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
-    if first.0 <= second.0 { first } else { second }
+    if first.0 < second.0 || (first.0 <= second.0 && first.2 <= second.2) {
+        first
+    } else {
+        second
+    }
 }
 
 /// The bodies of a step and the rule it searches by, for [`travel_fraction`].
@@ -648,12 +659,19 @@ struct Travel<'a, D: Dim> {
     reshaped: &'a [bool],
     /// The path of each body in this round ([`list_paths`]).
     paths: &'a [Option<D::Bounds>],
+    /// The spans of the paths along the sweep axis, sorted, and the widest ([`list_swept`]).
+    swept: (&'a [Swept], f32),
+    /// The same for the followed bodies alone ([`list_followed_swept`]).
+    followed_swept: (&'a [Swept], f32),
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
 /// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
 /// body that a fast one meets does not go on into it. A followed body looks at every other body,
 /// any other body only at the followed ones (card 9-62: the cost grows with the followed bodies).
+/// Each looks only at the paths whose span along the sweep axis meets its own ([`near_paths`],
+/// card 9-84: a followed body looked at every body, all against all, and every other body at every
+/// followed one).
 fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D>> {
     let begun = &travel.slots.get(index)?.as_ref()?.body;
     let ended = travel.scratch.get(index)?.as_ref()?;
@@ -661,14 +679,13 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
         return None;
     }
     let path = travel.paths.get(index).copied().flatten()?;
-    let mut all = 0..travel.slots.len();
-    let mut few = travel.followed.iter().copied();
-    let others: &mut dyn Iterator<Item = usize> = if travel.followed.binary_search(&index).is_ok() {
-        &mut all
+    let followed = travel.followed.binary_search(&index).is_ok();
+    let (sorted, widest) = if followed {
+        travel.swept
     } else {
-        &mut few
+        travel.followed_swept
     };
-    others
+    near_paths(sorted, widest, D::span(&path))
         .filter(|&other| {
             other != index
                 && travel
@@ -718,6 +735,123 @@ fn is_searched<D: Dim>(travel: &Travel<'_, D>, a: usize, b: usize) -> bool {
         swing_of(turning).is_some_and(|swung| swung > thickness(other))
     };
     reaches(a, b) || reaches(b, a)
+}
+
+/// The path of a body along the sweep axis ([`Dim::span`]): its low end, its high end and its slot
+/// (card 9-84).
+type Swept = (f32, f32, usize);
+
+/// The slot of every path of `sorted` (sorted by low end, no wider than `widest`) whose span along
+/// the axis meets `low..=high`, in the order of `sorted` (card 9-84). A path that meets the span
+/// ends at or above `low`, so it starts no lower than `low - widest`; the search starts at
+/// `low - 2 widest`, below that whatever the rounding, and the ends are then compared exactly.
+fn near_paths(
+    sorted: &[Swept],
+    widest: f32,
+    (low, high): (f32, f32),
+) -> impl Iterator<Item = usize> + '_ {
+    let floor = low - widest - widest;
+    let first = sorted.partition_point(|&(start, _, _)| start < floor);
+    sorted
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |&&(start, _, _)| start <= high)
+        .filter(move |&&(_, end, _)| end >= low)
+        .map(|&(_, _, slot)| slot)
+}
+
+/// Gives every entry of `swept` (one for each slot, in the order of the last round) the span along
+/// the sweep axis of its path in `paths` ([`span_of`]), an empty slot one at the far end, sorts
+/// them ([`resort`]) and gives how many have a span and the widest of those (card 9-84). The paths
+/// move little from one round to the next, so the order of the last round is nearly sorted.
+fn list_swept<D: Dim>(paths: &[Option<D::Bounds>], swept: &mut [Swept]) -> (usize, f32) {
+    let mut live = 0;
+    let mut widest = 0.0_f32;
+    for entry in swept.iter_mut() {
+        let slot = entry.2;
+        let (low, high) = match span_of::<D>(paths, slot) {
+            Some(span) => {
+                live += 1;
+                widest = widest.max(span.1 - span.0);
+                span
+            }
+            None => (f32::INFINITY, f32::INFINITY),
+        };
+        *entry = (low, high, slot);
+    }
+    resort(swept, swept.len());
+    (live, widest)
+}
+
+/// The span along the sweep axis ([`Dim::span`]) of the path of `slot` in `paths`, none for an
+/// empty slot or a span with an end that is not a number (card 9-84): such a span would sort first
+/// and hide every other; it comes only from a step the world refuses.
+fn span_of<D: Dim>(paths: &[Option<D::Bounds>], slot: usize) -> Option<(f32, f32)> {
+    let (low, high) = D::span(&paths.get(slot).copied().flatten()?);
+    (!low.is_nan() && !high.is_nan()).then_some((low, high))
+}
+
+/// Puts in `out` the span along the sweep axis of the path of every followed body of `followed`
+/// ([`span_of`]), sorted by low end and then by slot, and gives the widest (card 9-84).
+fn list_followed_swept<D: Dim>(
+    paths: &[Option<D::Bounds>],
+    followed: &[usize],
+    out: &mut Vec<Swept>,
+) -> f32 {
+    out.clear();
+    out.extend(followed.iter().filter_map(|&slot| {
+        let (low, high) = span_of::<D>(paths, slot)?;
+        Some((low, high, slot))
+    }));
+    heap_sort_by_key(out, sweep_key);
+    out.iter()
+        .fold(0.0, |widest: f32, &(low, high, _)| widest.max(high - low))
+}
+
+/// Sorts `swept` by low end and then by slot ([`sweep_key`]): by insertion, which is quick for a
+/// list that is nearly sorted, unless that moves entries more than `budget` times, then by heap
+/// sort; true when it fell back to the heap sort (card 9-84; only the tests read it). The keys
+/// are unique, so the order found does not depend on the order the list was in.
+fn resort(swept: &mut [Swept], budget: usize) -> bool {
+    let mut moves = 0;
+    for next in 1..swept.len() {
+        let mut at = next;
+        while at > 0 && sweep_key(&swept[at - 1]) > sweep_key(&swept[at]) {
+            swept.swap(at - 1, at);
+            at -= 1;
+            moves += 1;
+        }
+        if moves > budget {
+            heap_sort_by_key(swept, sweep_key);
+            return true;
+        }
+    }
+    false
+}
+
+/// One entry of the sweep for each of `count` slots, all empty, in slot order (card 9-84).
+fn empty_sweep(count: usize) -> Vec<Swept> {
+    (0..count)
+        .map(|slot| (f32::INFINITY, f32::INFINITY, slot))
+        .collect()
+}
+
+/// The order of the sweep (card 9-84): by low end, then by slot.
+fn sweep_key(entry: &Swept) -> (u32, usize) {
+    (ordered(entry.0), entry.2)
+}
+
+/// A key that orders the floats `value` as numbers (card 9-84): negative below positive, -0 just
+/// below +0, a not-a-number with the sign bit below everything and one without above everything.
+fn ordered(value: f32) -> u32 {
+    const SIGN: u32 = 1 << 31;
+    let bits = value.to_bits();
+    if bits & SIGN == SIGN {
+        !bits
+    } else {
+        bits | SIGN
+    }
 }
 
 /// `count` empty places, for types that are not `Clone`.
@@ -923,6 +1057,8 @@ impl<D: Dim> World<D> {
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
             paths: vec![None; config.max_bodies as usize],
+            swept: empty_sweep(config.max_bodies as usize),
+            followed_swept: Vec::with_capacity(config.max_bodies as usize),
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
@@ -1649,7 +1785,12 @@ impl<D: Dim> World<D> {
     /// ending the step inside it).
     fn travel_round(&mut self, later: bool, dt: f32) -> bool {
         list_paths(&self.slots, &self.scratch, &mut self.paths);
+        let (live, widest) = list_swept::<D>(&self.paths, &mut self.swept);
+        let followed_widest =
+            list_followed_swept::<D>(&self.paths, &self.followed, &mut self.followed_swept);
         let travel = Travel {
+            swept: (self.swept.get(..live).unwrap_or_default(), widest),
+            followed_swept: (&self.followed_swept, followed_widest),
             paths: &self.paths,
             slots: &self.slots,
             scratch: &self.scratch,
@@ -2114,6 +2255,57 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_body_made_in_a_freed_slot_between_steps_stops_a_fast_body() -> Result<(), PhysicsError> {
+        // Card 9-84: the sweep keeps its order from one step to the next; a wall made in the slot
+        // of a body destroyed far away must be found where it now is.
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let mut world = World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        })?;
+        let fixed = |x: f32, half_extents: Vec3| {
+            BodyDesc::new(
+                BodyKind::Static,
+                Vec3::new(x, 0.0, 0.0),
+                Shape3::Box { half_extents },
+            )
+        };
+        let fast = world.create_body(&BodyDesc::<D3> {
+            linear_velocity: Vec3::new(120.0, 0.0, 0.0),
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                Vec3::ZERO,
+                Shape3::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+            )
+        })?;
+        let far = world.create_body(&fixed(-50.0, Vec3::splat(0.5)))?;
+        world.step(DT)?;
+        let start = world.body(fast)?.position().x;
+        world.destroy_body(far)?;
+        // Two metres a step: without the time of impact the body would end past the wall.
+        let wall_at = start + 1.2;
+        let wall = world.create_body(&fixed(wall_at, Vec3::new(0.05, 3.0, 3.0)))?;
+        assert_eq!(wall.index(), far.index());
+        world.step(DT)?;
+        let end = world.body(fast)?.position().x;
+        assert!(
+            end < wall_at,
+            "the body went from {start} to {end}, past the wall at {wall_at}"
+        );
+        Ok(())
+    }
+
     /// A 3D body of `shape` at `position`, moving at `velocity` and turning at `spin`.
     fn moving_3d(
         shape: &crate::d3::Shape3,
@@ -2188,6 +2380,155 @@ mod tests {
         // turns as one step of the engine does (the pair of its rotation moved on and normalised,
         // 2 atan(10 t / 2)), and gets there at 0.00993 s.
         assert!((0.0095..0.0105).contains(&time), "touch at {time}");
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_those_that_meet_it_along_the_axis() {
+        // Card 9-84: random spans, each checked against every other by brute force; spans that only
+        // touch at an end meet.
+        use base::rng::Pcg32;
+        let mut rng = Pcg32::new(84, 1);
+        let mut unit = || rng.next_f32();
+        let mut spans: Vec<Swept> = (0..200)
+            .map(|slot| {
+                let low = unit() * 100.0 - 50.0;
+                (low, low + unit() * 4.0, slot)
+            })
+            .collect();
+        spans.push((10.0, 12.0, 200));
+        spans.push((12.0, 13.0, 201));
+        spans.push((8.0, 10.0, 202));
+        assert_near_paths_meet(&spans);
+    }
+
+    /// Checks [`near_paths`] for every span of `spans` against every other, by brute force (card
+    /// 9-84): spans meet when they share a point, ends included.
+    fn assert_near_paths_meet(spans: &[Swept]) {
+        let widest = spans
+            .iter()
+            .fold(0.0_f32, |most, &(low, high, _)| most.max(high - low));
+        let mut sorted = spans.to_vec();
+        heap_sort_by_key(&mut sorted, sweep_key);
+        for &(low, high, _) in spans {
+            let mut near: Vec<usize> = near_paths(&sorted, widest, (low, high)).collect();
+            heap_sort_by_key(&mut near, |&slot| slot);
+            let meeting: Vec<usize> = spans
+                .iter()
+                .filter(|&&(start, end, _)| start <= high && end >= low)
+                .map(|&(_, _, slot)| slot)
+                .collect();
+            assert_eq!(near, meeting, "span {low} to {high} of {spans:?}");
+        }
+    }
+
+    #[test]
+    fn of_two_hits_at_the_same_time_the_one_of_the_lower_slot_is_earlier_in_either_order() {
+        // Card 9-84: the hits of a followed body are no longer looked at in slot order.
+        let normal = Vec2::new(1.0, 0.0);
+        let (low, high): (Hit<D2>, Hit<D2>) = ((0.5, normal, 1), (0.5, normal, 3));
+        assert_eq!(earlier::<D2>(low, high).2, 1);
+        assert_eq!(earlier::<D2>(high, low).2, 1);
+        assert_eq!(earlier::<D2>((0.25, normal, 3), low).2, 3);
+        assert_eq!(earlier::<D2>(low, (0.25, normal, 3)).2, 3);
+    }
+
+    #[test]
+    fn the_sweep_is_sorted_by_insertion_when_nearly_sorted_and_by_heap_past_the_budget() {
+        // Card 9-84: one entry out of place takes one move; a list in reverse takes more than its
+        // length and falls back to the heap sort; both end sorted by low end and then by slot.
+        let sorted: Vec<Swept> = (0..20_u16)
+            .map(|slot| (f32::from(slot / 2) - 5.0, 0.0, usize::from(slot)))
+            .collect();
+        let mut nearly = sorted.clone();
+        nearly.swap(7, 8);
+        assert!(!resort(&mut nearly, 1));
+        assert_eq!(nearly, sorted);
+        let mut reversed: Vec<Swept> = sorted.iter().rev().copied().collect();
+        assert!(resort(&mut reversed, 20));
+        assert_eq!(reversed, sorted);
+        let mut reversed: Vec<Swept> = sorted.iter().rev().copied().collect();
+        assert!(!resort(&mut reversed, 190));
+        assert_eq!(reversed, sorted);
+        // An entry already in place is not moved, even next to an equal one.
+        let mut equal: Vec<Swept> = vec![(1.0, 2.0, 5), (1.0, 2.0, 5)];
+        assert!(!resort(&mut equal, 0));
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_at_the_edge_values() {
+        // Card 9-84: points (no path is wider than nothing), the two zeros, ends far from the origin
+        // and infinite ends, each checked against every other by brute force.
+        let cases: [&[Swept]; 4] = [
+            &[(5.0, 5.0, 0), (5.0, 5.0, 1), (6.0, 6.0, 2), (4.0, 4.0, 3)],
+            &[
+                (-0.0, 0.0, 0),
+                (0.0, 0.0, 1),
+                (-1.0, -0.0, 2),
+                (0.0, 1.0, 3),
+            ],
+            &[
+                (1.0e6, 1.0e6 + 0.125, 0),
+                (1.0e6 + 0.125, 1.0e6 + 1.0, 1),
+                (-1.0e6, 1.0e6, 2),
+            ],
+            &[
+                (f32::NEG_INFINITY, 0.0, 0),
+                (0.0, f32::INFINITY, 1),
+                (f32::NEG_INFINITY, f32::INFINITY, 2),
+                (3.0, 4.0, 3),
+            ],
+        ];
+        for spans in cases {
+            assert_near_paths_meet(spans);
+        }
+    }
+
+    #[test]
+    fn the_span_of_a_3d_path_is_along_x_and_of_a_2d_path_the_whole_line() {
+        // Card 9-84: 3D sorts the paths along x; 2D keeps the default and so meets every path.
+        use crate::d3::{Aabb3, D3};
+        use base::math::Vec3;
+        let path = Aabb3 {
+            min: Vec3::new(1.0, 2.0, 3.0),
+            max: Vec3::new(4.0, 5.0, 6.0),
+        };
+        assert_eq!(D3::span(&path), (1.0, 4.0));
+        let flat = Aabb2 {
+            min: Vec2::new(1.0, 2.0),
+            max: Vec2::new(4.0, 5.0),
+        };
+        assert_eq!(D2::span(&flat), (f32::NEG_INFINITY, f32::INFINITY));
+    }
+
+    /// A 3D path from `low` to `high` along x (and from 0 to 1 across).
+    fn path_along_x(low: f32, high: f32) -> crate::d3::Aabb3 {
+        use base::math::Vec3;
+        crate::d3::Aabb3 {
+            min: Vec3::new(low, 0.0, 0.0),
+            max: Vec3::new(high, 1.0, 1.0),
+        }
+    }
+
+    #[test]
+    fn a_path_without_a_span_counts_as_an_empty_slot_in_both_sweeps() {
+        // Card 9-84: a path whose end along the axis is not a number (a step the world then
+        // refuses) would sort first and hide every other; it is left out like an empty slot, and
+        // the widest counts only the paths kept.
+        use crate::d3::D3;
+        let paths = [
+            Some(path_along_x(10.0, 13.0)),
+            Some(path_along_x(f32::NAN, 1.0)),
+            None,
+            Some(path_along_x(0.0, 1.0)),
+            Some(path_along_x(-2.0, f32::NAN)),
+        ];
+        let mut swept = empty_sweep(paths.len());
+        assert_eq!(list_swept::<D3>(&paths, &mut swept), (2, 3.0));
+        assert_eq!(swept.get(..2), Some(&[(0.0, 1.0, 3), (10.0, 13.0, 0)][..]));
+        let mut followed = Vec::new();
+        let widest = list_followed_swept::<D3>(&paths, &[4, 3, 1, 0, 2], &mut followed);
+        assert!(same(widest, 3.0));
+        assert_eq!(followed, [(0.0, 1.0, 3), (10.0, 13.0, 0)]);
     }
 
     // ---- creation and capacity -------------------------------------------------------------

@@ -200,6 +200,10 @@ impl Dim for D3 {
         MAX_SWEEP
     }
 
+    fn span(bounds: &Aabb3) -> (f32, f32) {
+        (bounds.min.x, bounds.max.x)
+    }
+
     /// No cap (card 9-72, the owner's choice of 2026-12-03): every body up to the speed bound is
     /// followed, so there is no speed above which a fast body passes a thin wall again (card 9-59
     /// had stopped at 180 m/s at 60 steps a second, a cliff).
