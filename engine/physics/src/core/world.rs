@@ -1929,16 +1929,16 @@ impl<D: Dim> World<D> {
     }
 
     /// Brakes the slide of the copies in `index` and `other` past each other at `point`, across
-    /// `normal`, by one push along the slide of at most `most` (card 9-90: the friction of the
-    /// pair times the parting push, as the contact solver brakes a slide), so a fast body that
-    /// hits a floor leaves it rolling, as its contact would have made it; the push stops the slide
-    /// at most, so it adds no energy. Called only for a pair one body of which cannot move (a floor,
-    /// a wall) and neither in a joint group: between two moving bodies the normal of the search is
-    /// a little off, and braking the slide it leaves turned a row of boxes hit head-on until one
-    /// passed through the next; a group is pushed without a turn, so a slide from its spin cannot
-    /// be stopped and the push would only shove the group along (the independent review). It runs
-    /// only after [`parting_push`] gave a push, so the pair moves under a push; a slide of zero has
-    /// no direction and is left alone.
+    /// `normal`, by one push along the slide of at most `most` (card 9-90: the friction of the pair
+    /// times the parting push, as the contact solver brakes a slide), so a fast body that hits a
+    /// floor leaves it rolling, as its contact would have made it; the push stops the slide at
+    /// most, so it adds no energy. Called only for a pair one body of which cannot move (a floor, a
+    /// wall) and neither in a joint group: between two moving bodies braking the slide turned a row
+    /// of boxes hit head-on until one passed through the next (card 9-91: the normal of the search
+    /// is not the cause, and friction there also cured other recorded refusals); a group is pushed
+    /// without a turn, so a slide from its spin cannot be stopped and the push would only shove the
+    /// group along (the independent review). It runs only after [`parting_push`] gave a push, so
+    /// the pair moves under a push; a slide of zero has no direction and is left alone.
     fn brake(
         &mut self,
         (index, group1): (usize, Option<usize>),
