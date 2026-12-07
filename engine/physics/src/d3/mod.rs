@@ -29,7 +29,7 @@ mod shape;
 mod solver;
 mod wide;
 
-use crate::core::{Dim, HashBits, Lever, MassProperties, Placed, Quantity, StateHasher};
+use crate::core::{Bounds, Dim, HashBits, Lever, MassProperties, Placed, Quantity, StateHasher};
 use base::math::{Quat, Vec3};
 
 pub use crate::core::{
@@ -50,6 +50,18 @@ pub use joint::{
 pub use manifold::{ContactPoint3, MAX_MANIFOLD_POINTS, Manifold3};
 pub use shape::Shape3;
 pub use solver::Solver3;
+
+/// The widest box, in metres, around a shape of a pair that [`Dim::shallower_than`] rules out
+/// (card 9-96): the tolerances of the manifold grow with the size of the shapes, and the bound is
+/// checked up to shapes this wide (`tests/d3_shallow_test.rs`); a pair with a wider shape is left
+/// to the depth, as before the card.
+const RULED_OUT_ACROSS: f32 = 16.0;
+
+/// How often [`narrowphase::depth`] was called on this thread (tests only, card 9-96).
+#[cfg(test)]
+pub(crate) fn depth_calls() -> u32 {
+    narrowphase::DEPTH_CALLS.with(std::cell::Cell::get)
+}
 
 /// The world of 3D bodies.
 pub type World = crate::core::World<D3>;
@@ -222,6 +234,34 @@ impl Dim for D3 {
 
     fn depth(a: &Placed<Self>, b: &Placed<Self>) -> f32 {
         narrowphase::depth(a, b)
+    }
+
+    /// The boxes around the two shapes can be parted along some axis by a move of at most `limit`
+    /// (or are apart): the shorter of the two ways to part their spans, one shape past the other's
+    /// high end or the other past this one's. The shapes lie inside their boxes, so the depth of
+    /// the pair is no more than that move (moving one shape by it along that axis parts them), up
+    /// to the tolerances of the manifold, which the caller covers by asking for half of the depth
+    /// it cares about, for shapes no wider than [`RULED_OUT_ACROSS`]; a wider one is not ruled out.
+    /// A thin shape through the middle of another is not ruled out: its span lies
+    /// inside the other's, and the move that parts them is as long as the way out.
+    fn shallower_than(a: &Placed<Self>, b: &Placed<Self>, limit: f32) -> bool {
+        let first = shape::bounds(&a.shape, a.position, a.rotation);
+        let second = shape::bounds(&b.shape, b.position, b.rotation);
+        let across = |bounds: &Aabb3| {
+            let size = bounds.max - bounds.min;
+            size.x.max(size.y).max(size.z)
+        };
+        if !(first.is_valid() && second.is_valid())
+            || across(&first).max(across(&second)) > RULED_OUT_ACROSS
+        {
+            return false;
+        }
+        let parted_by = |low: f32, high: f32, other_low: f32, other_high: f32| {
+            (high - other_low).min(other_high - low)
+        };
+        parted_by(first.min.x, first.max.x, second.min.x, second.max.x) <= limit
+            || parted_by(first.min.y, first.max.y, second.min.y, second.max.y) <= limit
+            || parted_by(first.min.z, first.max.z, second.min.z, second.max.z) <= limit
     }
 
     fn along(velocity: Vec3, normal: Vec3) -> f32 {
