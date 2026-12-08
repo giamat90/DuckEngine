@@ -54,33 +54,78 @@ const BALL_GAP: f32 = PITCH;
 /// Pair and manifold capacity per body (a cube meets no one; a ball may be paired with a few).
 const PAIRS_PER_BODY: u32 = 8;
 
-/// One row of the spread table: how many balls are fast.
+/// Half the width of the ground slab, in metres: 40 km, a floor as wide as a level (card 9-98).
+const SLAB_HALF: f32 = 20_000.0;
+
+/// Half the thickness of the ground slab, in metres.
+const SLAB_THICK: f32 = 0.5;
+
+/// Where the top of the ground slab lies under the lattice, in metres: two metres under the lowest
+/// cube, so nothing touches it.
+const SLAB_DEPTH: f32 = -3.0;
+
+/// One row of the spread table: how many balls are fast, where they start and whether a ground slab
+/// lies under the cubes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spread {
     /// Fast balls flying through the lattice.
     pub fast: u32,
+    /// True when the balls start in the middle of the lattice along x instead of before its first
+    /// cube, so that half the cubes lie behind them (card 9-98).
+    pub mid_block: bool,
+    /// True when a static slab 40 km wide lies under the cubes (card 9-98): its path, as wide as
+    /// itself, is the widest of the world.
+    pub slab: bool,
 }
 
 impl Spread {
-    /// Bodies of the world: the cubes and the balls.
+    /// `fast` balls that start before the lattice, and no slab.
+    #[must_use]
+    pub const fn new(fast: u32) -> Self {
+        Self {
+            fast,
+            mid_block: false,
+            slab: false,
+        }
+    }
+
+    /// The same row with the balls starting in the middle of the lattice.
+    #[must_use]
+    pub const fn in_the_middle(self) -> Self {
+        Self {
+            mid_block: true,
+            ..self
+        }
+    }
+
+    /// The same row with a ground slab.
+    #[must_use]
+    pub const fn on_a_slab(self) -> Self {
+        Self { slab: true, ..self }
+    }
+
+    /// Bodies of the world: the cubes, the balls and the slab if there is one.
     #[must_use]
     pub const fn bodies(self) -> u32 {
-        SPREAD_CUBES + self.fast
+        SPREAD_CUBES + self.fast + self.slab as u32
     }
 }
 
-/// The rows of the report: no fast ball (the floor of the cubes alone), one, 30 and 300.
-pub const SPREAD_ROWS: [Spread; 4] = [
-    Spread { fast: 0 },
-    Spread { fast: 1 },
-    Spread { fast: 30 },
-    Spread { fast: 300 },
+/// The rows of the report: no fast ball (the floor of the cubes alone), one, 30 and 300 that start
+/// before the lattice, then 300 that start in the middle of it, without and with a ground slab.
+pub const SPREAD_ROWS: [Spread; 6] = [
+    Spread::new(0),
+    Spread::new(1),
+    Spread::new(30),
+    Spread::new(300),
+    Spread::new(300).in_the_middle(),
+    Spread::new(300).in_the_middle().on_a_slab(),
 ];
 
-/// The world of `spread` and the starting positions of its bodies, in creation order.
-fn build(spread: Spread) -> Result<(World, Vec<Vec3>), PhysicsError> {
+/// The world of `spread`, empty.
+fn empty_world(spread: Spread) -> Result<World, PhysicsError> {
     let capacity = spread.bodies() * PAIRS_PER_BODY;
-    let mut world = World::new(WorldConfig {
+    World::new(WorldConfig {
         max_bodies: spread.bodies(),
         gravity: Vec3::ZERO,
         max_pairs: capacity,
@@ -90,8 +135,11 @@ fn build(spread: Spread) -> Result<(World, Vec<Vec3>), PhysicsError> {
         speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
         solver: SolverConfig::DEFAULT,
         sleep: SleepConfig::DISABLED,
-    })?;
-    let mut start = Vec::with_capacity(spread.bodies() as usize);
+    })
+}
+
+/// Puts the lattice of cubes in `world`, with the start of each in `start`.
+fn add_cubes(world: &mut World, start: &mut Vec<Vec3>) -> Result<(), PhysicsError> {
     let cell = |n: u32| f32::from(u8::try_from(n % SIDE).unwrap_or(0));
     for index in 0..SPREAD_CUBES {
         let at = Vec3::new(cell(index / (SIDE * SIDE)), cell(index / SIDE), cell(index)) * PITCH;
@@ -104,12 +152,22 @@ fn build(spread: Spread) -> Result<(World, Vec<Vec3>), PhysicsError> {
         ))?;
         start.push(at);
     }
+    Ok(())
+}
+
+/// Puts the fast balls of `spread` in `world`, one in each lane and then a layer behind.
+fn add_balls(world: &mut World, spread: Spread, start: &mut Vec<Vec3>) -> Result<(), PhysicsError> {
+    let across = |n: u32| f32::from(u8::try_from(n % (SIDE - 1)).unwrap_or(0));
+    let first = if spread.mid_block {
+        f32::from(u8::try_from((SIDE - 1) / 2).unwrap_or(0)) * PITCH
+    } else {
+        -PITCH * LANE_OFFSET
+    };
     for ball in 0..spread.fast {
         let lane = ball % LANES;
         let behind = f32::from(u16::try_from(ball / LANES).unwrap_or(0));
-        let across = |n: u32| f32::from(u8::try_from(n % (SIDE - 1)).unwrap_or(0));
         let at = Vec3::new(
-            -PITCH * LANE_OFFSET - behind * BALL_GAP,
+            first - behind * BALL_GAP,
             (across(lane / (SIDE - 1)) + LANE_OFFSET) * PITCH,
             (across(lane) + LANE_OFFSET) * PITCH,
         );
@@ -117,6 +175,27 @@ fn build(spread: Spread) -> Result<(World, Vec<Vec3>), PhysicsError> {
             linear_velocity: Vec3::new(FAST_SPEED, 0.0, 0.0),
             ..BodyDesc::new(BodyKind::Dynamic, at, Shape3::Sphere { radius: RADIUS })
         })?;
+        start.push(at);
+    }
+    Ok(())
+}
+
+/// The world of `spread` and the starting positions of its bodies, in creation order: the cubes,
+/// the balls, the slab.
+fn build(spread: Spread) -> Result<(World, Vec<Vec3>), PhysicsError> {
+    let mut world = empty_world(spread)?;
+    let mut start = Vec::with_capacity(spread.bodies() as usize);
+    add_cubes(&mut world, &mut start)?;
+    add_balls(&mut world, spread, &mut start)?;
+    if spread.slab {
+        let at = Vec3::new(0.0, SLAB_DEPTH - SLAB_THICK, 0.0);
+        world.create_body(&BodyDesc::new(
+            BodyKind::Static,
+            at,
+            Shape3::Box {
+                half_extents: Vec3::new(SLAB_HALF, SLAB_THICK, SLAB_HALF),
+            },
+        ))?;
         start.push(at);
     }
     Ok((world, start))
@@ -151,7 +230,7 @@ pub fn spread_moves(spread: Spread, steps: u32) -> Result<SpreadMoves, PhysicsEr
         let moved = (body.position() - *from).length();
         if index < SPREAD_CUBES {
             found.cubes_most = found.cubes_most.max(moved);
-        } else {
+        } else if index < SPREAD_CUBES + spread.fast {
             found.balls_least = found.balls_least.min(moved);
             found.balls_most = found.balls_most.max(moved);
         }
