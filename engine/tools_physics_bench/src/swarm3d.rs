@@ -123,7 +123,17 @@ fn build(swarm: Swarm) -> Result<(World, Vec<Vec3>), PhysicsError> {
 /// # Errors
 /// Any [`PhysicsError`] of the build or of a step.
 pub fn run_swarm(swarm: Swarm, steps: u32) -> Result<SwarmRun, PhysicsError> {
-    let (mut world, start) = build(swarm)?;
+    let (world, start) = build(swarm)?;
+    run_world(world, &start, steps)
+}
+
+/// Steps `world` `steps` times, timing each step, and reports how far each body moved from
+/// `start` (in creation order), the replay hash and whether the lists held.
+pub(crate) fn run_world(
+    mut world: World,
+    start: &[Vec3],
+    steps: u32,
+) -> Result<SwarmRun, PhysicsError> {
     let mut step_ns = Vec::with_capacity(steps as usize);
     for _ in 0..steps {
         let began = Instant::now();
@@ -131,7 +141,7 @@ pub fn run_swarm(swarm: Swarm, steps: u32) -> Result<SwarmRun, PhysicsError> {
         step_ns.push(began.elapsed().as_secs_f64() * NANOS_PER_SECOND);
     }
     let (mut least_moved, mut most_moved) = (f32::INFINITY, 0.0_f32);
-    for ((_, body), from) in world.iter().zip(&start) {
+    for ((_, body), from) in world.iter().zip(start) {
         let moved = (body.position() - *from).length();
         least_moved = least_moved.min(moved);
         most_moved = most_moved.max(moved);
@@ -166,16 +176,29 @@ pub fn measure_swarm(
     steps: u32,
     iterations: u32,
 ) -> Result<MeasuredSwarm, BenchError> {
+    measure_runs(steps, iterations, || run_swarm(swarm, steps))
+}
+
+/// The protocol of a timed swarm: one warm-up run, then `iterations` timed runs of `run`, their
+/// step times pooled. Every run must end in the hash of the warm-up.
+pub(crate) fn measure_runs(
+    steps: u32,
+    iterations: u32,
+    run: impl Fn() -> Result<SwarmRun, PhysicsError>,
+) -> Result<MeasuredSwarm, BenchError> {
     if iterations == 0 || steps == 0 {
         return Err(BenchError::NothingToMeasure);
     }
-    run_swarm(swarm, steps)?;
+    let warm_up = run()?.hash;
     let mut samples = Vec::new();
     let mut last = None;
     for _ in 0..iterations {
-        let mut run = run_swarm(swarm, steps)?;
-        samples.append(&mut run.step_ns);
-        last = Some(run);
+        let mut timed = run()?;
+        if timed.hash != warm_up {
+            return Err(BenchError::NotAReplay);
+        }
+        samples.append(&mut timed.step_ns);
+        last = Some(timed);
     }
     let count = samples.len();
     match (summarize(&mut samples), last) {

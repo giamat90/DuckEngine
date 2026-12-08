@@ -9,6 +9,7 @@ use crate::overhead::{OverheadKind, OverheadRow};
 use crate::scaling::ScalingRow;
 use crate::scene::{DRIFT_BOUND, SceneRun, boxes_in};
 use crate::scene3d::{Run3, Scene3};
+use crate::spread3d::Spread;
 use crate::stats::Summary;
 use crate::swarm3d::{MeasuredSwarm, Swarm};
 use std::fmt::Write;
@@ -244,6 +245,30 @@ pub fn swarm_row(swarm: Swarm, steps: u32, iterations: u32, measured: &MeasuredS
     )
 }
 
+/// The header of the spread table (card 9-97).
+#[must_use]
+pub fn spread_header() -> String {
+    "| bodies | fast balls | steps x iterations | min ms | median ms | p95 ms | most moved m | replay hash |
+|---|---|---|---|---|---|---|---|".to_owned()
+}
+
+/// One row of the spread table.
+#[must_use]
+pub fn spread_row(spread: Spread, steps: u32, iterations: u32, measured: &MeasuredSwarm) -> String {
+    let time = measured.time;
+    let run = &measured.run;
+    format!(
+        "| {} | {} | {steps} x {iterations} | {} | {} | {} | {:.3} | {:016x} |",
+        spread.bodies(),
+        spread.fast,
+        ms(time.min),
+        ms(time.median),
+        ms(time.p95),
+        run.most_moved,
+        run.hash,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +292,31 @@ mod tests {
                 step_ns: Vec::new(),
             },
         }
+    }
+
+    #[test]
+    fn a_spread_row_shows_the_bodies_the_fast_balls_the_times_and_the_hash() {
+        let measured = MeasuredSwarm {
+            time: Summary {
+                min: 2_000_000.0,
+                median: 2_300_000.0,
+                p95: 3_000_000.0,
+            },
+            samples: 900,
+            run: crate::swarm3d::SwarmRun {
+                least_moved: 0.0,
+                most_moved: 85.0,
+                hash: 0xABC,
+                complete: true,
+                step_ns: Vec::new(),
+            },
+        };
+        let row = spread_row(Spread { fast: 300 }, 30, 30, &measured);
+        assert_eq!(
+            row,
+            "| 3675 | 300 | 30 x 30 | 2.000 | 2.300 | 3.000 | 85.000 | 0000000000000abc |"
+        );
+        assert_eq!(spread_header().lines().count(), 2);
     }
 
     #[test]
