@@ -878,11 +878,13 @@ fn list_swept<D: Dim>(
 }
 
 /// The span along the sweep axis ([`Dim::span`]) of the path of `slot` in `paths`, none for an
-/// empty slot or a span with an end that is not a number (card 9-84): such a span would sort first
-/// and hide every other; it comes only from a step the world refuses.
+/// empty slot, a span with an end that is not a number (card 9-84) or a span that starts at +inf
+/// (card 9-99): the first would sort first and hide every other, the second has the key of an empty
+/// slot and, with one of a lower number, could fall past the live part of the sorted list and be
+/// replaced there by it. Both come only from a step the world refuses.
 fn span_of<D: Dim>(paths: &[Option<D::Bounds>], slot: usize) -> Option<(f32, f32)> {
     let (low, high) = D::span(&paths.get(slot).copied().flatten()?);
-    (!low.is_nan() && !high.is_nan()).then_some((low, high))
+    (!low.is_nan() && !high.is_nan() && low != f32::INFINITY).then_some((low, high))
 }
 
 /// Puts in `out` the span along the sweep axis of the path of every followed body of `followed`
@@ -2831,6 +2833,87 @@ mod tests {
             min: Vec3::new(low, 0.0, 0.0),
             max: Vec3::new(high, 1.0, 1.0),
         }
+    }
+
+    #[test]
+    fn a_path_starting_at_infinity_is_left_out_like_an_empty_slot() {
+        // Card 9-99: a path whose low end is +inf (a body at infinite x, a step the world refuses)
+        // has the key of an empty slot; with an empty slot of a lower number it fell past the live
+        // part of the sorted list and an empty slot took its place. It is left out like a path
+        // whose end is not a number, in both sweeps.
+        use crate::d3::D3;
+        let paths = [
+            None,
+            Some(path_along_x(f32::INFINITY, f32::INFINITY)),
+            Some(path_along_x(0.0, 1.0)),
+            Some(path_along_x(5.0, f32::INFINITY)),
+        ];
+        let mut swept = empty_sweep(paths.len());
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let (live, _) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        let slots: Vec<usize> = swept.iter().take(live).map(|entry| entry.2).collect();
+        assert_eq!((live, slots), (2, vec![2, 3]));
+        let mut followed = Vec::new();
+        let mut followed_wide = Vec::with_capacity(WIDE_PATHS + 1);
+        list_followed_swept::<D3>(&paths, &[1, 2, 3], &mut followed, &mut followed_wide);
+        let followed_slots: Vec<usize> = followed.iter().map(|entry| entry.2).collect();
+        assert_eq!(followed_slots, [2, 3]);
+    }
+
+    /// The numbers within three steps of `anchor` and of its negative (the bit patterns below zero
+    /// are not numbers and are left out).
+    fn near(anchor: f32) -> Vec<f32> {
+        (-3..=3)
+            .map(|step| f32::from_bits(anchor.to_bits().wrapping_add_signed(step)))
+            .flat_map(|value| [value, -value])
+            .filter(|value| !value.is_nan())
+            .collect()
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_with_ends_a_step_apart_across_binades_and_subnormals() {
+        // Card 9-99: the search starts twice the widest path below the span "whatever the
+        // rounding"; checked by brute force with ends one to three steps apart around a power of
+        // two (two binades), around the smallest normal number, among the subnormals, around zero
+        // and where one step is a metre, for paths of every width and for paths no wider than a few
+        // steps (the short list then holds none).
+        let anchors = [
+            1.0,
+            0.5,
+            f32::MIN_POSITIVE,
+            f32::from_bits(3),
+            f32::from_bits(0),
+            16_777_216.0,
+        ];
+        let ends: Vec<f32> = anchors.iter().flat_map(|&anchor| near(anchor)).collect();
+        let pairs: Vec<(f32, f32)> = ends
+            .iter()
+            .flat_map(|&low| ends.iter().map(move |&high| (low, high)))
+            .filter(|&(low, high)| high >= low)
+            .collect();
+        let every: Vec<Swept> = pairs
+            .iter()
+            .enumerate()
+            .map(|(slot, &(low, high))| (low, high, slot))
+            .collect();
+        let narrow: Vec<Swept> = pairs
+            .iter()
+            .filter(|&&(low, high)| {
+                high - low <= 4.0 * f32::EPSILON * low.abs().max(f32::MIN_POSITIVE)
+            })
+            .enumerate()
+            .map(|(slot, &(low, high))| (low, high, slot))
+            .collect();
+        assert!(narrow.len() > 300, "{}", narrow.len());
+        assert_near_paths_meet(&narrow);
+        assert_near_paths_meet(&every);
+        // Paths a subnormal below zero that end at 1: their width rounds to 1, so a search that
+        // reached back only by the widest from a span at 1 would start at 0 and miss them.
+        let mut crossing: Vec<Swept> = (0..12_u16)
+            .map(|slot| (-f32::from_bits(1 + u32::from(slot)), 1.0, usize::from(slot)))
+            .collect();
+        crossing.push((1.0, 1.0, 12));
+        assert_near_paths_meet(&crossing);
     }
 
     #[test]
