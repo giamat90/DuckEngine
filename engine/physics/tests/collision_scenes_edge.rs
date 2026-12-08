@@ -43,6 +43,8 @@ struct Row {
     ratio: f32,
     speed: f32,
     spin: f32,
+    /// The distance between the centres of two bodies of the row at the start ([`SPACING`]).
+    spacing: f32,
 }
 
 /// What a run shows: the largest linear and angular speed seen after a successful step, and the
@@ -88,7 +90,7 @@ fn row2(row: Row) -> Result<d2::World, PhysicsError> {
             ..d2::BodyDesc::new(d2::BodyKind::Dynamic, Vec2::new(x, 0.0), shape)
         })?;
         density /= row.ratio;
-        x += SPACING;
+        x += row.spacing;
     }
     Ok(world)
 }
@@ -122,7 +124,7 @@ fn row3(row: Row) -> Result<d3::World, PhysicsError> {
             ..d3::BodyDesc::new(d3::BodyKind::Dynamic, Vec3::new(x, 0.0, 0.0), shape)
         })?;
         density /= row.ratio;
-        x += SPACING;
+        x += row.spacing;
     }
     Ok(world)
 }
@@ -179,6 +181,7 @@ fn row(form: Form, links: u32, ratio: f32, speed: f32) -> Row {
         ratio,
         speed,
         spin: 0.0,
+        spacing: SPACING,
     }
 }
 
@@ -494,6 +497,46 @@ fn two_cubes_turned_corner_to_corner_overlap_with_their_centres_more_than_a_metr
         (Vec3::new(2.0, 0.0, 0.0), Quat::IDENTITY),
     ];
     assert!(overlapped(Form::Boxy, crossing, [still, still]));
+}
+
+/// Whether a row of eight unit boxes hit at 450 m/s, `spacing` metres between centres, has a body
+/// that passes through the one ahead of it in [`STEPS`] steps ([`passes_through`]).
+fn eight_boxes_pass_through(spacing: f32) -> Result<bool, PhysicsError> {
+    let hit = Row {
+        spacing,
+        ..row(Form::Boxy, 8, 1.0, 450.0)
+    };
+    let (through, refused) = passes_through(hit)?;
+    assert!(!refused, "spacing {spacing}: refused");
+    Ok(through.is_some())
+}
+
+#[test]
+fn a_row_of_eight_boxes_hit_at_450_m_s_does_not_pass_through_itself_at_spacings_near_0_9()
+-> Result<(), PhysicsError> {
+    // Card 9-104: `no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed` pins
+    // the spacing 0.9 m, a point at which the row held. Over
+    // 0.80 to 1.00 m in steps of 5 mm eleven spacings passed through (0.875 to 0.890, 0.905,
+    // 0.910, 0.925 to 0.935, 0.990, 0.995). The cause: a body held back by its time of impact
+    // against a fast one was no longer looked at by a slow neighbour that began the step inside
+    // it, which then ran on into it. Held bodies are now looked at by the others in the rounds
+    // after, and these six no longer pass through.
+    for spacing in [0.89, 0.905, 0.91, 0.925, 0.93, 0.935] {
+        assert!(!eight_boxes_pass_through(spacing)?, "spacing {spacing}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_of_eight_boxes_hit_at_450_m_s_still_passes_through_itself_at_five_spacings()
+-> Result<(), PhysicsError> {
+    // Card 9-104, an observation of a known limit (not a promise): of the eleven spacings that
+    // passed through, these five still do (0.875, 0.880, 0.885, 0.990, 0.995; another cause, not
+    // traced). When one of them holds, this test fails: move it to the test above.
+    for spacing in [0.875, 0.88, 0.885, 0.99, 0.995] {
+        assert!(eight_boxes_pass_through(spacing)?, "spacing {spacing}");
+    }
+    Ok(())
 }
 
 #[test]
