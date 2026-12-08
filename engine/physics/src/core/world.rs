@@ -138,11 +138,9 @@ pub struct World<D: Dim> {
     /// The path of each body in a round of the time of impact ([`path_of`]), `None` for an empty
     /// slot: worked out once a round, not once for every pair a followed body looks at (card 9-78).
     paths: Vec<Option<D::Bounds>>,
-    /// The span of each path along the sweep axis, one entry for each slot, sorted by low end and
-    /// kept in that order from one round to the next ([`list_swept`], card 9-84).
-    swept: Vec<Swept>,
-    /// The spans of the paths of the followed bodies alone, sorted ([`list_followed_swept`]).
-    followed_swept: Vec<Swept>,
+    /// The spans of the paths along the sweep axis, for all the bodies and for the followed ones
+    /// ([`SweepLists`], cards 9-84, 9-98).
+    sweeps: SweepLists,
     /// The joint group of each slot in this step (card 9-72): the smallest slot of the dynamic
     /// bodies joined to it, directly or along a chain; its own slot when it is joined to none.
     group: Vec<usize>,
@@ -668,10 +666,10 @@ struct Travel<'a, D: Dim> {
     reshaped: &'a [bool],
     /// The path of each body in this round ([`list_paths`]).
     paths: &'a [Option<D::Bounds>],
-    /// The spans of the paths along the sweep axis, sorted, and the widest ([`list_swept`]).
-    swept: (&'a [Swept], f32),
+    /// The spans of the paths along the sweep axis ([`list_swept`]).
+    swept: Sweep<'a>,
     /// The same for the followed bodies alone ([`list_followed_swept`]).
-    followed_swept: (&'a [Swept], f32),
+    followed_swept: Sweep<'a>,
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
@@ -689,12 +687,12 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
     }
     let path = travel.paths.get(index).copied().flatten()?;
     let followed = travel.followed.binary_search(&index).is_ok();
-    let (sorted, widest) = if followed {
+    let sweep = if followed {
         travel.swept
     } else {
         travel.followed_swept
     };
-    near_paths(sorted, widest, D::span(&path))
+    near_paths(sweep, D::span(&path))
         .filter(|&other| {
             other != index
                 && travel
@@ -750,47 +748,133 @@ fn is_searched<D: Dim>(travel: &Travel<'_, D>, a: usize, b: usize) -> bool {
 /// (card 9-84).
 type Swept = (f32, f32, usize);
 
-/// The slot of every path of `sorted` (sorted by low end, no wider than `widest`) whose span along
-/// the axis meets `low..=high`, in the order of `sorted` (card 9-84). A path that meets the span
-/// ends at or above `low`, so it starts no lower than `low - widest`; the search starts at
-/// `low - 2 widest`, below that whatever the rounding, and the ends are then compared exactly.
-fn near_paths(
-    sorted: &[Swept],
+/// How many of the widest paths are kept apart from the sweep ([`Sweep::wide`], card 9-98).
+const WIDE_PATHS: usize = 8;
+
+/// How many times as wide as the others a path must be to be kept apart ([`close_widest`], card
+/// 9-98): the sweep then reaches back by at most this many times the widest it could.
+const WIDE_RATIO: f32 = 2.0;
+
+/// The paths of a round along the sweep axis, for [`near_paths`] (cards 9-84, 9-98).
+#[derive(Clone, Copy)]
+struct Sweep<'a> {
+    /// The paths, sorted by low end and then by slot, the wide ones among them.
+    sorted: &'a [Swept],
+    /// The width of the widest path that is not in [`Self::wide`]; no other is wider.
     widest: f32,
-    (low, high): (f32, f32),
-) -> impl Iterator<Item = usize> + '_ {
+    /// The paths wider than [`Self::widest`], at most [`WIDE_PATHS`], the widest first: they are
+    /// looked at one by one instead of widening the search of all the others (a ground slab 40 km
+    /// wide). No other path is wider, and none of these is found in `sorted`.
+    wide: &'a [Swept],
+}
+
+/// The width of a path along the sweep axis.
+fn width(entry: &Swept) -> f32 {
+    entry.1 - entry.0
+}
+
+/// Notes `entry` among the widest paths of `wide`, which holds at most one more than
+/// [`WIDE_PATHS`] of them, the widest first and, among equals, the first noted first (card 9-98).
+/// A path whose width is not a number (both ends infinite) is not noted. `wide` needs the capacity
+/// for that many, so that noting a path allocates nothing.
+fn note_widest(wide: &mut Vec<Swept>, entry: Swept) {
+    let size = width(&entry);
+    if size.is_nan() {
+        return;
+    }
+    if wide.len() > WIDE_PATHS {
+        if wide.last().is_some_and(|last| width(last) >= size) {
+            return;
+        }
+        wide.pop();
+    }
+    let at = wide
+        .iter()
+        .position(|held| width(held) < size)
+        .unwrap_or(wide.len());
+    wide.insert(at, entry);
+}
+
+/// Ends the noting of [`note_widest`]: keeps in `wide` only the paths worth keeping apart, those
+/// more than [`WIDE_RATIO`] times as wide as the narrowest path it holds beyond the [`WIDE_PATHS`],
+/// and gives the width of the widest path that is left to the sweep. When the widest paths are
+/// about as wide as the rest none is kept apart (a swarm of one size), and when there are no more
+/// than [`WIDE_PATHS`] paths it is those wider than nothing. What is left in `wide` is exactly the
+/// paths wider than the width given back, so no path is both kept apart and in the sweep, and none
+/// in the sweep is wider than it (card 9-98).
+fn close_widest(wide: &mut Vec<Swept>) -> f32 {
+    let narrowest = wide.get(WIDE_PATHS).map_or(0.0, width);
+    let apart = wide.partition_point(|held| width(held) > narrowest * WIDE_RATIO);
+    let rest = wide.get(apart).map_or(0.0, width);
+    wide.truncate(apart);
+    rest
+}
+
+/// Leaves the paths of `wide` out of `sorted` (sorted by [`sweep_key`], every entry of `wide` in
+/// it) by giving each there an end that is not a number, which no span meets: it is looked at in
+/// the short list only, so [`near_paths`] needs no test of the width of every path it passes
+/// (card 9-98). The list is made again from the paths every round.
+fn leave_out(sorted: &mut [Swept], wide: &[Swept]) {
+    for kept in wide {
+        let at = sorted.partition_point(|entry| sweep_key(entry) < sweep_key(kept));
+        if let Some(entry) = sorted.get_mut(at).filter(|entry| entry.2 == kept.2) {
+            entry.1 = f32::NAN;
+        }
+    }
+}
+
+/// The slot of every path of `sweep` whose span along the axis meets `low..=high` (card 9-84): the
+/// short list of the widest paths ([`Sweep::wide`]) one by one, and of the others (sorted by low
+/// end, no wider than [`Sweep::widest`]) those from the first that can meet it on, in the order of
+/// the sort. A path that meets the span ends at or above `low`, so it starts no lower than `low -
+/// widest`; the search starts at `low - 2 widest`, below that whatever the rounding, and the ends
+/// are then compared exactly. A path kept apart has no end in the sorted list ([`leave_out`]), so
+/// it is found there by no span and once in the short list (card 9-98; the order does not matter
+/// to the caller, [`earlier`]).
+fn near_paths(sweep: Sweep<'_>, (low, high): (f32, f32)) -> impl Iterator<Item = usize> + '_ {
+    let widest = sweep.widest;
     let floor = low - widest - widest;
-    let first = sorted.partition_point(|&(start, _, _)| start < floor);
-    sorted
+    let first = sweep.sorted.partition_point(|&(start, _, _)| start < floor);
+    sweep
+        .sorted
         .get(first..)
         .unwrap_or_default()
         .iter()
         .take_while(move |&&(start, _, _)| start <= high)
-        .filter(move |&&(_, end, _)| end >= low)
+        .chain(sweep.wide)
+        .filter(move |&&(start, end, _)| start <= high && end >= low)
         .map(|&(_, _, slot)| slot)
 }
 
 /// Gives every entry of `swept` (one for each slot, in the order of the last round) the span along
 /// the sweep axis of its path in `paths` ([`span_of`]), an empty slot one at the far end, sorts
-/// them ([`resort`]) and gives how many have a span and the widest of those (card 9-84). The paths
-/// move little from one round to the next, so the order of the last round is nearly sorted.
-fn list_swept<D: Dim>(paths: &[Option<D::Bounds>], swept: &mut [Swept]) -> (usize, f32) {
+/// them ([`resort`]) and gives how many have a span and the width of the widest of those that are
+/// not among the widest paths put in `wide` (cards 9-84, 9-98: [`note_widest`], [`close_widest`]).
+/// The paths move little from one round to the next, so the order of the last round is nearly
+/// sorted.
+fn list_swept<D: Dim>(
+    paths: &[Option<D::Bounds>],
+    swept: &mut [Swept],
+    wide: &mut Vec<Swept>,
+) -> (usize, f32) {
     let mut live = 0;
-    let mut widest = 0.0_f32;
+    wide.clear();
     for entry in swept.iter_mut() {
         let slot = entry.2;
         let (low, high) = match span_of::<D>(paths, slot) {
             Some(span) => {
                 live += 1;
-                widest = widest.max(span.1 - span.0);
                 span
             }
             None => (f32::INFINITY, f32::INFINITY),
         };
         *entry = (low, high, slot);
+        note_widest(wide, *entry);
     }
     resort(swept, swept.len());
-    (live, widest)
+    let rest = close_widest(wide);
+    leave_out(swept, wide);
+    (live, rest)
 }
 
 /// The span along the sweep axis ([`Dim::span`]) of the path of `slot` in `paths`, none for an
@@ -802,11 +886,13 @@ fn span_of<D: Dim>(paths: &[Option<D::Bounds>], slot: usize) -> Option<(f32, f32
 }
 
 /// Puts in `out` the span along the sweep axis of the path of every followed body of `followed`
-/// ([`span_of`]), sorted by low end and then by slot, and gives the widest (card 9-84).
+/// ([`span_of`]), sorted by low end and then by slot, puts the widest in `wide` and gives the
+/// width of the widest of the others (cards 9-84, 9-98, as [`list_swept`]).
 fn list_followed_swept<D: Dim>(
     paths: &[Option<D::Bounds>],
     followed: &[usize],
     out: &mut Vec<Swept>,
+    wide: &mut Vec<Swept>,
 ) -> f32 {
     out.clear();
     out.extend(followed.iter().filter_map(|&slot| {
@@ -814,8 +900,13 @@ fn list_followed_swept<D: Dim>(
         Some((low, high, slot))
     }));
     heap_sort_by_key(out, sweep_key);
-    out.iter()
-        .fold(0.0, |widest: f32, &(low, high, _)| widest.max(high - low))
+    wide.clear();
+    for &entry in out.iter() {
+        note_widest(wide, entry);
+    }
+    let rest = close_widest(wide);
+    leave_out(out, wide);
+    rest
 }
 
 /// Sorts `swept` by low end and then by slot ([`sweep_key`]): by insertion, which is quick for a
@@ -837,6 +928,31 @@ fn resort(swept: &mut [Swept], budget: usize) -> bool {
         }
     }
     false
+}
+
+/// The lists of the sweep that a world keeps from round to round (cards 9-84, 9-98).
+struct SweepLists {
+    /// The span of each path along the sweep axis, one entry for each slot, sorted by low end and
+    /// kept in that order from one round to the next ([`list_swept`]).
+    swept: Vec<Swept>,
+    /// The widest of those paths, kept apart ([`Sweep::wide`]).
+    wide: Vec<Swept>,
+    /// The spans of the paths of the followed bodies alone, sorted ([`list_followed_swept`]).
+    followed_swept: Vec<Swept>,
+    /// The widest of those, kept apart.
+    followed_wide: Vec<Swept>,
+}
+
+impl SweepLists {
+    /// The lists of a world of `count` slots, all empty, with the room they need.
+    fn new(count: usize) -> Self {
+        Self {
+            swept: empty_sweep(count),
+            wide: Vec::with_capacity(WIDE_PATHS + 1),
+            followed_swept: Vec::with_capacity(count),
+            followed_wide: Vec::with_capacity(WIDE_PATHS + 1),
+        }
+    }
 }
 
 /// One entry of the sweep for each of `count` slots, all empty, in slot order (card 9-84).
@@ -1066,8 +1182,7 @@ impl<D: Dim> World<D> {
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
             paths: vec![None; config.max_bodies as usize],
-            swept: empty_sweep(config.max_bodies as usize),
-            followed_swept: Vec::with_capacity(config.max_bodies as usize),
+            sweeps: SweepLists::new(config.max_bodies as usize),
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
@@ -1794,12 +1909,25 @@ impl<D: Dim> World<D> {
     /// ending the step inside it).
     fn travel_round(&mut self, later: bool, dt: f32) -> bool {
         list_paths(&self.slots, &self.scratch, &mut self.paths);
-        let (live, widest) = list_swept::<D>(&self.paths, &mut self.swept);
-        let followed_widest =
-            list_followed_swept::<D>(&self.paths, &self.followed, &mut self.followed_swept);
+        let lists = &mut self.sweeps;
+        let (live, widest) = list_swept::<D>(&self.paths, &mut lists.swept, &mut lists.wide);
+        let followed_widest = list_followed_swept::<D>(
+            &self.paths,
+            &self.followed,
+            &mut lists.followed_swept,
+            &mut lists.followed_wide,
+        );
         let travel = Travel {
-            swept: (self.swept.get(..live).unwrap_or_default(), widest),
-            followed_swept: (&self.followed_swept, followed_widest),
+            swept: Sweep {
+                sorted: lists.swept.get(..live).unwrap_or_default(),
+                widest,
+                wide: &lists.wide,
+            },
+            followed_swept: Sweep {
+                sorted: &lists.followed_swept,
+                widest: followed_widest,
+                wide: &lists.followed_wide,
+            },
             paths: &self.paths,
             slots: &self.slots,
             scratch: &self.scratch,
@@ -2473,13 +2601,21 @@ mod tests {
     /// Checks [`near_paths`] for every span of `spans` against every other, by brute force (card
     /// 9-84): spans meet when they share a point, ends included.
     fn assert_near_paths_meet(spans: &[Swept]) {
-        let widest = spans
-            .iter()
-            .fold(0.0_f32, |most, &(low, high, _)| most.max(high - low));
         let mut sorted = spans.to_vec();
         heap_sort_by_key(&mut sorted, sweep_key);
+        let mut wide = Vec::new();
+        for &entry in &sorted {
+            note_widest(&mut wide, entry);
+        }
+        let widest = close_widest(&mut wide);
+        leave_out(&mut sorted, &wide);
+        let sweep = Sweep {
+            sorted: &sorted,
+            widest,
+            wide: &wide,
+        };
         for &(low, high, _) in spans {
-            let mut near: Vec<usize> = near_paths(&sorted, widest, (low, high)).collect();
+            let mut near: Vec<usize> = near_paths(sweep, (low, high)).collect();
             heap_sort_by_key(&mut near, |&slot| slot);
             let meeting: Vec<usize> = spans
                 .iter()
@@ -2488,6 +2624,125 @@ mod tests {
                 .collect();
             assert_eq!(near, meeting, "span {low} to {high} of {spans:?}");
         }
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_with_wide_paths_among_them() {
+        // Card 9-98: a few very wide paths (a ground slab), more of them than are kept apart, among
+        // narrow ones; each span is checked against every other by brute force, none found twice.
+        use base::rng::Pcg32;
+        let mut rng = Pcg32::new(98, 1);
+        let mut unit = || rng.next_f32();
+        let mut spans: Vec<Swept> = (0..300)
+            .map(|slot| {
+                let low = unit() * 100.0 - 50.0;
+                let size = unit() * 3.0;
+                // Every 25th path is 500 m wider than the others.
+                let reach = size + 500.0 * f32::from(u8::from(slot % 25 == 0));
+                (low, low + reach, slot)
+            })
+            .collect();
+        spans.push((-40_000.0, 40_000.0, 300));
+        assert_near_paths_meet(&spans);
+        // Fewer paths than are kept apart: all of them are in the short list.
+        assert_near_paths_meet(&spans[..WIDE_PATHS]);
+    }
+
+    #[test]
+    fn a_wide_path_is_kept_apart_and_does_not_widen_the_sweep_of_the_others() {
+        // Card 9-98: one slab 80 km wide among paths 1 m wide: the sweep reaches back by the width
+        // of the narrow ones, the slab is in the short list. Fewer paths than the short list holds
+        // all go in it (the widest first, the lower slot first among equals).
+        use crate::d3::D3;
+        let mut paths: Vec<Option<crate::d3::Aabb3>> = (0..40_u16)
+            .map(|slot| Some(path_along_x(f32::from(slot), f32::from(slot) + 1.0)))
+            .collect();
+        paths.push(Some(path_along_x(-40_000.0, 40_000.0)));
+        let mut swept = empty_sweep(paths.len());
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let (live, widest) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        assert_eq!(live, 41);
+        assert!(same(widest, 1.0), "widest {widest}");
+        // The paths as wide as the widest of the rest stay in the sweep: only the slab is apart.
+        assert_eq!(wide, [(-40_000.0, 40_000.0, 40)]);
+        // Another round gives the same; paths of about one width keep none apart, and a few paths
+        // go all in the short list.
+        let alike: Vec<Option<crate::d3::Aabb3>> = (0..40_u16)
+            .map(|slot| {
+                Some(path_along_x(
+                    f32::from(slot),
+                    f32::from(slot) + 1.0 + f32::from(slot % 3) * 0.4,
+                ))
+            })
+            .collect();
+        let mut alike_swept = empty_sweep(alike.len());
+        let mut none_apart = Vec::with_capacity(WIDE_PATHS + 1);
+        let (_, reach) = list_swept::<D3>(&alike, &mut alike_swept, &mut none_apart);
+        assert!(
+            none_apart.is_empty() && (reach - 1.8).abs() < 1e-3,
+            "{none_apart:?} {reach}"
+        );
+        let (_, again) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        assert!(same(again, 1.0));
+        let mut few = empty_sweep(3);
+        let mut kept = Vec::with_capacity(WIDE_PATHS + 1);
+        let few_paths = [
+            Some(path_along_x(0.0, 2.0)),
+            Some(path_along_x(5.0, 6.0)),
+            None,
+        ];
+        assert_eq!(list_swept::<D3>(&few_paths, &mut few, &mut kept), (2, 0.0));
+        assert_eq!(kept, [(0.0, 2.0, 0), (5.0, 6.0, 1)]);
+    }
+
+    #[test]
+    fn more_wide_paths_than_are_kept_apart_and_paths_of_infinite_width_are_found() {
+        // Card 9-98: widths that grow by a factor of 3 over 15 paths (the 8 widest, each more than
+        // twice the next, go apart), and 12 paths with both ends infinite as in 2D; each span is
+        // checked against every other by brute force.
+        let mut growing: Vec<Swept> = (0..15_u16)
+            .scan(1.0_f32, |size, slot| {
+                let low = f32::from(slot);
+                let entry = (low, low + *size, usize::from(slot));
+                *size *= 3.0;
+                Some(entry)
+            })
+            .collect();
+        growing.push((7.5, 7.75, 15));
+        assert_near_paths_meet(&growing);
+        let mut line: Vec<Swept> = (0..12)
+            .map(|slot| (f32::NEG_INFINITY, f32::INFINITY, slot))
+            .collect();
+        line.push((1.0, 2.0, 12));
+        assert_near_paths_meet(&line);
+        assert_near_paths_meet(&line[..5]);
+    }
+
+    #[test]
+    fn paths_as_wide_are_kept_in_the_order_noted_and_a_path_twice_the_rest_is_not_kept_apart() {
+        // Card 9-98: of equal widths the first noted comes first; a path exactly twice as wide as
+        // the narrowest held beyond the short list stays in the sweep, one wider goes apart.
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        note_widest(&mut wide, (0.0, 2.0, 0));
+        note_widest(&mut wide, (5.0, 7.0, 1));
+        assert_eq!(wide, [(0.0, 2.0, 0), (5.0, 7.0, 1)]);
+        let narrow = |slot: usize| (0.0, 1.0, slot);
+        let mut twice: Vec<Swept> = (0..10).map(narrow).collect();
+        twice.push((0.0, 2.0, 10));
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        for &entry in &twice {
+            note_widest(&mut wide, entry);
+        }
+        assert!(same(close_widest(&mut wide), 2.0));
+        assert!(wide.is_empty(), "{wide:?}");
+        let mut wider = twice.clone();
+        wider.push((0.0, 2.5, 11));
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        for &entry in &wider {
+            note_widest(&mut wide, entry);
+        }
+        assert!(same(close_widest(&mut wide), 2.0));
+        assert_eq!(wide, [(0.0, 2.5, 11)]);
     }
 
     #[test]
@@ -2592,12 +2847,22 @@ mod tests {
             Some(path_along_x(-2.0, f32::NAN)),
         ];
         let mut swept = empty_sweep(paths.len());
-        assert_eq!(list_swept::<D3>(&paths, &mut swept), (2, 3.0));
-        assert_eq!(swept.get(..2), Some(&[(0.0, 1.0, 3), (10.0, 13.0, 0)][..]));
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        // Both paths kept are among the widest, so none is left for the sweep (card 9-98).
+        assert_eq!(list_swept::<D3>(&paths, &mut swept, &mut wide), (2, 0.0));
+        // Both are kept apart, so neither has an end in the sweep.
+        let starts: Vec<(f32, usize)> = swept.iter().take(2).map(|e| (e.0, e.2)).collect();
+        assert_eq!(starts, [(0.0, 3), (10.0, 0)]);
+        assert!(swept.iter().take(2).all(|entry| entry.1.is_nan()));
+        assert_eq!(wide, [(10.0, 13.0, 0), (0.0, 1.0, 3)]);
         let mut followed = Vec::new();
-        let widest = list_followed_swept::<D3>(&paths, &[4, 3, 1, 0, 2], &mut followed);
-        assert!(same(widest, 3.0));
-        assert_eq!(followed, [(0.0, 1.0, 3), (10.0, 13.0, 0)]);
+        let mut followed_wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let widest =
+            list_followed_swept::<D3>(&paths, &[4, 3, 1, 0, 2], &mut followed, &mut followed_wide);
+        assert!(same(widest, 0.0));
+        let followed_starts: Vec<(f32, usize)> = followed.iter().map(|e| (e.0, e.2)).collect();
+        assert_eq!(followed_starts, [(0.0, 3), (10.0, 0)]);
+        assert_eq!(followed_wide, [(10.0, 13.0, 0), (0.0, 1.0, 3)]);
     }
 
     // ---- creation and capacity -------------------------------------------------------------

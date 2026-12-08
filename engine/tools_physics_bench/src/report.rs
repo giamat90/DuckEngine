@@ -248,8 +248,8 @@ pub fn swarm_row(swarm: Swarm, steps: u32, iterations: u32, measured: &MeasuredS
 /// The header of the spread table (card 9-97).
 #[must_use]
 pub fn spread_header() -> String {
-    "| bodies | fast balls | steps x iterations | min ms | median ms | p95 ms | most moved m | replay hash |
-|---|---|---|---|---|---|---|---|".to_owned()
+    "| bodies | fast balls | start | slab | steps x iterations | min ms | median ms | p95 ms | most moved m | replay hash |
+|---|---|---|---|---|---|---|---|---|---|".to_owned()
 }
 
 /// One row of the spread table.
@@ -258,9 +258,15 @@ pub fn spread_row(spread: Spread, steps: u32, iterations: u32, measured: &Measur
     let time = measured.time;
     let run = &measured.run;
     format!(
-        "| {} | {} | {steps} x {iterations} | {} | {} | {} | {:.3} | {:016x} |",
+        "| {} | {} | {} | {} | {steps} x {iterations} | {} | {} | {} | {:.3} | {:016x} |",
         spread.bodies(),
         spread.fast,
+        if spread.mid_block {
+            "middle"
+        } else {
+            "outside"
+        },
+        if spread.slab { "40 km" } else { "none" },
         ms(time.min),
         ms(time.median),
         ms(time.p95),
@@ -311,10 +317,10 @@ mod tests {
                 step_ns: Vec::new(),
             },
         };
-        let row = spread_row(Spread { fast: 300 }, 30, 30, &measured);
+        let row = spread_row(Spread::new(300), 30, 30, &measured);
         assert_eq!(
             row,
-            "| 3675 | 300 | 30 x 30 | 2.000 | 2.300 | 3.000 | 85.000 | 0000000000000abc |"
+            "| 3675 | 300 | outside | none | 30 x 30 | 2.000 | 2.300 | 3.000 | 85.000 | 0000000000000abc |"
         );
         assert_eq!(spread_header().lines().count(), 2);
     }
