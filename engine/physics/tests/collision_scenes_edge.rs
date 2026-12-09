@@ -531,8 +531,11 @@ fn a_row_of_eight_boxes_hit_at_450_m_s_does_not_pass_through_itself_at_spacings_
 fn a_row_of_eight_boxes_hit_at_450_m_s_still_passes_through_itself_at_five_spacings()
 -> Result<(), PhysicsError> {
     // Card 9-104, an observation of a known limit (not a promise): of the eleven spacings that
-    // passed through, these five still do (0.875, 0.880, 0.885, 0.990, 0.995; another cause, not
-    // traced). When one of them holds, this test fails: move it to the test above.
+    // passed through, these five still do. Card 9-107 traced them: 0.875 to 0.885, a pair that
+    // begins 0.32 m deep inside each other is kicked sideways by its contact while the time of
+    // impact finds no closing along that normal (card 9-109); 0.99 and 0.995, a spinning pair in
+    // touch is left to its contact (card 9-110). When one of them holds, this test fails: move it
+    // to the test above.
     for spacing in [0.875, 0.88, 0.885, 0.99, 0.995] {
         assert!(eight_boxes_pass_through(spacing)?, "spacing {spacing}");
     }
