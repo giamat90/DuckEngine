@@ -148,6 +148,11 @@ pub struct World<D: Dim> {
     group_mass: Vec<(f32, u32)>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
+    /// The slots a body that is not followed looks at in a round of the time of impact: the
+    /// followed ones, and from the second round on those an earlier round held back, so a slow
+    /// neighbour does not run on into a body that was held (card 9-104). Sorted; room for every
+    /// body, so adding one allocates nothing.
+    reach: Vec<usize>,
     /// The swing of each body followed for its turn alone in this step (card 9-74), by slot.
     turn_only: Vec<Option<f32>>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
@@ -560,6 +565,14 @@ fn impact_with<D: Dim>(
     (part < 1.0).then_some((part, normal, slot))
 }
 
+/// Puts `slot` in the sorted `slots` unless it is there (card 9-104); allocates nothing while the
+/// vector has room.
+fn insert_sorted(slots: &mut Vec<usize>, slot: usize) {
+    if let Err(at) = slots.binary_search(&slot) {
+        slots.insert(at, slot);
+    }
+}
+
 /// The smallest slot of the group that `index` is in, along the links of `group`.
 fn root_of(group: &[usize], mut index: usize) -> usize {
     while let Some(&next) = group.get(index).filter(|&&next| next != index) {
@@ -675,7 +688,9 @@ struct Travel<'a, D: Dim> {
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
 /// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
 /// body that a fast one meets does not go on into it. A followed body looks at every other body,
-/// any other body only at the followed ones (card 9-62: the cost grows with the followed bodies).
+/// any other body only at the followed ones and, from the second round on, at the bodies an earlier
+/// round held back (card 9-62: the cost grows with the followed bodies; card 9-104: a slow body
+/// that began the step inside a held one ran on into it).
 /// Each looks only at the paths whose span along the sweep axis meets its own ([`near_paths`],
 /// card 9-84: a followed body looked at every body, all against all, and every other body at every
 /// followed one).
@@ -1188,6 +1203,7 @@ impl<D: Dim> World<D> {
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
+            reach: Vec::with_capacity(config.max_bodies as usize),
             turn_only: vec![None; config.max_bodies as usize],
             contacts_stale: false,
             contact_run: None,
@@ -1899,6 +1915,8 @@ impl<D: Dim> World<D> {
         if self.followed.is_empty() {
             return;
         }
+        // Card 9-104: the bodies an earlier round holds back are added to it as the rounds go.
+        self.reach.clone_from(&self.followed);
         self.make_groups();
         // Stops at the first round that holds nothing back.
         (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0, dt));
@@ -1915,7 +1933,7 @@ impl<D: Dim> World<D> {
         let (live, widest) = list_swept::<D>(&self.paths, &mut lists.swept, &mut lists.wide);
         let followed_widest = list_followed_swept::<D>(
             &self.paths,
-            &self.followed,
+            &self.reach,
             &mut lists.followed_swept,
             &mut lists.followed_wide,
         );
@@ -1953,6 +1971,7 @@ impl<D: Dim> World<D> {
         for (reshaped, part) in self.reshaped.iter_mut().zip(&self.parts) {
             *reshaped |= part.is_some();
         }
+        self.reach_the_held();
         for index in 0..self.scratch.len() {
             self.hold_back(index);
         }
@@ -1960,6 +1979,19 @@ impl<D: Dim> World<D> {
             self.part(index, dt);
         }
         true
+    }
+
+    /// Adds the bodies this round held back to [`Self::reach`], which keeps them for the rest of
+    /// the step (card 9-104).
+    fn reach_the_held(&mut self) {
+        let held = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.is_some());
+        for (index, _) in held {
+            insert_sorted(&mut self.reach, index);
+        }
     }
 
     /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it
