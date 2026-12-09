@@ -6,6 +6,7 @@ use crate::counters::WorkCounters;
 use crate::measure::Measured;
 use crate::measure3d::Measured3;
 use crate::overhead::{OverheadKind, OverheadRow};
+use crate::pile3d::Pile;
 use crate::scaling::ScalingRow;
 use crate::scene::{DRIFT_BOUND, SceneRun, boxes_in};
 use crate::scene3d::{Run3, Scene3};
@@ -275,6 +276,32 @@ pub fn spread_row(spread: Spread, steps: u32, iterations: u32, measured: &Measur
     )
 }
 
+/// The header of the pile table (card 9-108).
+#[must_use]
+pub fn pile_header() -> String {
+    "| bodies | cubes on a side | fast balls | steps x iterations | min ms | median ms | mean ms | p95 ms | most moved m | replay hash |
+|---|---|---|---|---|---|---|---|---|---|".to_owned()
+}
+
+/// One row of the pile table.
+#[must_use]
+pub fn pile_row(pile: Pile, steps: u32, iterations: u32, measured: &MeasuredSwarm) -> String {
+    let time = measured.time;
+    let run = &measured.run;
+    format!(
+        "| {} | {} | {} | {steps} x {iterations} | {} | {} | {} | {} | {:.3} | {:016x} |",
+        pile.bodies(),
+        pile.side,
+        pile.balls,
+        ms(time.min),
+        ms(time.median),
+        ms(measured.mean),
+        ms(time.p95),
+        run.most_moved,
+        run.hash,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +335,7 @@ mod tests {
                 median: 2_300_000.0,
                 p95: 3_000_000.0,
             },
+            mean: 0.0,
             samples: 900,
             run: crate::swarm3d::SwarmRun {
                 least_moved: 0.0,
@@ -326,6 +354,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pile_row_shows_the_bodies_the_times_with_their_mean_and_the_hash() {
+        let measured = MeasuredSwarm {
+            time: Summary {
+                min: 500_000.0,
+                median: 700_000.0,
+                p95: 4_000_000.0,
+            },
+            mean: 1_250_000.0,
+            samples: 270,
+            run: crate::swarm3d::SwarmRun {
+                least_moved: 0.0,
+                most_moved: 9.5,
+                hash: 0xDEF,
+                complete: true,
+                step_ns: Vec::new(),
+            },
+        };
+        let row = pile_row(Pile { side: 6, balls: 36 }, 30, 9, &measured);
+        assert_eq!(
+            row,
+            "| 252 | 6 | 36 | 30 x 9 | 0.500 | 0.700 | 1.250 | 4.000 | 9.500 | 0000000000000def |"
+        );
+        assert_eq!(pile_header().lines().count(), 2);
+    }
+
+    #[test]
     fn a_swarm_row_shows_the_speed_gap_times_and_how_far_the_boxes_moved() {
         let measured = MeasuredSwarm {
             time: Summary {
@@ -333,6 +387,7 @@ mod tests {
                 median: 6_200_000.0,
                 p95: 11_000_000.0,
             },
+            mean: 0.0,
             samples: 900,
             run: crate::swarm3d::SwarmRun {
                 least_moved: 125.0,

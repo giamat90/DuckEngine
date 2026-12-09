@@ -160,6 +160,9 @@ pub(crate) fn run_world(
 pub struct MeasuredSwarm {
     /// Nanoseconds per step: minimum, median and 95th percentile of all `samples`.
     pub time: Summary,
+    /// Mean nanoseconds per step over all `samples`: unlike the median it sees a cost that sits in
+    /// a few steps (the first ones of a hit pile).
+    pub mean: f64,
     /// Step times pooled (iterations times steps).
     pub samples: usize,
     /// The last timed run.
@@ -201,9 +204,12 @@ pub(crate) fn measure_runs(
         last = Some(timed);
     }
     let count = samples.len();
+    let mean =
+        samples.iter().sum::<f64>() / f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
     match (summarize(&mut samples), last) {
         (Some(time), Some(run)) => Ok(MeasuredSwarm {
             time,
+            mean,
             samples: count,
             run,
         }),
