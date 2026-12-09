@@ -17,6 +17,11 @@ use physics::d3::{
 /// of the time of impact (one metre a step).
 pub const BALL_SPEED: f32 = 300.0;
 
+/// The step counts the report times a pile over: a whole run, then its first steps alone (the second entry is the short run, which `pile_section` names in its text), where the
+/// time of impact holds the most bodies back and a mean over the whole run dilutes the cost (card
+/// 9-111).
+pub const PILE_STEPS: [u32; 2] = [30, 12];
+
 /// Half side of a cube, in metres.
 const HALF: f32 = 0.5;
 

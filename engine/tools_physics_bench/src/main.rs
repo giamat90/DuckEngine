@@ -10,7 +10,7 @@
 
 use physics::d2::SolverExecution;
 use std::process::ExitCode;
-use tools_physics_bench::pile3d::{BALL_SPEED, PILE_ROWS, measure_pile};
+use tools_physics_bench::pile3d::{BALL_SPEED, PILE_ROWS, PILE_STEPS, measure_pile};
 use tools_physics_bench::scene3d::{Scene3, run_scene3};
 use tools_physics_bench::spread3d::{FAST_SPEED, SPREAD_CUBES, SPREAD_ROWS, measure_spread};
 use tools_physics_bench::swarm3d::{SWARM_BODIES, SWARMS, measure_swarm};
@@ -217,26 +217,35 @@ fn swarm_section(options: &Options) -> Result<(), BenchError> {
     Ok(())
 }
 
-fn pile_section(options: &Options) -> Result<(), BenchError> {
-    println!(
-        "## 3D time of impact: a hit pile (card 9-108)
-"
-    );
-    println!(
-        "A lattice of unit cubes in touch hit on one face by fast balls ({BALL_SPEED} m/s along x), so the time of impact holds back many bodies that are not followed; zero gravity, serial, sleeping off; {SWARM_STEPS} steps per iteration, {} timed iterations, one warm-up run discarded. The cost is mostly in the first steps.
-",
-        options.iters
-    );
-    println!("{}", pile_header());
+/// The rows of the pile table for runs of `steps` steps.
+fn pile_rows(steps: u32, options: &Options) -> Result<(), BenchError> {
     for pile in PILE_ROWS {
-        let measured = measure_pile(pile, SWARM_STEPS, options.iters)?;
-        println!("{}", pile_row(pile, SWARM_STEPS, options.iters, &measured));
+        let measured = measure_pile(pile, steps, options.iters)?;
+        println!("{}", pile_row(pile, steps, options.iters, &measured));
         if !measured.run.complete {
             println!(
                 "WARNING: the pair or manifold list overflowed, work was dropped.
 "
             );
         }
+    }
+    Ok(())
+}
+
+fn pile_section(options: &Options) -> Result<(), BenchError> {
+    println!(
+        "## 3D time of impact: a hit pile (card 9-108)
+"
+    );
+    println!(
+        "A lattice of unit cubes in touch hit on one face by fast balls ({BALL_SPEED} m/s along x), so the time of impact holds back many bodies that are not followed; zero gravity, serial, sleeping off; {} timed iterations per row, one warm-up run discarded. The cost is mostly in the first steps, so each pile is timed over a whole run and over its first {} steps alone (card 9-111); the mean column sees a cost in a few steps, the median does not.
+",
+        options.iters,
+        PILE_STEPS[1]
+    );
+    println!("{}", pile_header());
+    for steps in PILE_STEPS {
+        pile_rows(steps, options)?;
     }
     println!();
     Ok(())
