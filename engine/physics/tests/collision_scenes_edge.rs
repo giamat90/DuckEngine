@@ -227,16 +227,14 @@ fn a_chain_of_spheres_amplifies_a_speed_no_more_than_an_elastic_cascade() -> Res
 }
 
 #[test]
-fn chains_of_boxes_at_ordinary_fast_speeds_step_in_2d_and_in_3d_but_four_at_ratio_3()
--> Result<(), PhysicsError> {
+fn chains_of_boxes_at_ordinary_fast_speeds_step_in_2d_and_in_3d() -> Result<(), PhysicsError> {
     // Card 9-72 moved the row of four boxes, ratio 3, in 3D: refused at its second step, for spin
-    // beyond the bound after the third box hits the lightest off its centre (speeds below 2207 m/s
-    // and 76 rad/s before it). The others step, as before.
+    // beyond the bound after the third box hits the lightest off its centre. Card 9-105 (friction
+    // in the push between moving bodies) cured it: it steps, as the others do.
     for (links, ratio) in CHAINS {
         let [flat, solid] = both(row(Form::Boxy, links, ratio, 1250.0))?;
         assert!(flat.refused.is_none(), "2D {links} links, ratio {ratio}");
-        let expected = ((links, ratio) == (4, 3.0)).then_some((1, PhysicsError::Diverged));
-        assert_eq!(solid.refused, expected, "3D {links} links, ratio {ratio}");
+        assert_eq!(solid.refused, None, "3D {links} links, ratio {ratio}");
     }
     Ok(())
 }
@@ -340,23 +338,11 @@ fn spheres_that_spin_at_the_largest_given_spin_do_not_gain_spin_from_a_hit()
 
 /// Which body is destroyed matters: the error names none. In the refused chain of three boxes the
 /// fast first body is not the cure (the other two already carry the speed and meet), the middle
-/// one is. In 3D the row is four boxes at 1250 m/s (card 9-72: the chain of three now steps there),
-/// refused when the third box spins the fourth: either of those is the cure, the first is not.
+/// one is. (In 3D the row of four boxes at 1250 m/s was refused when the third box spun the
+/// fourth, and either of those was the cure; since card 9-105 it steps, see
+/// `chains_of_boxes_at_ordinary_fast_speeds_step_in_2d_and_in_3d`.)
 fn after_destroying2(which: usize) -> Result<Result<(), PhysicsError>, PhysicsError> {
     let mut world = row2(row(Form::Boxy, 3, 3.0, d2::MAX_GIVEN_SPEED))?;
-    assert_eq!(world.step(DT), Ok(()));
-    assert_eq!(world.step(DT), Err(PhysicsError::Diverged));
-    let victim = world
-        .iter()
-        .map(|(handle, _)| handle)
-        .nth(which)
-        .ok_or(PhysicsError::StaleHandle)?;
-    world.destroy_body(victim)?;
-    Ok(world.step(DT))
-}
-
-fn after_destroying3(which: usize) -> Result<Result<(), PhysicsError>, PhysicsError> {
-    let mut world = row3(row(Form::Boxy, 4, 3.0, 1250.0))?;
     assert_eq!(world.step(DT), Ok(()));
     assert_eq!(world.step(DT), Err(PhysicsError::Diverged));
     let victim = world
@@ -372,16 +358,13 @@ fn after_destroying3(which: usize) -> Result<Result<(), PhysicsError>, PhysicsEr
 fn destroying_a_body_of_the_offending_contact_lets_the_world_step_again() -> Result<(), PhysicsError>
 {
     assert_eq!(after_destroying2(1)?, Ok(()));
-    assert_eq!(after_destroying3(2)?, Ok(()));
     assert_eq!(after_destroying2(2)?, Ok(()));
-    assert_eq!(after_destroying3(3)?, Ok(()));
     Ok(())
 }
 
 #[test]
 fn destroying_the_fast_first_body_does_not_cure_the_refusal() -> Result<(), PhysicsError> {
     assert_eq!(after_destroying2(0)?, Err(PhysicsError::Diverged));
-    assert_eq!(after_destroying3(0)?, Err(PhysicsError::Diverged));
     Ok(())
 }
 
@@ -520,8 +503,11 @@ fn a_row_of_eight_boxes_hit_at_450_m_s_does_not_pass_through_itself_at_spacings_
     // 0.910, 0.925 to 0.935, 0.990, 0.995). The cause: a body held back by its time of impact
     // against a fast one was no longer looked at by a slow neighbour that began the step inside
     // it, which then ran on into it. Held bodies are now looked at by the others in the rounds
-    // after, and these six no longer pass through.
-    for spacing in [0.89, 0.905, 0.91, 0.925, 0.93, 0.935] {
+    // after, and these six no longer pass through; card 9-105 added the five spacings that card
+    // 9-107 traced (0.875, 0.88, 0.885, 0.99, 0.995).
+    for spacing in [
+        0.875, 0.88, 0.885, 0.89, 0.905, 0.91, 0.925, 0.93, 0.935, 0.99, 0.995,
+    ] {
         assert!(!eight_boxes_pass_through(spacing)?, "spacing {spacing}");
     }
     Ok(())
@@ -531,14 +517,13 @@ fn a_row_of_eight_boxes_hit_at_450_m_s_does_not_pass_through_itself_at_spacings_
 fn a_row_of_eight_boxes_hit_at_450_m_s_still_passes_through_itself_at_five_spacings()
 -> Result<(), PhysicsError> {
     // Card 9-104, an observation of a known limit (not a promise): of the eleven spacings that
-    // passed through, these five still do. Card 9-107 traced them: 0.875 to 0.885, a pair that
-    // begins 0.32 m deep inside each other is kicked sideways by its contact while the time of
-    // impact finds no closing along that normal (card 9-109); 0.99 and 0.995, a spinning pair in
-    // touch is left to its contact (card 9-110). When one of them holds, this test fails: move it
-    // to the test above.
-    for spacing in [0.875, 0.88, 0.885, 0.99, 0.995] {
-        assert!(eight_boxes_pass_through(spacing)?, "spacing {spacing}");
-    }
+    // passed through, five still did, traced by card 9-107 (0.875 to 0.885, a pair that begins
+    // 0.32 m deep inside each other is kicked sideways by its contact, card 9-109; 0.99 and 0.995,
+    // a spinning pair in touch is left to its contact, card 9-110). Card 9-105 (friction in the
+    // push between moving bodies) made those five hold and moved the failure to 0.98, the one
+    // spacing of 0.80 to 1.00 m in steps of 5 mm that passes through now; the pattern is not
+    // monotone, as in card 9-100. When it holds, this test fails: move it to the test above.
+    assert!(eight_boxes_pass_through(0.98)?, "spacing 0.98");
     Ok(())
 }
 

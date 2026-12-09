@@ -2080,7 +2080,6 @@ impl<D: Dim> World<D> {
                 D::lever(second, point, normal)?,
             ))
         });
-        let fixed = first.inverse_mass() <= 0.0 || second.inverse_mass() <= 0.0;
         let friction = (first.friction() * second.friction()).sqrt();
         // Two bodies of one group that meet are parted as single bodies.
         let apart = self.group.get(index) != self.group.get(other);
@@ -2093,7 +2092,7 @@ impl<D: Dim> World<D> {
         let (turn_first, turn_second) = (first.lever, second.lever);
         self.shove_group((index, group1), normal, -push, turn_first);
         self.shove_group((other, group2), normal, push, turn_second);
-        if let (Some(point), true, None, None) = (point, fixed, group1, group2) {
+        if let (Some(point), None, None) = (point, group1, group2) {
             let most = friction * push;
             self.brake((index, group1), (other, group2), (point, normal, most));
         }
@@ -2103,13 +2102,14 @@ impl<D: Dim> World<D> {
     /// `normal`, by one push along the slide of at most `most` (card 9-90: the friction of the pair
     /// times the parting push, as the contact solver brakes a slide), so a fast body that hits a
     /// floor leaves it rolling, as its contact would have made it; the push stops the slide at
-    /// most, so it adds no energy. Called only for a pair one body of which cannot move (a floor, a
-    /// wall) and neither in a joint group: between two moving bodies braking the slide turned a row
-    /// of boxes hit head-on until one passed through the next (card 9-91: the normal of the search
-    /// is not the cause, and friction there also cured other recorded refusals); a group is pushed
-    /// without a turn, so a slide from its spin cannot be stopped and the push would only shove the
-    /// group along (the independent review). It runs only after [`parting_push`] gave a push, so
-    /// the pair moves under a push; a slide of zero has no direction and is left alone.
+    /// most, so it adds no energy. Card 9-90 called it only for a pair one body of which cannot
+    /// move; card 9-105 calls it for every pair that is not in a joint group, and undoes it when
+    /// either body is beyond the bounds of motion afterwards (the brake stops the whole slide in
+    /// one push, which gave a light ball hit off its centre by a heavy one more spin than the
+    /// bound). A group is pushed without a turn, so a slide from its spin cannot be stopped and the
+    /// push would only shove the group along (the independent review). It runs only after
+    /// [`parting_push`] gave a push, so the pair moves under a push; a slide of zero has no
+    /// direction and is left alone.
     fn brake(
         &mut self,
         (index, group1): (usize, Option<usize>),
@@ -2136,6 +2136,21 @@ impl<D: Dim> World<D> {
         let (turn_first, turn_second) = (first.lever, second.lever);
         self.shove_group((index, group1), along, -amount, turn_first);
         self.shove_group((other, group2), along, amount, turn_second);
+        if !self.pair_is_bounded(index, other) {
+            // The brake stops the whole slide in one push; a fast slide gives a light body more
+            // spin than the bound (card 9-105). The same push the other way undoes it.
+            self.shove_group((index, group1), along, amount, turn_first);
+            self.shove_group((other, group2), along, -amount, turn_second);
+        }
+    }
+
+    /// True when the copies in `index` and `other` are within the bounds of motion (a slot that
+    /// is empty counts as within).
+    fn pair_is_bounded(&self, index: usize, other: usize) -> bool {
+        [index, other]
+            .into_iter()
+            .filter_map(|slot| self.scratch.get(slot)?.as_ref())
+            .all(Body::motion_is_bounded)
     }
 
     /// The group of the body in `index` when it has more than one body and `apart` (card 9-72).
