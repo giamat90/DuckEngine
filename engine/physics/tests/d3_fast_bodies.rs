@@ -1347,17 +1347,22 @@ fn angular_momentum(w: &World, handle: BodyHandle) -> Result<Vec3, PhysicsError>
 /// above its centre, with no gravity and the given restitution, and meets it in the second step:
 /// the unit cube's spin about z over the speed, and the total angular momentum about z after four
 /// steps over the one before. `shot_first` makes the shot first, so it comes first in the pair.
+/// `friction` is that of both bodies (card 9-105: the push of the time of impact brakes the slide
+/// between two moving bodies, so the closed form of the frictionless push holds at friction 0).
 fn off_centre_hit(
     speed: f32,
     restitution: f32,
     shot_first: bool,
+    friction: f32,
 ) -> Result<(f32, f32), PhysicsError> {
     let mut w = world(Vec3::ZERO)?;
     let mut target = BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, cube(0.5));
     target.restitution = restitution;
+    target.friction = friction;
     let start = Vec3::new(-0.6 - speed * DT * 1.5, 0.3, 0.0);
     let mut shot = BodyDesc::new(BodyKind::Dynamic, start, cube(0.1));
     shot.restitution = restitution;
+    shot.friction = friction;
     shot.linear_velocity = Vec3::new(speed, 0.0, 0.0);
     let (target, shot) = if shot_first {
         let shot = w.create_body(&shot)?;
@@ -1382,14 +1387,16 @@ fn a_fast_off_centre_hit_turns_the_body_it_hits_and_keeps_the_angular_momentum()
     // the point, from the masses (unit cube 1 kg, inverse inertia 6 per kg m2; shot 0.008 kg) and
     // the arm of 0.3 m: the push is (1 + e) v / (1 / 0.008 + 1 + 0.3 * 0.3 * 6) and turns the unit
     // cube by -1.8 rad/s per unit of push. (The contact solver, below 60 m/s, turns it 4 to 6%
-    // less and keeps 92 to 99% of the angular momentum.)
+    // less and keeps 92 to 99% of the angular momentum.) At friction 0: since card 9-105 the push
+    // brakes the slide between two moving bodies, so at the default friction the spin differs
+    // (the next test).
     for restitution in [0.0, 0.5, 1.0] {
         let wanted = -(1.0 + restitution) * 1.8 / (1.0 / 0.008 + 1.0 + 0.54);
         let cases = [false, true]
             .into_iter()
             .flat_map(|first| [61.0, 70.0, 100.0, 150.0, 175.0].map(|speed| (first, speed)));
         for (shot_first, speed) in cases {
-            let (spin, kept) = off_centre_hit(speed, restitution, shot_first)?;
+            let (spin, kept) = off_centre_hit(speed, restitution, shot_first, 0.0)?;
             let case = format!("e {restitution}, {speed} m/s, shot first {shot_first}");
             assert!(
                 (spin - wanted).abs() <= 0.001 * wanted.abs(),
@@ -1397,6 +1404,29 @@ fn a_fast_off_centre_hit_turns_the_body_it_hits_and_keeps_the_angular_momentum()
             );
             assert!((kept - 1.0).abs() <= 0.001, "{case}: kept {kept}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fast_off_centre_hit_at_the_default_friction_turns_the_body_within_one_percent_of_the_closed_form()
+-> Result<(), PhysicsError> {
+    // Card 9-105: with friction in the push between two moving bodies the brake takes part of the
+    // slide, so the spin is not the closed form of the frictionless push of the test above:
+    // measured 0.34% off at 61 m/s (restitution 0, target first), within 1% at every case.
+    let cases = [0.0_f32, 0.5, 1.0].into_iter().flat_map(|restitution| {
+        [false, true].into_iter().flat_map(move |first| {
+            [61.0, 100.0, 175.0].map(move |speed| (restitution, first, speed))
+        })
+    });
+    for (restitution, shot_first, speed) in cases {
+        let wanted = -(1.0 + restitution) * 1.8 / (1.0 / 0.008 + 1.0 + 0.54);
+        let friction = physics::core::DEFAULT_FRICTION;
+        let (spin, _) = off_centre_hit(speed, restitution, shot_first, friction)?;
+        assert!(
+            (spin - wanted).abs() <= 0.01 * wanted.abs(),
+            "e {restitution}, {speed} m/s, first {shot_first}: spin {spin}, wanted {wanted}"
+        );
     }
     Ok(())
 }

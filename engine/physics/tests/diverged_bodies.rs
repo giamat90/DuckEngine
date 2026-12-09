@@ -61,9 +61,10 @@ fn chain2() -> Result<d2::World, PhysicsError> {
     Ok(world)
 }
 
-/// Four boxes in a row in 3D, the first moving at 1250 m/s, each next three times lighter:
+/// Four boxes in a row in 3D, the first moving at 1250 m/s, each next three times lighter: it was
 /// refused at the second step, when the third spins the fourth beyond the bound (card 9-72; the
-/// chain of three at the largest given speed of `chain2` steps in 3D since that card).
+/// chain of three at the largest given speed of `chain2` steps in 3D since that card), and steps
+/// since card 9-105.
 fn chain3() -> Result<d3::World, PhysicsError> {
     let mut world = world3()?;
     for (index, density) in [27.0, 9.0, 3.0, 1.0].into_iter().enumerate() {
@@ -231,10 +232,25 @@ fn destroying_the_named_bodies_lets_the_world_step_again() -> Result<(), Physics
     }
     assert_eq!(world.len(), 2);
     assert_eq!(world.step(DT), Ok(()));
+    // The 3D row of four (`chain3`) was refused at the second step too, and named a body; since
+    // card 9-105 it steps, so nobody is named.
     let mut world = chain3()?;
     assert_eq!(world.step(DT), Ok(()));
+    assert_eq!(world.step(DT), Ok(()));
+    assert!(world.diverged_bodies().is_empty());
+    Ok(())
+}
+
+#[test]
+fn destroying_the_named_bodies_of_a_refused_3d_world_lets_it_step_again() -> Result<(), PhysicsError>
+{
+    // Card 9-105 made the 3D row of four step, so the 3D case of the test above moved here: the
+    // two pairs of balls of `two_pairs3` are still refused.
+    let (mut world, _) = two_pairs3()?;
     assert_eq!(world.step(DT), Err(PhysicsError::Diverged));
-    for handle in world.diverged_bodies().to_vec() {
+    let named = world.diverged_bodies().to_vec();
+    assert_eq!(named.len(), 2);
+    for handle in named {
         world.destroy_body(handle)?;
     }
     assert_eq!(world.step(DT), Ok(()));

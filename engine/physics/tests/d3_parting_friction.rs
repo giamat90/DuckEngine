@@ -130,11 +130,12 @@ fn a_spinning_ball_held_by_a_joint_that_hits_a_floor_is_not_shoved_along_it()
 }
 
 #[test]
-fn a_fast_ball_that_hits_a_free_ball_is_parted_without_friction() -> Result<(), PhysicsError> {
-    // Card 9-90: friction acts only against a body that cannot move. Between two moving bodies
-    // braking the slide turned a row of eight boxes hit head-on at 450 m/s until one passed
-    // through the next (card 9-91: the normal of the search is not the cause). A fast ball that
-    // hits a free one off its centre turns neither: no push across the normal.
+fn a_fast_ball_that_hits_a_free_ball_off_its_centre_turns_both() -> Result<(), PhysicsError> {
+    // Card 9-90: friction acted only against a body that cannot move, since between two moving
+    // bodies braking the slide turned a row of eight boxes hit head-on at 450 m/s until one passed
+    // through the next (card 9-91: the normal of the search is not the cause), so a fast ball that
+    // hit a free one off its centre turned neither. Card 9-105 gave the push between moving
+    // bodies its friction (undone when it would leave a body beyond the bounds): both balls turn.
     let mut w = world()?;
     let mut target = BodyDesc::new(
         BodyKind::Dynamic,
@@ -154,7 +155,7 @@ fn a_fast_ball_that_hits_a_free_ball_is_parted_without_friction() -> Result<(), 
     w.step(DT)?;
     let spin =
         w.body(target)?.angular_velocity().length() + w.body(shot)?.angular_velocity().length();
-    assert!(spin < 1e-3, "spin {spin} rad/s");
+    assert!(spin > 100.0, "spin {spin} rad/s");
     Ok(())
 }
 
