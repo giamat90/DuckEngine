@@ -178,3 +178,78 @@ fn no_cell_of_the_sweep_of_offsets_and_speeds_is_refused_at_ratio_1000_or_10()
     }
     Ok(())
 }
+
+/// A ball of density `density` thrown at a static floor: `along` m/s across it and `down` m/s into
+/// it, starting 0.6 m above (the ball overlaps nothing at the start), friction 0.5.
+fn floor_hit(density: f32, along: f32, down: f32) -> Result<(World, BodyHandle), PhysicsError> {
+    let mut world = World::new(WorldConfig {
+        max_bodies: 4,
+        gravity: Vec3::ZERO,
+        max_pairs: 16,
+        broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+        max_manifolds: 16,
+        max_joints: 0,
+        speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+        solver: SolverConfig::DEFAULT,
+        sleep: SleepConfig::DISABLED,
+    })?;
+    world.create_body(&BodyDesc {
+        friction: 0.5,
+        ..BodyDesc::new(
+            BodyKind::Static,
+            Vec3::new(0.0, -1.0, 0.0),
+            Shape3::Box {
+                half_extents: Vec3::new(50.0, 1.0, 50.0),
+            },
+        )
+    })?;
+    let ball = world.create_body(&BodyDesc {
+        linear_velocity: Vec3::new(along, -down, 0.0),
+        density,
+        friction: 0.5,
+        restitution: 0.0,
+        ..BodyDesc::new(
+            BodyKind::Dynamic,
+            Vec3::new(0.0, RADIUS + 0.1, 0.0),
+            Shape3::Sphere { radius: RADIUS },
+        )
+    })?;
+    Ok((world, ball))
+}
+
+#[test]
+fn a_ball_hitting_a_floor_fast_and_sideways_is_not_refused_and_leaves_without_spin()
+-> Result<(), PhysicsError> {
+    // Card 9-114 (1): a floor is a pair too, so the undo of card 9-105 applies to it. At 2400 m/s
+    // down and across the brake of the whole slide would give the ball more spin than the bound
+    // and the step diverged without the undo (the three densities below); the undo takes the whole brake back, so the ball leaves without spin.
+    let cells = [0.001_f32, 1.0, 100.0]
+        .into_iter()
+        .flat_map(|density| [(density, 2400.0, 2400.0), (density, 3000.0, 1000.0)]);
+    for (density, along, down) in cells {
+        let (mut world, ball) = floor_hit(density, along, down)?;
+        for _ in 0..4 {
+            world.step(DT)?;
+        }
+        let body = world.body(ball)?;
+        let spin = body.angular_velocity().length();
+        assert!(spin < 1.0, "{density}, {along} {down}: spin {spin}");
+        assert!(
+            body.position().y >= RADIUS - 0.05,
+            "{density}, {along} {down}: sunk"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ball_hitting_a_floor_at_1500_m_s_sideways_is_braked_and_turns() -> Result<(), PhysicsError> {
+    // Card 9-90 still holds below the bound: the brake of the push turns the ball.
+    let (mut world, ball) = floor_hit(1.0, 1500.0, 200.0)?;
+    for _ in 0..4 {
+        world.step(DT)?;
+    }
+    let spin = world.body(ball)?.angular_velocity().length();
+    assert!(spin > 100.0 && spin <= MAX_SPIN, "spin {spin}");
+    Ok(())
+}
