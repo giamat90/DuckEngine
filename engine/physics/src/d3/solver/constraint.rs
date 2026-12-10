@@ -525,8 +525,10 @@ impl Shape {
         let after = within_cone(wanted, self.friction * accumulated.normal);
         accumulated.tangent = after;
         let applied = [0, 1].map(|i| after[i] - before[i]);
-        let impulse = self.tangents[0] * applied[0] + self.tangents[1] * applied[1];
-        ends.push_apart(point, impulse);
+        if applied != [0.0, 0.0] {
+            let impulse = self.tangents[0] * applied[0] + self.tangents[1] * applied[1];
+            ends.push_apart(point, impulse);
+        }
     }
 
     fn solve_normal(&self, impulses: &mut Impulses, ends: &mut Ends, sweep: &Sweep) {
@@ -546,7 +548,11 @@ impl Shape {
         let delta = -point.normal_mass * mass_scale * (approach + bias)
             - impulse_scale * accumulated.normal;
         let applied = accumulated.accumulate(delta);
-        ends.push_apart(point, self.normal * applied);
+        // A point that is not pushed (most of the points of a pile that is not moving, card 9-125)
+        // leaves the bodies alone: the push of an impulse of zero changes nothing but a minus zero.
+        if applied != 0.0 {
+            ends.push_apart(point, self.normal * applied);
+        }
     }
 
     /// Bounce: after the last sub-step, a point that approached faster than the threshold and
@@ -892,6 +898,45 @@ mod tests {
     ) {
         let mut ends = Ends { a: fixed, b: ball };
         constraint.solve(&mut ends, &sweep(use_bias));
+    }
+
+    fn bits(v: Vec3) -> [u32; 3] {
+        [v.x, v.y, v.z].map(f32::to_bits)
+    }
+
+    /// A ball with a minus zero in every component of its velocity and spin, which a push of zero
+    /// would turn into a plus zero.
+    fn ball_with_minus_zeros(mut ball: SolverBody) -> SolverBody {
+        ball.velocity = Vec3::new(-0.0, -0.0, -0.0);
+        ball.spin = Vec3::new(-0.0, -0.0, -0.0);
+        ball
+    }
+
+    #[test]
+    fn a_point_that_takes_no_normal_impulse_leaves_the_bodies_as_they_were_bit_for_bit() {
+        // Card 9-125: a gap of a metre cannot close within a sub-step at rest, so the point is
+        // not pushed; the push of an impulse of zero is not made (it would turn a minus zero into
+        // a plus zero).
+        let (mut contact, mut fixed, ball) = constraint(1.0, 0.0, 0.0);
+        let mut ball = ball_with_minus_zeros(ball);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        solve_once(&mut contact, &mut fixed, &mut ball, true);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
+        assert_eq!(bits(fixed.velocity), bits(SolverBody::at_rest().velocity));
+    }
+
+    #[test]
+    fn a_point_with_friction_held_at_zero_leaves_the_bodies_as_they_were() {
+        // The friction of a point that carries no normal impulse is limited to zero; its impulse
+        // of zero is not pushed either. The ball slides across at 3 m/s.
+        let (mut contact, mut fixed, ball) = constraint(1.0, 0.6, 0.0);
+        let mut ball = ball_with_minus_zeros(ball);
+        ball.velocity = Vec3::new(3.0, -0.0, -0.0);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        solve_once(&mut contact, &mut fixed, &mut ball, true);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
     }
 
     fn lcg(state: &mut u64) -> f32 {
