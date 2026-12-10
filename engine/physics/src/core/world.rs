@@ -201,6 +201,10 @@ fn slot_number(index: usize) -> u32 {
 /// eight covers the rows of eight that are tested. The rounds stop at the first that holds nothing.
 const TRAVEL_ROUNDS: usize = 8;
 
+/// Halvings of the part of the brake that [`World::brake`] looks for when the whole brake takes a body
+/// beyond the bounds of motion (the part is found to a millionth of the whole).
+const PARTIAL_ROUNDS: usize = 20;
+
 /// The most steps of the search for the time of impact of one pair.
 const IMPACT_STEPS: usize = 16;
 
@@ -474,6 +478,28 @@ fn give<D: Dim>(first: &Side<'_, D>, second: &Side<'_, D>) -> (f32, f32) {
         first.inverse_mass + second.inverse_mass,
         reach(first) + reach(second),
     )
+}
+
+/// Puts `saved` back into the copy in `slot` of the step, if there is both.
+fn restore<D: Dim>(slot: Option<&mut Option<Body<D>>>, saved: Option<(D::Vec, D::Ang)>) {
+    if let (Some(Some(body)), Some(velocities)) = (slot, saved) {
+        body.restore_velocities(velocities);
+    }
+}
+
+/// `yes` when `condition` holds, else `no`.
+fn choose(condition: bool, yes: f32, no: f32) -> f32 {
+    if condition { yes } else { no }
+}
+
+/// What [`World::brake`] needs to brake a pair by any part of its push, and to put it back: the
+/// slots and groups of its two ends, the direction of the push, the turn each end takes from it
+/// and the velocities the two copies had before the brake (card 9-120).
+struct BrakeRun<D: Dim> {
+    ends: [(usize, Option<usize>); 2],
+    along: D::Vec,
+    turns: [Option<Lever<D>>; 2],
+    saved: [Option<(D::Vec, D::Ang)>; 2],
 }
 
 /// One body of a pair that [`parting_push`] parts (card 9-72): the body, the inverse mass the
@@ -2116,8 +2142,12 @@ impl<D: Dim> World<D> {
     /// move; card 9-105 calls it for every pair that is not in a joint group, and undoes it when
     /// either body is beyond the bounds of motion afterwards (the brake stops the whole slide in
     /// one push, which gave a light ball hit off its centre by a heavy one more spin than the
-    /// bound). A group is pushed without a turn, so a slide from its spin cannot be stopped and the
-    /// push would only shove the group along (the independent review). It runs only after
+    /// bound); card 9-120 keeps the largest part of the brake that leaves both bodies within the
+    /// speeds a body may be given ([`MAX_GIVEN_SPEED`](crate::core::MAX_GIVEN_SPEED), the room the
+    /// solver needs), found by halving, and puts the velocities back bit for bit when no part
+    /// fits, instead of undoing the whole brake with a push the other way. A group is pushed
+    /// without a turn, so a slide from its spin cannot be stopped and the push would only shove
+    /// the group along (the independent review). It runs only after
     /// [`parting_push`] gave a push, so the pair moves under a push; a slide of zero has no
     /// direction and is left alone.
     fn brake(
@@ -2143,15 +2173,61 @@ impl<D: Dim> World<D> {
         let second = self.side(second, group2, D::lever(second, point, along));
         let (moving, reach) = give(&first, &second);
         let amount = (speed / (moving + reach)).min(most);
-        let (turn_first, turn_second) = (first.lever, second.lever);
-        self.shove_group((index, group1), along, -amount, turn_first);
-        self.shove_group((other, group2), along, amount, turn_second);
-        if !self.pair_is_bounded(index, other) {
-            // The brake stops the whole slide in one push; a fast slide gives a light body more
-            // spin than the bound (card 9-105). The same push the other way undoes it.
-            self.shove_group((index, group1), along, amount, turn_first);
-            self.shove_group((other, group2), along, -amount, turn_second);
+        let run = BrakeRun {
+            ends: [(index, group1), (other, group2)],
+            along,
+            turns: [first.lever, second.lever],
+            saved: self.velocities_of(index, other),
+        };
+        self.braked_by(&run, amount);
+        if self.pair_is_bounded(index, other) {
+            return;
         }
+        // The brake stops the whole slide in one push; a fast slide gives a light body more spin
+        // than the bound (card 9-105). The largest part of that push that leaves the pair within
+        // the given speeds (half the bounds, the room the solver needs) is found by halving.
+        let (kept, _) = (0..PARTIAL_ROUNDS).fold((0.0_f32, amount), |(kept, over), _| {
+            let middle = 0.5 * (kept + over);
+            self.braked_by(&run, middle);
+            let fits = self.pair_is_given(index, other);
+            (choose(fits, middle, kept), choose(fits, over, middle))
+        });
+        if kept > 0.0 {
+            self.braked_by(&run, kept);
+        } else {
+            self.put_back(&run);
+        }
+    }
+
+    /// Puts the pair of `run` where it was before the brake and brakes it by `share` (an amount of
+    /// push along the slide, at most the whole of it).
+    fn braked_by(&mut self, run: &BrakeRun<D>, share: f32) {
+        self.put_back(run);
+        let [(index, group1), (other, group2)] = run.ends;
+        self.shove_group((index, group1), run.along, -share, run.turns[0]);
+        self.shove_group((other, group2), run.along, share, run.turns[1]);
+    }
+
+    /// The velocities of the copies in `index` and `other` (an empty slot has none).
+    fn velocities_of(&self, index: usize, other: usize) -> [Option<(D::Vec, D::Ang)>; 2] {
+        [index, other].map(|slot| self.scratch.get(slot)?.as_ref().map(Body::velocities))
+    }
+
+    /// Puts back the velocities of the pair of `run` taken by [`Self::velocities_of`].
+    fn put_back(&mut self, run: &BrakeRun<D>) {
+        let copies = &mut self.scratch;
+        for (&(slot, _), saved) in run.ends.iter().zip(run.saved) {
+            restore(copies.get_mut(slot), saved);
+        }
+    }
+
+    /// True when the copies in `index` and `other` are within the speeds a body may be given (a
+    /// slot that is empty counts as within).
+    fn pair_is_given(&self, index: usize, other: usize) -> bool {
+        [index, other]
+            .into_iter()
+            .filter_map(|slot| self.scratch.get(slot)?.as_ref())
+            .all(Body::motion_is_given)
     }
 
     /// True when the copies in `index` and `other` are within the bounds of motion (a slot that
@@ -2336,7 +2412,7 @@ impl<D: Dim> World<D> {
 mod tests {
     use super::*;
     use crate::core::{BodyKind, Dim};
-    use crate::core::{MAX_GIVEN_SPEED, MAX_PAIRS};
+    use crate::core::{MAX_GIVEN_SPEED, MAX_GIVEN_SPIN, MAX_PAIRS};
     use crate::d2::{Aabb2, D2, Rot2, Shape2};
     use base::math::Vec2;
     use base::pool::Handle;
@@ -2399,6 +2475,129 @@ mod tests {
     /// Bit-for-bit equality of two floats (the tests compare exact results on purpose).
     fn same(a: f32, b: f32) -> bool {
         a.to_bits() == b.to_bits()
+    }
+
+    /// A static floor (slot 0) and a light ball (slot 1) that slides over it at 2400 m/s, the
+    /// copies of the step in `scratch` and the groups made, ready for [`World::brake`] (card 9-120).
+    fn sliding_ball() -> Result<World<crate::d3::D3>, PhysicsError> {
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let mut world = World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        })?;
+        world.create_body(&BodyDesc::<D3>::new(
+            BodyKind::Static,
+            Vec3::new(0.0, -1.0, 0.0),
+            Shape3::Box {
+                half_extents: Vec3::new(50.0, 1.0, 50.0),
+            },
+        ))?;
+        world.create_body(&BodyDesc::<D3> {
+            linear_velocity: Vec3::new(2400.37, -100.7, 0.31),
+            density: 0.001,
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                Vec3::new(0.0, 0.5, 0.0),
+                Shape3::Sphere { radius: 0.5 },
+            )
+        })?;
+        for (copy, slot) in world.scratch.iter_mut().zip(&world.slots) {
+            *copy = slot.as_ref().map(|slot| slot.body);
+        }
+        world.make_groups();
+        Ok(world)
+    }
+
+    /// The brake of the ball of [`sliding_ball`] at the point under it, with no limit of friction.
+    fn brake_the_ball(world: &mut World<crate::d3::D3>) {
+        use base::math::Vec3;
+        world.brake(
+            (0, None),
+            (1, None),
+            (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), f32::MAX),
+        );
+    }
+
+    #[test]
+    fn a_brake_that_would_give_the_ball_more_spin_than_the_bound_stops_as_much_of_the_slide_as_the_given_spin_allows()
+    -> Result<(), PhysicsError> {
+        // Card 9-120: the whole brake gives this light ball far more than 2000 rad/s; what it keeps
+        // is the largest part that leaves it within the spin a body may be given (1000 rad/s).
+        let mut world = sliding_ball()?;
+        brake_the_ball(&mut world);
+        let ball = world.scratch[1].as_ref().ok_or(PhysicsError::StaleHandle)?;
+        let spin = ball.angular_velocity().length();
+        assert!(
+            spin > 0.99 * MAX_GIVEN_SPIN && spin <= MAX_GIVEN_SPIN,
+            "spin {spin}"
+        );
+        assert!(
+            ball.linear_velocity().x < 2400.0 - 100.0,
+            "slide not braked"
+        );
+        assert!(ball.motion_is_bounded());
+        Ok(())
+    }
+
+    #[test]
+    fn a_brake_with_no_room_for_any_spin_puts_the_velocities_back_bit_for_bit()
+    -> Result<(), PhysicsError> {
+        // Card 9-120: the ball already turns beyond the given spin the way the brake turns it, so
+        // no part of the brake fits; the velocities are the ones it had, not the ones a push and
+        // its opposite leave (which differ in the last bits).
+        use base::math::Vec3;
+        let mut world = sliding_ball()?;
+        if let Some(Some(ball)) = world.scratch.get_mut(1) {
+            ball.push_turn(Vec3::new(0.3, 0.0, -1900.1237));
+        }
+        let before = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        brake_the_ball(&mut world);
+        let after = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        assert_eq!(
+            bits(after.linear_velocity()),
+            bits(before.linear_velocity())
+        );
+        assert_eq!(
+            bits(after.angular_velocity()),
+            bits(before.angular_velocity())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_brake_with_no_room_leaves_a_minus_zero_as_it_was() -> Result<(), PhysicsError> {
+        // Card 9-120 (review): a push of nothing still adds a zero to every component, which turns
+        // a minus zero into a plus zero; the bits of the velocities are put back and left alone.
+        use base::math::Vec3;
+        let mut world = sliding_ball()?;
+        if let Some(Some(ball)) = world.scratch.get_mut(1) {
+            ball.restore_velocities((
+                Vec3::new(2400.37, -100.7, -0.0),
+                Vec3::new(-0.0, -0.0, -1900.1237),
+            ));
+        }
+        let before = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        brake_the_ball(&mut world);
+        let after = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        assert_eq!(
+            bits(after.linear_velocity()),
+            bits(before.linear_velocity())
+        );
+        assert_eq!(
+            bits(after.angular_velocity()),
+            bits(before.angular_velocity())
+        );
+        Ok(())
     }
 
     #[test]
