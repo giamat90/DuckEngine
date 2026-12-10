@@ -547,8 +547,18 @@ fn impact_with<D: Dim>(
         None => fast || (length + swings > 0.0 && closes_a_gap()),
         Some(reshaped) => {
             let (end, other_end) = (ended.placed(), other_ended.placed());
+            // Card 9-116: a pair that ends in touch is left to its contact unless it crossed on
+            // the way (the one behind ended beyond the other): it then passed through it.
+            let apart_before = (other_begun.position() + begun.position() * -1.0).length_squared();
+            let apart_after = (other_ended.position() + ended.position() * -1.0).length_squared();
+            // Twice the way's share of the offset before: it is above zero when the way closes
+            // on the other body and below twice the way's square when the body is now beyond it.
+            let along = apart_before + length * length - apart_after;
+            let crossed = along > 0.0 && along < 2.0 * length * length;
             D::depth(&end, &other_end) > margin
-                || (reshaped && fast && D::gap_between(&end, &other_end, margin).is_none())
+                || (reshaped
+                    && fast
+                    && (crossed || D::gap_between(&end, &other_end, margin).is_none()))
         }
     };
     if !(searched && length + swings > 0.0 && length <= 2.0 * D::follow_cap()) {

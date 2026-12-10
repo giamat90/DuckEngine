@@ -527,6 +527,43 @@ fn a_row_of_eight_boxes_hit_at_450_m_s_still_passes_through_itself_at_five_spaci
     Ok(())
 }
 
+/// Whether a row of six unit boxes hit at `speed`, `spacing` metres between centres, has a body that
+/// passes through the one ahead of it in [`STEPS`] steps ([`passes_through`]).
+fn six_boxes_pass_through(spacing: f32, speed: f32) -> Result<bool, PhysicsError> {
+    let hit = Row {
+        spacing,
+        ..row(Form::Boxy, 6, 1.0, speed)
+    };
+    let (through, refused) = passes_through(hit)?;
+    assert!(!refused, "spacing {spacing}: refused");
+    Ok(through.is_some())
+}
+
+#[test]
+fn a_row_of_six_boxes_hit_at_700_m_s_does_not_pass_through_itself_at_0_80_m()
+-> Result<(), PhysicsError> {
+    // Card 9-116: in step 7 two bodies held at fraction 0 (tumbling, 0.43 m apart in x) were run
+    // through by the body behind them (252 m/s, 4.2 m in the step): a later round left a pair that
+    // the rounds before had put across each other and ended in touch to its contact.
+    assert!(!six_boxes_pass_through(0.80, 700.0)?);
+    Ok(())
+}
+
+#[test]
+fn a_row_of_eight_boxes_hit_at_1000_m_s_does_not_pass_through_itself_at_0_98_m()
+-> Result<(), PhysicsError> {
+    // Card 9-116: the same rule cured the third pass-through of the sweep of card 9-109 (8 boxes,
+    // 1000 m/s, 0.98 m); the 450 m/s row at 0.98 m is the pin above and still passes through.
+    let hit = Row {
+        spacing: 0.98,
+        ..row(Form::Boxy, 8, 1.0, 1000.0)
+    };
+    let (through, refused) = passes_through(hit)?;
+    assert!(!refused);
+    assert!(through.is_none());
+    Ok(())
+}
+
 #[test]
 fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
 -> Result<(), PhysicsError> {
