@@ -179,6 +179,11 @@ impl Impulse {
         applied
     }
 
+    /// Whether any impulse was carried over from the last step.
+    fn is_carried(&self) -> bool {
+        self.normal != 0.0 || self.tangent != [0.0, 0.0]
+    }
+
     /// The impulse across the normal as a vector in world axes.
     fn tangent_vector(&self, tangents: &[Vec3; 2]) -> Vec3 {
         tangents[0] * self.tangent[0] + tangents[1] * self.tangent[1]
@@ -495,7 +500,15 @@ impl Shape {
 
     /// Applies the impulses of the last step at the start of a sub-step.
     fn warm_start(&self, impulses: &Impulses, ends: &mut Ends) {
-        for (point, accumulated) in self.points.iter().zip(impulses).take(self.count) {
+        // Nothing carried over (every point of a pile at the start, most of it later, card
+        // 9-126): the push of an impulse of zero changes nothing but a minus zero.
+        let carried = self
+            .points
+            .iter()
+            .zip(impulses)
+            .take(self.count)
+            .filter(|(_, accumulated)| accumulated.is_carried());
+        for (point, accumulated) in carried {
             let impulse =
                 self.normal * accumulated.normal + accumulated.tangent_vector(&self.tangents);
             ends.push_apart(point, impulse);
@@ -924,6 +937,22 @@ mod tests {
         assert_eq!(bits(ball.velocity), velocity);
         assert_eq!(bits(ball.spin), spin);
         assert_eq!(bits(fixed.velocity), bits(SolverBody::at_rest().velocity));
+    }
+
+    #[test]
+    fn a_warm_start_of_impulses_that_are_all_zero_leaves_the_bodies_as_they_were_bit_for_bit() {
+        // Card 9-126: nothing is carried over, so the warm start pushes nothing (it would turn
+        // a minus zero into a plus zero).
+        let (mut contact, mut fixed, ball) = constraint(1.0, 0.6, 0.0);
+        let mut ball = ball_with_minus_zeros(ball);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        let mut ends = Ends {
+            a: &mut fixed,
+            b: &mut ball,
+        };
+        Pass::WarmStart.apply(&mut contact, &mut ends);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
     }
 
     #[test]
