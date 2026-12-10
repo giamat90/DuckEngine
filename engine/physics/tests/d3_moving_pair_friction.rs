@@ -8,7 +8,7 @@
 //! brake stops part of the slide at the point of contact, and the balls turn.
 
 use base::math::Vec3;
-use physics::core::{MAX_SPIN, PhysicsError};
+use physics::core::{MAX_GIVEN_SPIN, MAX_SPIN, PhysicsError};
 use physics::d3::{
     BodyDesc, BodyHandle, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN, Shape3,
     SleepConfig, SolverConfig, World, WorldConfig,
@@ -218,11 +218,13 @@ fn floor_hit(density: f32, along: f32, down: f32) -> Result<(World, BodyHandle),
 }
 
 #[test]
-fn a_ball_hitting_a_floor_fast_and_sideways_is_not_refused_and_leaves_without_spin()
+fn a_ball_hitting_a_floor_fast_and_sideways_is_not_refused_and_leaves_turning_as_fast_as_it_may_be_given()
 -> Result<(), PhysicsError> {
     // Card 9-114 (1): a floor is a pair too, so the undo of card 9-105 applies to it. At 2400 m/s
     // down and across the brake of the whole slide would give the ball more spin than the bound
-    // and the step diverged without the undo (the three densities below); the undo takes the whole brake back, so the ball leaves without spin.
+    // and the step diverged without the undo (the three densities below). Card 9-120: the brake
+    // that fits is kept, the most that leaves the ball within the spin a body may be given (1000
+    // rad/s), instead of none; measured 1000 rad/s in every cell, and 2203 m/s across for 2400 (2803 for 3000).
     let cells = [0.001_f32, 1.0, 100.0]
         .into_iter()
         .flat_map(|density| [(density, 2400.0, 2400.0), (density, 3000.0, 1000.0)]);
@@ -233,7 +235,15 @@ fn a_ball_hitting_a_floor_fast_and_sideways_is_not_refused_and_leaves_without_sp
         }
         let body = world.body(ball)?;
         let spin = body.angular_velocity().length();
-        assert!(spin < 1.0, "{density}, {along} {down}: spin {spin}");
+        assert!(
+            spin > 0.99 * MAX_GIVEN_SPIN && spin <= MAX_GIVEN_SPIN,
+            "{density}, {along} {down}: spin {spin}"
+        );
+        assert!(
+            body.linear_velocity().x < 0.95 * along,
+            "{density}, {along} {down}: across {}",
+            body.linear_velocity().x
+        );
         assert!(
             body.position().y >= RADIUS - 0.05,
             "{density}, {along} {down}: sunk"

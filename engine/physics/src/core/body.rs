@@ -601,6 +601,24 @@ impl<D: Dim> Body<D> {
         linear_changed || angular_changed
     }
 
+    /// The linear and the angular velocity, to put back with [`Self::restore_velocities`].
+    pub(super) fn velocities(&self) -> (D::Vec, D::Ang) {
+        (self.linear_velocity, self.angular_velocity)
+    }
+
+    /// Puts back the velocities taken by [`Self::velocities`], bit for bit.
+    pub(super) fn restore_velocities(&mut self, (linear, angular): (D::Vec, D::Ang)) {
+        self.linear_velocity = linear;
+        self.angular_velocity = angular;
+    }
+
+    /// True when the linear and the angular speed are within [`MAX_GIVEN_SPEED`] and
+    /// [`MAX_GIVEN_SPIN`], the speeds a body may be given; false for a speed above them or one that
+    /// is not a number.
+    pub(super) fn motion_is_given(&self) -> bool {
+        given_speeds_are_allowed::<D>(&self.linear_velocity, &self.angular_velocity)
+    }
+
     /// True when the linear and the angular speed are within [`MAX_SPEED`] and [`MAX_SPIN`]; false
     /// for a speed above them or one that is not a number. Checked after `motion_is_finite`.
     pub(super) fn motion_is_bounded(&self) -> bool {
