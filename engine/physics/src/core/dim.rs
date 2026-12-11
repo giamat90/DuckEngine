@@ -243,6 +243,16 @@ pub trait Dim: Sized {
         f32::INFINITY
     }
 
+    /// The distance, in metres, a body may move in a straight line in one step, without its turn,
+    /// before it is followed (card 9-128): a body that moves farther is followed even when its way
+    /// and its turn together are within [`Dim::follow_limit`]. The default is infinite. It counts
+    /// only for a dimension whose [`Dim::follow_limit`] is finite: with an infinite one nothing is
+    /// followed.
+    #[must_use]
+    fn follow_way_limit() -> f32 {
+        f32::INFINITY
+    }
+
     /// The farthest a body may move in one step for its path to be followed (card 9-59); a body that
     /// moves farther is left as it was before the card. The default is zero.
     #[must_use]

@@ -128,10 +128,15 @@ fn world_inverse_inertia(rot: Quat, inv: Vec3, torque: Vec3) -> Vec3 {
     rot.rotate(Vec3::new(inv.x * local.x, inv.y * local.y, inv.z * local.z))
 }
 
-/// The most a body is followed in one step, in metres (card 9-54): 60 m/s at 60 steps a second.
-/// A body that moves farther has the fixed margins, as before the card: such speeds are the speed
-/// bound's business, and the recorded observations at the largest given speeds stay what they were.
+/// The longest way, in metres in one step, that a speculative contact reaches ahead of (card 9-54):
+/// 60 m/s at 60 steps a second. A pair that closes by more has the fixed margins, as before the
+/// card. It is also the way and turn together past which a body is followed ([`Dim::follow_limit`]).
 const MAX_SWEEP: f32 = 1.0;
+
+/// The longest straight way, in metres in one step, of a body that is left to its contacts (card
+/// 9-128): 30 m/s at 60 steps a second. A body below 60 m/s that closes less than the thinner
+/// shape gets no contact ahead of it and passed the boxes of a hit stack through the floor.
+const FOLLOWED_WAY: f32 = 0.5;
 
 impl Dim for D3 {
     type Vec = Vec3;
@@ -210,6 +215,10 @@ impl Dim for D3 {
 
     fn follow_limit() -> f32 {
         MAX_SWEEP
+    }
+
+    fn follow_way_limit() -> f32 {
+        FOLLOWED_WAY
     }
 
     fn span(bounds: &Aabb3) -> (f32, f32) {
