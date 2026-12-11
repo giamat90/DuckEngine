@@ -2440,7 +2440,10 @@ mod tests {
         assert!(!is_far::<D3>(0.5, 0.0), "half a metre is not far");
         assert!(is_far::<D3>(0.5001, 0.0), "past half a metre is far");
         assert!(!is_far::<D3>(0.5, 0.5), "a metre with the turn is not far");
-        assert!(is_far::<D3>(0.3, 0.7001), "past a metre with the turn is far");
+        assert!(
+            is_far::<D3>(0.3, 0.7001),
+            "past a metre with the turn is far"
+        );
     }
 
     fn world(max_bodies: u32, gravity: Vec2) -> World2 {
