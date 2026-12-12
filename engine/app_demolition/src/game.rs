@@ -39,8 +39,8 @@ pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
 /// Instances the scene holds at most: those of the world and those of the aim guide.
 pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES;
 /// Radius of a dot of the aim guide and of its marker, metres.
-const DOT_RADIUS: f32 = 0.06;
-const MARKER_RADIUS: f32 = 0.25;
+const DOT_RADIUS: f32 = 0.14;
+const MARKER_RADIUS: f32 = 0.45;
 const DOT_COLOUR: [f32; 4] = [1.0, 0.95, 0.4, 1.0];
 const MARKER_COLOUR: [f32; 4] = [1.0, 0.2, 0.15, 1.0];
 /// Radius of a ball, metres, and its density (five times a box).
