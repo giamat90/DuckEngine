@@ -2108,7 +2108,9 @@ impl<D: Dim> World<D> {
     }
 
     /// The push of [`Self::part`] on the copy in `index` and what it met, where they now are, at the
-    /// middle of the points of their contact within `reach`.
+    /// middle of the points of their contact within `reach`. A pair that began the step in touch,
+    /// whose contact point does not close (the two turn) but whose centres do, is pushed apart by the
+    /// closing of the centres (card 9-133).
     fn push_apart(&mut self, (index, other): (usize, usize), normal: D::Vec, reach: f32) {
         let (Some(Some(first)), Some(Some(second))) =
             (self.scratch.get(index), self.scratch.get(other))
@@ -2126,9 +2128,12 @@ impl<D: Dim> World<D> {
         // Two bodies of one group that meet are parted as single bodies.
         let apart = self.group.get(index) != self.group.get(other);
         let (group1, group2) = (self.grouped(index, apart), self.grouped(other, apart));
-        let first = self.side(first, group1, levers.map(|(lever, _)| lever));
-        let second = self.side(second, group2, levers.map(|(_, lever)| lever));
-        let Some(push) = parting_push(&first, &second, normal, self.restitution_threshold) else {
+        let Some((push, [first, second])) = self.parting_of(
+            (index, other),
+            [first, second],
+            [group1, group2],
+            (levers, normal),
+        ) else {
             return;
         };
         let (turn_first, turn_second) = (first.lever, second.lever);
@@ -2137,6 +2142,53 @@ impl<D: Dim> World<D> {
         if let (Some(point), None, None) = (point, group1, group2) {
             let most = friction * push;
             self.brake((index, group1), (other, group2), (point, normal, most));
+        }
+    }
+
+    /// The push that parts the copies in `index` and `other` (`bodies`, in `groups`) along `normal`,
+    /// and the two sides it acts on. Card 9-133: where the contact point of a pair that began the
+    /// step in touch parts (the two turn) but their centres close, the pair is parted by the closing
+    /// of the centres, without a turn; else it would stay held every step with its speeds unchanged.
+    fn parting_of<'a>(
+        &self,
+        (index, other): (usize, usize),
+        bodies: [&'a Body<D>; 2],
+        groups: [Option<usize>; 2],
+        (levers, normal): (Levers<D>, D::Vec),
+    ) -> Option<(f32, [Side<'a, D>; 2])> {
+        let threshold = self.restitution_threshold;
+        let sides = [
+            self.side(bodies[0], groups[0], levers.map(|(lever, _)| lever)),
+            self.side(bodies[1], groups[1], levers.map(|(_, lever)| lever)),
+        ];
+        if let Some(push) = parting_push(&sides[0], &sides[1], normal, threshold) {
+            return Some((push, sides));
+        }
+        if levers.is_none() || !self.began_in_touch(index, other) {
+            return None;
+        }
+        let plain = [
+            self.side(bodies[0], groups[0], None),
+            self.side(bodies[1], groups[1], None),
+        ];
+        let push = parting_push(&plain[0], &plain[1], normal, threshold)?;
+        Some((push, plain))
+    }
+
+    /// Whether the bodies in slots `index` and `other` began the step in touch: inside each other
+    /// or within the speculative margin (card 9-133). Such a pair is a contact, not a hit: its
+    /// contact is as the step began.
+    fn began_in_touch(&self, index: usize, other: usize) -> bool {
+        let placed = |slot: usize| {
+            self.slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|slot| slot.body.placed())
+        };
+        let margin = self.speculative_margin;
+        match (placed(index), placed(other)) {
+            (Some(first), Some(second)) => D::gap_between(&first, &second, margin).is_some(),
+            _ => false,
         }
     }
 
