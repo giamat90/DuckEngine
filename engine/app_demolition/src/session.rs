@@ -4,6 +4,7 @@ use crate::controls::{Controls, Requests};
 use crate::game::{FrameReport, Game, OBJECTS};
 use crate::replay::{Player, Replay, Verdict};
 use crate::script;
+use crate::sound::{GameAudio, Played};
 use app_sandbox3d::Error;
 use app_sandbox3d::renderer::{Renderer, Target};
 use app_sandbox3d::sandbox::STEP_TICKS;
@@ -29,6 +30,8 @@ pub struct Session {
     source: Source,
     /// A replay being played: it decides every frame, whatever the source says.
     player: Option<Player>,
+    /// The sound of the game, when there is any.
+    audio: Option<GameAudio>,
     frames: u32,
 }
 
@@ -51,8 +54,20 @@ impl Session {
             controls: Controls::new()?,
             source,
             player: None,
+            audio: None,
             frames: 0,
         })
+    }
+
+    /// Gives the session a sound: from now on the impacts of every frame are played on it.
+    pub fn set_audio(&mut self, audio: GameAudio) {
+        self.audio = Some(audio);
+    }
+
+    /// The sound of the game, when there is any.
+    #[must_use]
+    pub fn audio(&self) -> Option<&GameAudio> {
+        self.audio.as_ref()
     }
 
     /// Starts playing `replay` on a game at its start: from now on the replay decides every
@@ -149,7 +164,17 @@ impl Session {
         };
         self.controls.begin_frame();
         self.frames += 1;
-        self.run(device, requests, ticks)
+        let report = self.run(device, requests, ticks)?;
+        self.play_sound();
+        Ok(report)
+    }
+
+    /// Plays what the last frame hit.
+    fn play_sound(&mut self) -> Played {
+        let camera = self.game.camera();
+        self.audio.as_mut().map_or_else(Played::default, |audio| {
+            audio.play(self.game.impacts(), &camera)
+        })
     }
 
     fn run(

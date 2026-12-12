@@ -133,3 +133,58 @@ fn a_session_plays_a_replay_to_its_end_and_agrees_with_it() -> Result<(), Failur
     assert_eq!(session.game().state_hash(), scripted.game().state_hash());
     Ok(())
 }
+
+/// A scripted session on the Null device whose sound is mixed in the program.
+fn sounding_session() -> Result<(NullDevice, Session), Failure> {
+    use app_demolition::sound::GameAudio;
+    let (device, mut session) = null_session(Source::Script)?;
+    session.set_audio(GameAudio::mixed()?);
+    Ok((device, session))
+}
+
+fn peak_of(session: &Session) -> f32 {
+    session
+        .audio()
+        .map_or(f32::NAN, app_demolition::sound::GameAudio::block_peak)
+}
+
+#[test]
+fn nothing_is_heard_until_the_first_shot_and_the_hit_is_heard_after_it() -> Result<(), Failure> {
+    let (mut device, mut session) = sounding_session()?;
+    // The script fires at frame 30; the ball needs about 16 steps to reach the tower.
+    for frame in 0..30 {
+        session.frame(&mut device, STEP_TICKS)?;
+        assert!(peak_of(&session).abs() < f32::EPSILON, "frame {frame}");
+    }
+    let mut first_heard = None;
+    for frame in 30..150 {
+        session.frame(&mut device, STEP_TICKS)?;
+        if first_heard.is_none() && peak_of(&session) > 0.05 {
+            first_heard = Some(frame);
+        }
+    }
+    let heard = first_heard.ok_or("no hit was heard")?;
+    assert!(
+        (35..80).contains(&heard),
+        "the hit is heard on frame {heard}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_sound_does_not_change_the_game() -> Result<(), Failure> {
+    let (mut device_a, mut with_sound) = sounding_session()?;
+    let (mut device_b, mut without) = null_session(Source::Script)?;
+    for _ in 0..900 {
+        with_sound.frame(&mut device_a, STEP_TICKS)?;
+        without.frame(&mut device_b, STEP_TICKS)?;
+    }
+    assert_eq!(with_sound.game().state_hash(), without.game().state_hash());
+    assert_eq!(with_sound.game().state_hash(), 0xa2fa_5e12_f3fc_b51d);
+    assert!(
+        with_sound.audio().is_some_and(|a| a.peak() > 0.3),
+        "the run was loud"
+    );
+    assert!(without.audio().is_none());
+    Ok(())
+}

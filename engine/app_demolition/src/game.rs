@@ -4,6 +4,7 @@
 
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
+use crate::impact::{Impact, Impacts};
 use crate::level::{BOX_DENSITY, DEEP, HALF, TOWER_BOXES, WIDE, floor_centre, floor_half, tower};
 use crate::replay::{LEVEL_TOWER, Replay, Shot};
 use app_sandbox3d::Error;
@@ -14,9 +15,11 @@ use base::math::{Quat, Vec3};
 use ecs::World;
 use frame::{FixedStep, FramePlan, Phase};
 use physics::d3::{
-    BodyDesc, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN, STANDARD_GRAVITY,
-    Shape3, SleepConfig, SolverConfig, SolverExecution, World as PhysicsWorld, WorldConfig,
+    BodyDesc, BodyHandle, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
+    STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, SolverExecution, World as PhysicsWorld,
+    WorldConfig,
 };
+use render::camera::PerspectiveCamera;
 use render::ids::TextureId;
 use render::lit::{DirectionalLight, Material};
 use render::mesh_scene::{MeshRef, MeshScene};
@@ -79,6 +82,19 @@ fn aspect_of(view: (u32, u32)) -> Result<f32, Error> {
     Ok(view.0 as f32 / view.1 as f32)
 }
 
+/// How hard the body `handle` was hit in the last step: the change of its velocity from `last`,
+/// which becomes its velocity now. `None` for a body the world does not have.
+fn impact_of(physics: &PhysicsWorld, handle: BodyHandle, last: &mut Vec3) -> Option<Impact> {
+    let body = physics.body(handle).ok()?;
+    let velocity = body.linear_velocity();
+    let impact = Impact {
+        at: body.position(),
+        jolt: (velocity - *last).length(),
+    };
+    *last = velocity;
+    Some(impact)
+}
+
 /// An empty physics world: gravity down, room for the floor, the tower and the balls.
 fn build_physics() -> Result<PhysicsWorld, Error> {
     let bodies = u32::try_from(OBJECTS).unwrap_or(u32::MAX);
@@ -111,6 +127,10 @@ pub struct Game {
     fired: u32,
     /// The shots of this level so far, for the replay.
     shots: Vec<Shot>,
+    /// Every moving body and the velocity it had after the last step, to find what was hit.
+    tracked: Vec<(BodyHandle, Vec3)>,
+    /// What was hit in the last frame, loudest first kept.
+    impacts: Impacts,
     /// Whether the room of a full level has been reserved in this world.
     room_made: bool,
 }
@@ -139,6 +159,8 @@ impl Game {
             steps: 0,
             fired: 0,
             shots: Vec::with_capacity(MAX_SHOTS as usize),
+            tracked: Vec::with_capacity(OBJECTS),
+            impacts: Impacts::new(),
             room_made: false,
         };
         game.populate()?;
@@ -188,7 +210,8 @@ impl Game {
             density: BOX_DENSITY,
             ..BodyDesc::new(BodyKind::Dynamic, at, Shape3::Box { half_extents: half })
         };
-        attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
+        let handle = attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
+        self.tracked.push((handle, desc.linear_velocity));
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
         renderer.material = Material {
             colour: BOX_COLOURS[(index / BOXES_PER_LEVEL) % BOX_COLOURS.len()],
@@ -207,6 +230,8 @@ impl Game {
         self.steps = 0;
         self.fired = 0;
         self.shots.clear();
+        self.tracked.clear();
+        self.impacts.clear();
         self.room_made = false;
         self.populate()
     }
@@ -249,7 +274,8 @@ impl Game {
                 },
             )
         };
-        attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
+        let handle = attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
+        self.tracked.push((handle, desc.linear_velocity));
         let mut renderer = MeshRenderer::new(MeshRef(SPHERE), self.texture);
         renderer.material = Material {
             colour: BALL_COLOUR,
@@ -287,6 +313,19 @@ impl Game {
         Ok(())
     }
 
+    /// Notes how hard each moving body was hit in the last step: the change of its velocity.
+    /// It only reads the physics world, so listening changes nothing in the simulation.
+    fn find_impacts(&mut self) {
+        let physics = &self.physics;
+        let found = self
+            .tracked
+            .iter_mut()
+            .filter_map(|(handle, last)| impact_of(physics, *handle, last));
+        for impact in found {
+            self.impacts.offer(impact);
+        }
+    }
+
     /// Runs one phase of the frame plan.
     fn run_phase(
         &mut self,
@@ -307,6 +346,7 @@ impl Game {
             }
             Phase::SyncPhysicsOut => {
                 pull_transforms(&mut self.world, &self.physics)?;
+                self.find_impacts();
             }
             Phase::SceneUpdate => {
                 self.updater.update(&mut self.world)?;
@@ -331,6 +371,7 @@ impl Game {
         frame_ticks: u64,
         draw: &mut dyn Draw,
     ) -> Result<FrameReport, Error> {
+        self.impacts.clear();
         let steps = self.clock.advance(frame_ticks).count;
         let mut report = FrameReport {
             steps,
@@ -393,6 +434,18 @@ impl Game {
     pub fn set_execution(&mut self, execution: SolverExecution) {
         self.physics.set_execution(execution.clone());
         self.execution = execution;
+    }
+
+    /// The camera the last frame was drawn with: where the sound of an impact is heard from.
+    #[must_use]
+    pub fn camera(&self) -> PerspectiveCamera {
+        *self.scene.camera()
+    }
+
+    /// What was hit in the last frame: at most [`crate::impact::PER_FRAME`], the loudest.
+    #[must_use]
+    pub fn impacts(&self) -> &[Impact] {
+        self.impacts.as_slice()
     }
 
     /// The orbit camera.

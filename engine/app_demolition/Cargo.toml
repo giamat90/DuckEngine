@@ -6,10 +6,12 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 license-file.workspace = true
-description = "Layer 4 game (card 9-144, W2 of the demolition game): a tower of 300 boxes, a cannon you aim and fire, reset and an orbit camera, drawn lit on OpenGL or Vulkan. Built on the parts of app_sandbox3d (renderer, orbit camera, mesh numbers). No unsafe code."
+description = "Layer 4 game (cards 9-144 to 9-19, W2 to W4 of the demolition game): a tower of 300 boxes, a cannon you aim and fire, reset and an orbit camera, drawn lit on OpenGL or Vulkan, recorded and replayed, with the sound of the hits. Built on the parts of app_sandbox3d (renderer, orbit camera, mesh numbers). No unsafe code."
 
 [dependencies]
 base = { path = "../base", version = "0.1.0" }
+audio = { path = "../audio", version = "0.1.0" }
+adapter_audio_miniaudio = { path = "../adapter_audio_miniaudio", version = "0.1.0" }
 platform = { path = "../platform", version = "0.1.0" }
 ecs = { path = "../ecs", version = "0.1.0" }
 scene = { path = "../scene", version = "0.1.0" }
