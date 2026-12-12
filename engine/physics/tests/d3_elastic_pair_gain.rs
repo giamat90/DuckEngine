@@ -194,8 +194,11 @@ fn with_block_contacts_the_elastic_pair_gains_a_third_of_that_or_less() -> Resul
     let default = largest((SolverConfig::DEFAULT, 190.0, 0.0))?;
     let seen = largest((BLOCK, 190.0, 0.0))?;
     // Card 9-134: the head-on start was 0.76 to 0.79 before equal points of a face contact were
-    // merged (0.22 and 0.50 for the others, as now).
-    assert_between(seen, [(0.21, 0.24), (0.51, 0.53), (0.49, 0.52)]);
+    // merged (0.22 and 0.50 for the others, as then). Card 9-139: a face where only some points
+    // bounce takes the block bounce too: the deep offset start falls from 0.22 to 0.05, the
+    // shallow one stays, the head-on start rises from 0.52 to 0.73 (a point that separates at the
+    // start of the step takes an impulse after the body has turned).
+    assert_between(seen, [(0.04, 0.07), (0.72, 0.75), (0.49, 0.52)]);
     for (block, default) in seen.into_iter().zip(default) {
         assert!(block * 3.0 < default, "{seen:?} against {default:?}");
     }
@@ -205,16 +208,17 @@ fn with_block_contacts_the_elastic_pair_gains_a_third_of_that_or_less() -> Resul
 #[test]
 fn with_block_contacts_the_gain_falls_with_the_spin_and_is_none_for_the_head_on_start_without_it()
 -> Result<(), PhysicsError> {
-    // Card 9-122: a tenth of the spin leaves about 12%, 29% and 28% of the gain of the three
-    // starts (the face's points approach more alike); at no spin the head-on start gains nothing and
-    // the others keep 0.03% and 0.12%, where the bounce is point by point (card 9-131).
+    // Card 9-122: a tenth of the spin leaves almost nothing of the gain of the three starts (the
+    // face's points approach more alike; card 9-139, before it 12%, 29% and 28%); at no spin the
+    // head-on and the shallow start gain nothing and the deep offset one keeps 0.03% (card 9-139,
+    // before it the shallow one kept 0.12%).
     assert_between(
         largest((BLOCK, 19.0, 0.0))?,
-        [(0.02, 0.03), (0.21, 0.24), (0.13, 0.16)],
+        [(0.02, 0.03), (-0.01, 0.01), (-0.01, 0.02)],
     );
     assert_between(
         largest((BLOCK, 0.0, 0.0))?,
-        [(0.02, 0.04), (-0.01, 0.01), (0.11, 0.14)],
+        [(0.02, 0.04), (-0.01, 0.01), (-0.01, 0.01)],
     );
     Ok(())
 }
@@ -229,7 +233,7 @@ fn with_friction_0_6_the_default_gains_a_third_of_a_percent_and_block_contacts_g
     );
     assert_between(
         largest((BLOCK, 190.0, 0.6))?,
-        [(-0.40, -0.37), (-1.20, -1.17), (-0.95, -0.92)],
+        [(-0.60, -0.57), (-1.20, -1.17), (-1.11, -1.08)],
     );
     Ok(())
 }
