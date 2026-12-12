@@ -1,7 +1,7 @@
 //! Record and replay through the public API: a game played with frames of uneven length records
 //! its shots, and a replay of them, one physics step to a frame, ends on the same state hash.
 
-use crate::common::{Failure, Recorder, STEP_TICKS, fire, game, step};
+use crate::common::{Failure, Recorder, STEP_TICKS, fire, game, run, step};
 use app_demolition::aim::Aim;
 use app_demolition::controls::Requests;
 use app_demolition::game::{Game, MAX_SHOTS};
@@ -151,5 +151,27 @@ fn a_replay_gives_the_same_hash_on_one_and_on_four_workers() -> Result<(), Failu
         }
         assert_eq!(game.state_hash(), recorded.hash, "{workers} workers");
     }
+    Ok(())
+}
+
+#[test]
+fn a_game_reset_in_the_middle_replays_from_the_reset() -> Result<(), Failure> {
+    let mut original = game()?;
+    let mut draw = Recorder::default();
+    step(&mut original, fire(Aim::new(0.3, 0.3, 20.0)), &mut draw)?;
+    run(&mut original, 40, &mut draw)?;
+    step(
+        &mut original,
+        Requests {
+            reset: true,
+            ..Requests::default()
+        },
+        &mut draw,
+    )?;
+    step(&mut original, fire(Aim::new(0.0, 0.1, 35.0)), &mut draw)?;
+    run(&mut original, 90, &mut draw)?;
+    let recorded = original.replay();
+    assert_eq!(recorded.shots.len(), 1, "the shot before the reset is gone");
+    assert_eq!(replay(recorded)?.state_hash(), original.state_hash());
     Ok(())
 }

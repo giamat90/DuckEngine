@@ -82,11 +82,18 @@ fn read_text(path: &Path) -> Result<String, RunError> {
         RunError::Failed(format!("{what} {}: {error}", path.display()))
     };
     let file = std::fs::File::open(path).map_err(|e| named("cannot open", &e))?;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|e| named("cannot read", &e))?;
-    Ok(text)
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(RunError::Failed(format!(
+            "{}: {}",
+            path.display(),
+            crate::replay::ParseError::TooLong
+        )));
+    }
+    String::from_utf8(bytes).map_err(|e| named("not text:", &e))
 }
 
 /// The replay in the file at `path`.

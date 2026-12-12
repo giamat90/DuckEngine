@@ -122,9 +122,12 @@ fn a_replay_that_cannot_be_read_is_a_failure_that_names_the_file() {
 fn a_file_over_the_limit_is_refused_without_being_read_whole() {
     let path = temp_file("huge");
     assert!(std::fs::write(&path, vec![b'x'; MAX_FILE_BYTES * 10]).is_ok());
-    let text = read_text(&path).map(|t| t.len());
+    let text = read_text(&path);
     let _ = std::fs::remove_file(&path);
-    assert_eq!(text, Ok(MAX_FILE_BYTES + 1));
+    assert!(
+        matches!(&text, Err(RunError::Failed(m)) if m.contains("longer")),
+        "{text:?}"
+    );
 }
 
 #[test]

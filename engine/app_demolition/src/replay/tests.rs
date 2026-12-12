@@ -99,10 +99,37 @@ fn a_number_that_is_not_a_number_is_refused() {
 }
 
 #[test]
+fn a_file_that_is_not_exactly_what_was_written_is_refused() {
+    for (from, to) in [
+        ("steps 600", "steps 600 junk"),
+        ("steps 600", "steps 0600"),
+        ("level 0", "level +0"),
+        ("hash a2fa5e12f3fcb51d", "hash +2fa5e12f3fcb51d"),
+        ("hash a2fa5e12f3fcb51d", "hash a2fa5e12f3fcb51"),
+        ("hash a2fa5e12f3fcb51d", "hash a2fa5e12f3fcb51d x"),
+    ] {
+        assert!(
+            Replay::parse(&text_with(|t| t.replace(from, to))).is_err(),
+            "{to}"
+        );
+    }
+    let plus = sample()
+        .to_text()
+        .replace("shot 30 00000000", "shot 30 +0000000");
+    assert_eq!(Replay::parse(&plus), Err(ParseError::Aim));
+}
+
+#[test]
 fn a_replay_that_is_too_long_is_refused() {
     assert_eq!(
         Replay::parse(&text_with(|t| t.replace("steps 600", "steps 1000001"))),
         Err(ParseError::TooLong)
+    );
+    assert_eq!(
+        Replay::parse(&text_with(
+            |t| t.replace("steps 600", "steps 99999999999999999999999")
+        )),
+        Err(ParseError::Number)
     );
     let huge = "x".repeat(MAX_FILE_BYTES + 1);
     assert_eq!(Replay::parse(&huge), Err(ParseError::TooLong));

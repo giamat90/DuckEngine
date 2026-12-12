@@ -96,7 +96,7 @@ fn hex(value: f32) -> String {
 }
 
 fn parse_hex_f32(word: &str) -> Result<f32, ParseError> {
-    if word.len() != 8 {
+    if word.len() != 8 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ParseError::Aim);
     }
     u32::from_str_radix(word, 16)
@@ -106,10 +106,23 @@ fn parse_hex_f32(word: &str) -> Result<f32, ParseError> {
 
 fn parse_u64(word: Option<&str>) -> Result<u64, ParseError> {
     let word = word.ok_or(ParseError::Number)?;
-    if word.is_empty() || !word.bytes().all(|b| b.is_ascii_digit()) {
+    let canonical = !word.is_empty()
+        && word.bytes().all(|b| b.is_ascii_digit())
+        && (word == "0" || !word.starts_with('0'));
+    if !canonical {
         return Err(ParseError::Number);
     }
-    word.parse().map_err(|_| ParseError::TooLong)
+    word.parse().map_err(|_| ParseError::Number)
+}
+
+/// The one word after `key` on a line; a line with more or fewer words is refused.
+fn single(line: Option<&str>, key: &str) -> Result<String, ParseError> {
+    let mut words = fields(line, key)?;
+    let word = words.next().ok_or(ParseError::Number)?;
+    if words.next().is_some() {
+        return Err(ParseError::Extra);
+    }
+    Ok(word.to_owned())
 }
 
 /// The words of the line that starts with `key`, after the key; the line must have exactly that
@@ -137,6 +150,14 @@ fn parse_aim(words: &mut std::str::SplitWhitespace<'_>) -> Result<Aim, ParseErro
     } else {
         Err(ParseError::Aim)
     }
+}
+
+/// A hash: exactly sixteen hexadecimal digits.
+fn parse_hash(word: &str) -> Result<u64, ParseError> {
+    if word.len() != 16 || !word.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ParseError::Number);
+    }
+    u64::from_str_radix(word, 16).map_err(|_| ParseError::Number)
 }
 
 /// One `shot` line, whose step may be at most `steps`.
@@ -206,11 +227,11 @@ impl Replay {
         if parse_u64(head.next())? != u64::from(VERSION) || head.next().is_some() {
             return Err(ParseError::Version);
         }
-        let level = parse_u64(fields(lines.next(), "level")?.next())?;
+        let level = parse_u64(Some(&single(lines.next(), "level")?))?;
         if level != u64::from(LEVEL_TOWER) {
             return Err(ParseError::Level);
         }
-        let steps = parse_u64(fields(lines.next(), "steps")?.next())?;
+        let steps = parse_u64(Some(&single(lines.next(), "steps")?))?;
         if steps > MAX_STEPS {
             return Err(ParseError::TooLong);
         }
@@ -221,10 +242,7 @@ impl Replay {
             check_next(&shots, &shot)?;
             shots.push(shot);
         }
-        let hash_word = fields(rest.next(), "hash")?
-            .next()
-            .ok_or(ParseError::Number)?;
-        let hash = u64::from_str_radix(hash_word, 16).map_err(|_| ParseError::Number)?;
+        let hash = parse_hash(&single(rest.next(), "hash")?)?;
         if rest.next().is_some() {
             return Err(ParseError::Extra);
         }
