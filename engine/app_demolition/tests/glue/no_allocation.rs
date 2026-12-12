@@ -64,7 +64,7 @@ fn a_warm_frame_in_the_middle_of_a_collapse_makes_no_allocator_call() -> Result<
 }
 
 #[test]
-fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failure> {
+fn every_frame_of_the_script_with_the_renderer_makes_no_allocator_call() -> Result<(), Failure> {
     use app_demolition::session::{Session, Source};
     use assets::dshd::Program;
     use render::desc::SurfaceDesc;
@@ -83,18 +83,20 @@ fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failur
         (surface, crate::common::VIEW),
         Source::Script,
     )?;
-    // Past the first shot (frame 30) and into its collapse: boxes move, so blocks are written.
-    for _ in 0..60 {
-        session.frame(&mut device, STEP_TICKS)?;
-    }
-    for _ in 0..60 {
-        let (frame, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
-        frame?;
-        assert_eq!(counts.calls(), 0);
+    // The first frame builds the level; from the second on every frame of the script, the three
+    // shots (frames 30, 330 and 630) and their collapses included, makes no allocator call.
+    session.frame(&mut device, STEP_TICKS)?;
+    let mut written = 0;
+    for frame in 1..700 {
+        let (result, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        result?;
+        assert_eq!(counts.calls(), 0, "frame {frame}");
+        written += session.renderer().uploads();
     }
     assert!(
-        session.renderer().uploads() > 0,
-        "the measured frames are not a quiet scene"
+        written > 1000,
+        "the measured frames moved boxes: {written} writes"
     );
+    assert_eq!(session.game().shots_left(), MAX_SHOTS - 3);
     Ok(())
 }

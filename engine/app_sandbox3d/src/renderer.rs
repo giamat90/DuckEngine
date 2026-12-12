@@ -411,8 +411,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Writes the block of `instance` into the buffer of object `index` and queues its draw; an
-    /// instance that has no block is left out.
     /// Writes `block` to the buffer of object `index` unless it already holds exactly that.
     fn write_object(
         &mut self,
@@ -432,6 +430,8 @@ impl Renderer {
         Ok(())
     }
 
+    /// Writes the block of `instance` into the buffer of object `index` and queues its draw; an
+    /// instance that has no block is left out.
     fn queue_one(
         &mut self,
         device: &mut dyn IRenderDevice,
@@ -500,3 +500,6 @@ impl Draw for Target<'_> {
         self.renderer.draw(self.device, scene)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -138,6 +138,11 @@ fn a_reset_gives_the_tower_and_the_shots_back() -> Result<(), Failure> {
     )?;
     assert_eq!(game.shots_left(), MAX_SHOTS);
     assert_eq!(draw.instances.len(), FIXED);
+    assert_eq!(
+        game.aim(),
+        Aim::new(0.0, 0.05, 40.0),
+        "the aim stays as it was"
+    );
     let mut fresh = self::game()?;
     let mut fresh_draw = Recorder::default();
     step(&mut fresh, Requests::default(), &mut fresh_draw)?;

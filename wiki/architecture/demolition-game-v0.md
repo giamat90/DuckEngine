@@ -118,10 +118,10 @@ Play: arrows turn and lift the cannon, Q and E take power off and add it (10 to 
 | Measure | Done when | Null | OpenGL | Vulkan | Verdict |
 |---|---|---|---|---|---|
 | State hash after 900 frames | the same on all three | `a2fa5e12f3fcb51d` | `a2fa5e12f3fcb51d` | `a2fa5e12f3fcb51d` | met |
-| Allocator calls in a warm frame (without and with a shot, in a collapse) | none | 0 | not measured | not measured | met on the game and the Null renderer |
+| Allocator calls per frame | none in a warm frame | 0 in every frame of the 700-frame script (three shots and their collapses) on the game and the renderer | not measured | not measured | met on the Null device, serial solver, calling thread only |
 | Mean CPU frame, 300 boxes | at most 16.7 ms, report only | 2.6 to 3.1 ms | 5.1 to 6.1 ms | 52 to 58 ms | met on OpenGL; **not met on Vulkan** |
 
-The Vulkan figure comes from the Vulkan device waiting on a fence after every buffer write (read in the code, not profiled); the renderer writes one buffer per object. Card 9-152 (Backlog) batches the writes. Not measured: how the picture looks (nobody has looked at it on a screen yet; the floor texture is one stretched checker), whether the dip of section 4 is visible, and the time with the pool solver. Not done: a ball that leaves the floor is not removed, there is no score or text (W5), no sound (W4), no replay (W3).
+The same hash on the three devices shows that the game logic and the physics do not depend on the device (the physics never reads it); it does not show that the three pictures agree, and nobody compared them. The Vulkan figure: a timed run (temporary probe, not kept) split the Vulkan frame into 68 ms for the buffer writes (208 writes a frame on average, about 0.3 ms each), 12 ms for the submit and 1.4 ms for the end of the frame, 86 ms in all on a busier machine; on OpenGL the writes took 1.4 ms of 9 ms. The Vulkan device waits on a fence after every buffer write (read in the code, `upload.rs`), and the renderer writes one buffer per object. Card 9-152 (Backlog) batches the writes. A reset frame allocates (it builds the worlds again), and so do the first frames of a level. Not measured: the pool solver, how the picture looks (nobody has looked at it on a screen yet; the floor texture is one stretched checker), whether the dip of section 4 is visible. Not done: a ball that leaves the floor is not removed, there is no score or text (W5), no sound (W4), no replay (W3).
 
 ## 6. Proposed cards
 

@@ -4,7 +4,7 @@
 
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
-use crate::level::{BOX_DENSITY, HALF, TOWER_BOXES, floor_centre, floor_half, tower};
+use crate::level::{BOX_DENSITY, DEEP, HALF, TOWER_BOXES, WIDE, floor_centre, floor_half, tower};
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
 use app_sandbox3d::orbit::OrbitCamera;
@@ -32,9 +32,12 @@ pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
 /// How fast a ball's spin dies away, per second.
 pub const BALL_SPIN_DAMPING: f32 = 2.0;
+/// Boxes in one level of the tower.
+const BOXES_PER_LEVEL: usize = WIDE as usize * DEEP as usize;
 /// Pairs and manifolds the physics world holds (a collapsing tower needs thousands).
 const CONTACTS: u32 = 8192;
 const SLATE: [f32; 4] = [0.28, 0.35, 0.5, 1.0];
+/// The colour of a box: two tones, level by level, so the levels of the tower can be told apart.
 const BOX_COLOURS: [[f32; 4]; 2] = [[0.9, 0.62, 0.35, 1.0], [0.8, 0.5, 0.3, 1.0]];
 const BALL_COLOUR: [f32; 4] = [0.25, 0.25, 0.3, 1.0];
 /// Where the camera starts: the target, yaw, pitch and distance.
@@ -165,7 +168,8 @@ impl Game {
         Ok(())
     }
 
-    /// One box of the tower; `index` picks its tone, so the levels can be told apart.
+    /// Box number `index` of the tower, at `at`; its level (a layer of [`WIDE`] by [`DEEP`] boxes)
+    /// picks its tone.
     fn add_box(&mut self, index: usize, at: Vec3) -> Result<(), Error> {
         let half = Vec3::splat(HALF);
         let entity = self.world.spawn()?;
@@ -183,13 +187,15 @@ impl Game {
         attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
         renderer.material = Material {
-            colour: BOX_COLOURS[(index / 6) % 2],
+            colour: BOX_COLOURS[(index / BOXES_PER_LEVEL) % BOX_COLOURS.len()],
         };
         self.world.insert(entity, renderer)?;
         Ok(())
     }
 
-    /// Starts the level again.
+    /// Starts the level again: a new world with the tower standing and every shot back. The aim
+    /// and the camera stay as the player left them. It allocates (it builds the worlds anew), as
+    /// the first frames of a level do; a reset is not a warm frame.
     fn restart(&mut self) -> Result<(), Error> {
         self.world = World::new();
         self.physics = build_physics()?;

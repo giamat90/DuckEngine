@@ -7,7 +7,7 @@ use base::math::Vec3;
 
 /// Where the cannon stands (the centre of its muzzle), in metres.
 pub const MUZZLE: Vec3 = Vec3::new(-9.0, 1.5, 0.0);
-/// Yaw limits: a quarter turn each side of straight at the tower, radians.
+/// Yaw limit each side of straight at the tower, radians (about 29 degrees).
 pub const MAX_YAW: f32 = 0.5;
 /// Pitch limits, radians (a little below the horizontal is no use; nearly straight up is a joke).
 pub const MIN_PITCH: f32 = 0.0;
@@ -27,10 +27,10 @@ pub struct Aim {
     power: f32,
 }
 
-/// `value` held between `low` and `high`; a value that is not a number gives `low`.
-fn clamp(value: f32, low: f32, high: f32) -> f32 {
+/// `value` held between `low` and `high`; a value that is not a number gives `fallback`.
+fn clamp(value: f32, low: f32, high: f32, fallback: f32) -> f32 {
     if value.is_nan() {
-        low
+        fallback
     } else {
         value.clamp(low, high)
     }
@@ -44,13 +44,14 @@ impl Default for Aim {
 }
 
 impl Aim {
-    /// An aim, each value held to its limits.
+    /// An aim, each value held to its limits; a value that is not a number becomes straight on
+    /// (yaw) or the lowest pitch or power.
     #[must_use]
     pub fn new(yaw: f32, pitch: f32, power: f32) -> Self {
         Self {
-            yaw: clamp(yaw, -MAX_YAW, MAX_YAW),
-            pitch: clamp(pitch, MIN_PITCH, MAX_PITCH),
-            power: clamp(power, MIN_POWER, MAX_POWER),
+            yaw: clamp(yaw, -MAX_YAW, MAX_YAW, 0.0),
+            pitch: clamp(pitch, MIN_PITCH, MAX_PITCH, MIN_PITCH),
+            power: clamp(power, MIN_POWER, MAX_POWER, MIN_POWER),
         }
     }
 

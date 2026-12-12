@@ -25,6 +25,9 @@ const TITLE_VULKAN: &str = "DuckEngine 9-144: demolition (Vulkan)";
 /// Resources of each kind a Null device holds: one uniform buffer per scene object and the meshes.
 const NULL_POOL: u32 = 512;
 
+/// Milliseconds in a second.
+const MS_PER_SECOND: f64 = 1000.0;
+
 /// The shader asset for a graphics API.
 fn asset_for(vulkan: bool) -> &'static [u8] {
     if vulkan { LIT_SPIRV } else { LIT_GLSL }
@@ -58,7 +61,7 @@ impl Timing {
         if self.frames == 0 {
             0.0
         } else {
-            self.total.as_secs_f64() * 1000.0 / f64::from(self.frames)
+            self.total.as_secs_f64() * MS_PER_SECOND / f64::from(self.frames)
         }
     }
 }

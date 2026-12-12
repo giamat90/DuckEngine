@@ -42,9 +42,9 @@ fn every_value_is_held_to_its_limits() {
 }
 
 #[test]
-fn a_value_that_is_not_a_number_gives_the_lowest_one() {
+fn a_value_that_is_not_a_number_gives_straight_on_or_the_lowest_one() {
     let aim = Aim::new(f32::NAN, f32::NAN, f32::NAN);
-    assert!(close(aim.yaw(), -MAX_YAW));
+    assert!(close(aim.yaw(), 0.0));
     assert!(close(aim.pitch(), MIN_PITCH));
     assert!(close(aim.power(), MIN_POWER));
 }
