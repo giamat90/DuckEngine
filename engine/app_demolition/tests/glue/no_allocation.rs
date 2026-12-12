@@ -1,0 +1,100 @@
+use crate::common::{Failure, Recorder, STEP_TICKS, fire, game};
+use app_demolition::aim::Aim;
+use app_demolition::controls::Requests;
+use app_demolition::game::MAX_SHOTS;
+use base::alloc::{CountingAllocator, count_allocations};
+use std::alloc::System;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator<System> = CountingAllocator::new(System);
+
+struct NoDraw;
+
+impl app_sandbox3d::sandbox::Draw for NoDraw {
+    fn draw(&mut self, _: &render::mesh_scene::MeshScene) -> Result<(), app_sandbox3d::Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_warm_frame_makes_no_allocator_call() -> Result<(), Failure> {
+    let mut game = game()?;
+    let mut draw = Recorder::default();
+    for _ in 0..400 {
+        game.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    }
+    for _ in 0..60 {
+        let (frame, counts) =
+            count_allocations(|| game.frame(Requests::default(), STEP_TICKS, &mut NoDraw));
+        frame?;
+        assert_eq!(counts.calls(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_that_fires_makes_no_allocator_call_once_the_box_is_reserved() -> Result<(), Failure> {
+    let mut game = game()?;
+    let mut draw = Recorder::default();
+    game.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    for n in 0..MAX_SHOTS {
+        let aim = Aim::new(0.0, 0.1, 20.0 + f32::from(u8::try_from(n).unwrap_or(0)));
+        let (frame, counts) = count_allocations(|| game.frame(fire(aim), STEP_TICKS, &mut NoDraw));
+        frame?;
+        assert_eq!(counts.calls(), 0, "shot {n}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_warm_frame_in_the_middle_of_a_collapse_makes_no_allocator_call() -> Result<(), Failure> {
+    let mut game = game()?;
+    let mut draw = Recorder::default();
+    game.frame(fire(Aim::new(0.0, 0.05, 40.0)), STEP_TICKS, &mut draw)?;
+    for _ in 0..30 {
+        game.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    }
+    for _ in 0..60 {
+        let (frame, counts) =
+            count_allocations(|| game.frame(Requests::default(), STEP_TICKS, &mut NoDraw));
+        frame?;
+        assert_eq!(counts.calls(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_warm_frame_with_the_renderer_makes_no_allocator_call() -> Result<(), Failure> {
+    use app_demolition::session::{Session, Source};
+    use assets::dshd::Program;
+    use render::desc::SurfaceDesc;
+    use render::device::IRenderDevice;
+    use render::null::NullDevice;
+    let mut device = NullDevice::with_capacity(512);
+    let surface = device.create_surface(SurfaceDesc {
+        native_token: 1,
+        width: crate::common::VIEW.0,
+        height: crate::common::VIEW.1,
+    })?;
+    let program = Program::parse(app_sandbox3d::renderer::LIT_GLSL)?;
+    let mut session = Session::new(
+        &mut device,
+        &program,
+        (surface, crate::common::VIEW),
+        Source::Script,
+    )?;
+    // Past the first shot (frame 30) and into its collapse: boxes move, so blocks are written.
+    for _ in 0..60 {
+        session.frame(&mut device, STEP_TICKS)?;
+    }
+    for _ in 0..60 {
+        let (frame, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        frame?;
+        assert_eq!(counts.calls(), 0);
+    }
+    assert!(
+        session.renderer().uploads() > 0,
+        "the measured frames are not a quiet scene"
+    );
+    Ok(())
+}

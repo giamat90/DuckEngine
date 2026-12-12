@@ -56,6 +56,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_demolition"
+version = "0.1.0"
+dependencies = [
+ "adapter_render_gl",
+ "adapter_render_vk",
+ "adapter_window_glfw",
+ "app_sandbox3d",
+ "app_sprite_sample",
+ "assets",
+ "base",
+ "ecs",
+ "frame",
+ "input",
+ "jobs",
+ "physics",
+ "platform",
+ "render",
+ "scene",
+ "sync_physics",
+ "sync_render",
+]
+
+[[package]]
 name = "app_mesh_sample"
 version = "0.1.0"
 dependencies = [

@@ -110,7 +110,7 @@ pub fn run_null(frames: u32, model: Option<&Model>) -> Result<Report, RunError> 
 
 /// What a frame does about the size of the framebuffer.
 #[derive(Debug, PartialEq, Eq)]
-enum SizePlan {
+pub enum SizePlan {
     /// A zero side (a minimised window): draw nothing.
     Skip,
     /// The size changed: resize the session first.
@@ -120,7 +120,8 @@ enum SizePlan {
 }
 
 /// Decides what to do with a framebuffer of `size` when the session has `current`.
-fn plan_size(size: (u32, u32), current: (u32, u32)) -> SizePlan {
+#[must_use]
+pub fn plan_size(size: (u32, u32), current: (u32, u32)) -> SizePlan {
     if size.0 == 0 || size.1 == 0 {
         SizePlan::Skip
     } else if size != current {
