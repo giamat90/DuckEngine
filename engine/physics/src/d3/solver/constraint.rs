@@ -217,6 +217,17 @@ impl Ends<'_> {
         self.a.push(point.anchor_a, -impulse);
         self.b.push(point.anchor_b, impulse);
     }
+
+    /// Pushes by `applied` along `normal`, unless `applied` is zero: a point that is not pushed (most
+    /// of the points of a pile that is not moving, card 9-125; in the block solve and the bounce,
+    /// card 9-136) leaves the bodies alone, as the push of an impulse of zero changes nothing but a
+    /// minus zero.
+    #[inline]
+    fn push_along(&mut self, point: &Point, normal: Vec3, applied: f32) {
+        if applied != 0.0 {
+            self.push_apart(point, normal * applied);
+        }
+    }
 }
 
 /// The passes over the constraints of a sub-step that move velocities. A pass changes the velocity
@@ -561,11 +572,7 @@ impl Shape {
         let delta = -point.normal_mass * mass_scale * (approach + bias)
             - impulse_scale * accumulated.normal;
         let applied = accumulated.accumulate(delta);
-        // A point that is not pushed (most of the points of a pile that is not moving, card 9-125)
-        // leaves the bodies alone: the push of an impulse of zero changes nothing but a minus zero.
-        if applied != 0.0 {
-            ends.push_apart(point, self.normal * applied);
-        }
+        ends.push_along(point, self.normal, applied);
     }
 
     /// Bounce: after the last sub-step, a point that approached faster than the threshold and
@@ -598,7 +605,7 @@ impl Shape {
             let speed = self.normal.dot(ends.relative_velocity(point));
             let delta = -point.normal_mass * (speed + self.restitution * point.relative_velocity);
             let applied = accumulated.accumulate(delta);
-            ends.push_apart(point, self.normal * applied);
+            ends.push_along(point, self.normal, applied);
         }
     }
 }
@@ -813,7 +820,7 @@ impl Shape {
             .take(self.count)
         {
             let applied = accumulated.accumulate(*total - accumulated.normal);
-            ends.push_apart(point, self.normal * applied);
+            ends.push_along(point, self.normal, applied);
         }
     }
 }
@@ -964,6 +971,79 @@ mod tests {
         ball.velocity = Vec3::new(3.0, -0.0, -0.0);
         let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
         solve_once(&mut contact, &mut fixed, &mut ball, true);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
+    }
+
+    /// Two contact points a metre apart on the normal through the fixed body, `gap` above it, and a
+    /// ball that falls at `falling` m/s when the points are made (so each point approaches at
+    /// `falling`), then is at rest with minus zeros in every component.
+    fn two_points(
+        gap: f32,
+        restitution: f32,
+        falling: f32,
+    ) -> (Constraint, SolverBody, SolverBody) {
+        let (fixed, mut ball) = bodies();
+        ball.velocity = Vec3::new(0.0, -falling, 0.0);
+        let at = |x: f32| ContactPoint3 {
+            point: Vec3::new(x, 0.0, 0.0),
+            separation: gap,
+        };
+        let manifold = Manifold3::new(Vec3::Y, &[at(-0.5), at(0.5)]);
+        let setup = Setup {
+            bodies: [&fixed, &ball],
+            centres: [Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0)],
+            surface: Surface {
+                friction: 0.0,
+                restitution,
+            },
+            softness: Softness::new(30.0, 10.0, H),
+        };
+        let link = Link {
+            first: handle(0),
+            second: handle(1),
+            a: 0,
+            b: 1,
+        };
+        let contact = Constraint::new(link, &manifold, &setup);
+        (contact, fixed, ball_with_minus_zeros(ball))
+    }
+
+    #[test]
+    fn points_solved_together_that_take_no_normal_impulse_leave_the_bodies_as_they_were_bit_for_bit()
+     {
+        // Card 9-136: as card 9-125 for the points solved one by one, in the block path: a gap of a
+        // metre cannot close within a sub-step at rest, the totals are zero and so is every push (it
+        // would turn a minus zero into a plus zero).
+        let (mut contact, mut fixed, mut ball) = two_points(1.0, 0.0, 0.0);
+        let block = contact.block([&fixed, &ball]);
+        assert!(block.solvable);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        let mut ends = Ends {
+            a: &mut fixed,
+            b: &mut ball,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut contact, &mut ends, &block);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
+    }
+
+    #[test]
+    fn a_bounce_that_changes_nothing_leaves_the_bodies_as_they_were_bit_for_bit() {
+        // Card 9-136: a point that fell at 3 m/s and is already leaving at the bounce speed of
+        // 1.5 m/s (restitution 0.5) is asked for an impulse of zero; it is not pushed (it would turn
+        // a minus zero into a plus zero).
+        let (mut contact, mut fixed, mut ball) = two_points(0.0, 0.5, 3.0);
+        for impulse in &mut contact.impulses {
+            let _ = impulse.accumulate(1.0);
+        }
+        ball.velocity = Vec3::new(-0.0, 1.5, -0.0);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        let mut ends = Ends {
+            a: &mut fixed,
+            b: &mut ball,
+        };
+        contact.restitute(&mut ends, &sweep(true));
         assert_eq!(bits(ball.velocity), velocity);
         assert_eq!(bits(ball.spin), spin);
     }
