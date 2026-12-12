@@ -154,12 +154,15 @@ pub struct Report {
 pub enum SoundReport {
     /// No sound was asked for (`--no-sound`).
     Off,
-    /// A sound was asked for and there is no sound device.
-    NoDevice,
+    /// A sound was asked for and the device could not be used (there is none, or it would not
+    /// open or start); the game ran without.
+    Unavailable,
     /// Mixed in the program, no device: the loudest sample of the run.
     Mixed {
         /// Loudest sample, 0 to 1.
         peak: f32,
+        /// Impacts the engine refused (no free voice, a full queue): lost, not retried.
+        refused: u32,
     },
     /// Played on the device: what it counted.
     Device {
@@ -167,6 +170,8 @@ pub enum SoundReport {
         callbacks: u64,
         /// Underruns the adapter saw.
         underruns: u64,
+        /// Impacts the engine refused (no free voice, a full queue): lost, not retried.
+        refused: u32,
     },
 }
 
@@ -174,14 +179,20 @@ impl fmt::Display for SoundReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Off => f.write_str("sound off"),
-            Self::NoDevice => f.write_str("sound off: no sound device"),
-            Self::Mixed { peak } => write!(f, "sound mixed, loudest sample {peak:.3}"),
+            Self::Unavailable => f.write_str("sound off: no usable sound device"),
+            Self::Mixed { peak, refused } => {
+                write!(
+                    f,
+                    "sound mixed, loudest sample {peak:.3}, {refused} refused"
+                )
+            }
             Self::Device {
                 callbacks,
                 underruns,
+                refused,
             } => write!(
                 f,
-                "sound on the device, {callbacks} callbacks, {underruns} underruns"
+                "sound on the device, {callbacks} callbacks, {underruns} underruns, {refused} refused"
             ),
         }
     }

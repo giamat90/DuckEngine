@@ -47,10 +47,11 @@ pub enum SetupError {
 }
 
 impl SetupError {
-    /// True when there is no sound device at all.
+    /// True when the trouble is the device: there is none, or it cannot be opened or started.
+    /// The game can go on without sound then.
     #[must_use]
-    pub fn is_no_device(&self) -> bool {
-        matches!(self, Self::Device(AudioError::NoDevice))
+    pub fn is_device_error(&self) -> bool {
+        matches!(self, Self::Device(_))
     }
 }
 
@@ -205,7 +206,7 @@ impl GameAudio {
 /// device then calls the mixer on its thread; the caller stops it when the game ends.
 ///
 /// # Errors
-/// [`SetupError`]; [`SetupError::is_no_device`] when there is no sound device.
+/// [`SetupError`]; [`SetupError::is_device_error`] when the device is the trouble.
 pub fn start_on(device: &mut dyn IAudioDevice) -> Result<GameAudio, SetupError> {
     let format = device
         .open(StreamRequest::native_stereo())

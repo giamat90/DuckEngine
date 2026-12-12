@@ -117,10 +117,11 @@ fn a_device_calls_the_mixer_and_the_hit_is_in_what_it_renders()
 }
 
 #[test]
-fn a_device_that_is_not_there_is_told_apart_from_one_that_failed() {
-    assert!(SetupError::Device(AudioError::NoDevice).is_no_device());
-    assert!(!SetupError::Device(AudioError::DeviceLost).is_no_device());
-    assert!(!SetupError::Engine(EngineError::QueueFull).is_no_device());
+fn trouble_with_the_device_is_told_apart_from_trouble_with_the_engine() {
+    assert!(SetupError::Device(AudioError::NoDevice).is_device_error());
+    assert!(SetupError::Device(AudioError::DeviceLost).is_device_error());
+    assert!(!SetupError::Engine(EngineError::QueueFull).is_device_error());
+    assert!(!SetupError::Sound(SoundError::PartialFrame).is_device_error());
     for error in [
         SetupError::Device(AudioError::NoDevice),
         SetupError::Engine(EngineError::QueueFull),
@@ -166,4 +167,11 @@ fn the_loudest_frame_the_game_can_play_does_not_clip() -> Result<(), SetupError>
     }
     assert!(audio.peak() > 0.5, "and it is loud: {}", audio.peak());
     Ok(())
+}
+
+#[test]
+fn the_threshold_of_a_hit_is_well_above_what_gravity_does_in_one_step() {
+    // Gravity alone changes the velocity of a falling body by g * dt every step.
+    let gravity_step = 9.81 * app_sandbox3d::sandbox::DT;
+    assert!(IMPACT_JOLT > gravity_step * 10.0, "{gravity_step}");
 }

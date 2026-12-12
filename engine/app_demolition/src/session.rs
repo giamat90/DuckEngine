@@ -32,6 +32,8 @@ pub struct Session {
     player: Option<Player>,
     /// The sound of the game, when there is any.
     audio: Option<GameAudio>,
+    /// Impacts the sound engine refused so far.
+    refused: u32,
     frames: u32,
 }
 
@@ -55,6 +57,7 @@ impl Session {
             source,
             player: None,
             audio: None,
+            refused: 0,
             frames: 0,
         })
     }
@@ -68,6 +71,12 @@ impl Session {
     #[must_use]
     pub fn audio(&self) -> Option<&GameAudio> {
         self.audio.as_ref()
+    }
+
+    /// Impacts the sound engine refused so far (no free voice, a full queue).
+    #[must_use]
+    pub fn refused(&self) -> u32 {
+        self.refused
     }
 
     /// Starts playing `replay` on a game at its start: from now on the replay decides every
@@ -165,7 +174,8 @@ impl Session {
         self.controls.begin_frame();
         self.frames += 1;
         let report = self.run(device, requests, ticks)?;
-        self.play_sound();
+        let played = self.play_sound();
+        self.refused = self.refused.saturating_add(played.failed);
         Ok(report)
     }
 

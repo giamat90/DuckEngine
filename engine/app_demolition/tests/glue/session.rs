@@ -186,5 +186,6 @@ fn the_sound_does_not_change_the_game() -> Result<(), Failure> {
         "the run was loud"
     );
     assert!(without.audio().is_none());
+    assert_eq!(with_sound.refused(), 0, "no hit of the script was refused");
     Ok(())
 }

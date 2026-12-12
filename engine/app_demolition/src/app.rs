@@ -155,7 +155,11 @@ fn open_sound() -> Result<(GameAudio, MiniaudioDevice), SetupError> {
 
 /// Stops the sound device, if there is one, and says what it counted; `unheard` when there is
 /// none.
-fn finish_sound(device: Option<&mut MiniaudioDevice>, unheard: SoundReport) -> SoundReport {
+fn finish_sound(
+    device: Option<&mut MiniaudioDevice>,
+    unheard: SoundReport,
+    refused: u32,
+) -> SoundReport {
     let Some(device) = device else {
         return unheard;
     };
@@ -164,6 +168,7 @@ fn finish_sound(device: Option<&mut MiniaudioDevice>, unheard: SoundReport) -> S
     SoundReport::Device {
         callbacks: status.callbacks,
         underruns: status.underruns,
+        refused,
     }
 }
 
@@ -225,6 +230,7 @@ pub fn run_null(frames: Option<u32>, job: &Job) -> Result<Report, RunError> {
         .audio()
         .map_or(SoundReport::Off, |audio| SoundReport::Mixed {
             peak: audio.peak(),
+            refused: session.refused(),
         });
     report(drawn, &session, &timing, (job, sound))
 }
@@ -283,7 +289,7 @@ fn run_window<D: Backend>(
                 session.set_audio(audio);
                 device = Some(opened);
             }
-            Err(error) if error.is_no_device() => unheard = SoundReport::NoDevice,
+            Err(error) if error.is_device_error() => unheard = SoundReport::Unavailable,
             Err(error) => return Err(sound_failed(error)),
         }
     }
@@ -302,9 +308,10 @@ fn run_window<D: Backend>(
         }
         std::thread::sleep(FRAME);
         Ok(step)
-    })?;
-    let sound = finish_sound(device.as_mut(), unheard);
-    report(drawn, &session, &timing, (job, sound))
+    });
+    // The device is stopped whether the run ended well or not.
+    let sound = finish_sound(device.as_mut(), unheard, session.refused());
+    report(drawn?, &session, &timing, (job, sound))
 }
 
 /// Runs what the command line asked for.
