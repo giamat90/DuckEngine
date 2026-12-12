@@ -184,7 +184,7 @@ fn shots_out_of_order_or_after_the_end_are_refused() {
 
 #[test]
 fn more_shots_than_a_level_has_are_refused() {
-    let shots = (0..=MAX_SHOTS)
+    let shots = (0..=crate::game::MAX_SHOTS)
         .map(|n| Shot {
             step: u64::from(n),
             aim: Aim::default(),
@@ -353,4 +353,48 @@ fn the_verdict_compares_the_hash_and_the_steps() {
     assert!(ok.to_string().contains("ok"));
     let bad = Player::new(replay.clone()).verdict(600, replay.hash ^ 1);
     assert!(bad.to_string().contains("differs"));
+}
+
+#[test]
+fn every_level_there_is_can_be_replayed_and_the_next_one_cannot() {
+    for level in 0..u32::try_from(LEVELS.len()).unwrap_or(0) {
+        let one = Replay { level, ..sample() };
+        assert_eq!(Replay::parse(&one.to_text()), Ok(one));
+    }
+    let none = Replay {
+        level: u32::try_from(LEVELS.len()).unwrap_or(u32::MAX),
+        ..sample()
+    };
+    assert_eq!(Replay::parse(&none.to_text()), Err(ParseError::Level));
+}
+
+#[test]
+fn a_level_with_fewer_shots_refuses_more_than_it_has() {
+    let level = 1;
+    let most = usize::try_from(LEVELS[level].shots).unwrap_or(0);
+    assert!(most < usize::try_from(crate::game::MAX_SHOTS).unwrap_or(0));
+    let shots = |count: usize| {
+        (0..count)
+            .map(|n| Shot {
+                step: u64::try_from(n).unwrap_or(0),
+                aim: Aim::default(),
+            })
+            .collect()
+    };
+    let level = u32::try_from(level).unwrap_or(0);
+    let fits = Replay {
+        level,
+        shots: shots(most),
+        ..sample()
+    };
+    assert_eq!(Replay::parse(&fits.to_text()), Ok(fits));
+    let over = Replay {
+        level,
+        shots: shots(most + 1),
+        ..sample()
+    };
+    assert_eq!(
+        Replay::parse(&over.to_text()),
+        Err(ParseError::TooManyShots)
+    );
 }

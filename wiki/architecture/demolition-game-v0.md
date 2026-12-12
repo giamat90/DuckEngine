@@ -179,6 +179,26 @@ flowchart LR
 
 Results (this laptop): the scripted game ends on the same hash on Null, OpenGL and Vulkan (`a2fa5e12f3fcb51d`); no allocator call in any script frame with the renderer, the sound and the text on (Null device); a CPU rasteriser in the tests projects the text quads through the overlay camera and compares the cells with the font (not mirrored, not upside down, in the top left corner, at least 30 pixels high at 720p). The mean CPU frame is unchanged (OpenGL 14.6 ms, Vulkan 60 ms, which is card 9-152). **Not done: nobody has looked at the picture.** The tests prove the geometry and the numbers, and the window runs on OpenGL and Vulkan ran to the end, but whether the text is readable on a real screen (size, colour over the sky and the tower) is for the owner to judge. Not covered: characters other than the ones listed are left out (no lower case); no font file, no menus, no text over the width of 20 characters (that is the general text layer, an option left for later); the glyph meshes are 1 to 20 squares each and the screen holds at most 120 instances.
 
+### 5e. What W6 built (card 9-146)
+
+The game has three levels, played in turn: TOWER (the old one: 6 by 5 by 10 boxes, 8 shots, 270 of 300 boxes must be down), WALL (2 by 14 by 8, 6 shots, 210 of 224) and BUNKER (6 by 8 by 6, 7 shots, 260 of 288). A box counts as down when it has moved at least one box edge (0.5 m) from where it started (section 5d). The numbers were chosen by measurement, not by guess: a first try (a tall thin pillar, targets at 60 percent) fell to one shot, because one full-power ball knocks down 242 of the 300 boxes of the tower and all of the pillar. The targets now sit where a good player needs about three or four shots (the recorded wins use 4, 3 and 3).
+
+The game is **won** the moment the target is down, and **lost** when no shot is left and the last one was fired 300 physics steps (5 s) ago, time for the boxes it hit to fall, and the target is still not down. Once decided it stays so, the count stops, and the cannon refuses to fire, until the level is started again (R, the same level) or, after a win, N goes on to the next level (the last level has no next). The text says what to do: `LEVEL 1 TOWER / SHOTS 8/8 / DOWN 0/270` while playing, `LEVEL 1 WON / N NEXT LEVEL / DOWN 271/270` after a win (`ALL LEVELS DONE` on the last), `LEVEL 1 LOST / R TRY AGAIN` after a loss. A new level builds a new world and puts the camera on its tower, like a reset; that allocates, a frame of play does not. The judging only reads the physics world and the count of shots, so the physics hash does not change: the scripted game of 900 frames on level 1 still ends on `a2fa5e12f3fcb51d` on Null, OpenGL and Vulkan.
+
+A replay carries the number of its level (the file format is unchanged, the field was there since W3): playing it selects that level, and the parser refuses a level there is not and more shots than that level has. The report of a run gains a line, for example `level 2 WALL: won, 211/210 boxes down`. The recorded games are in `engine/app_demolition/replays/`: `levelN-win.txt` and `levelN-lose.txt` for N = 1 to 3, made with the real game (a search for aims at full power, then the shots recorded as a player would fire them); `--replay` plays any of them in a window, which is the way to see level 2 and 3 without winning the ones before. The losing games fire every ball sideways at power 10 and knock down nothing.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Playing: level starts
+    Playing --> Won: boxes down >= target
+    Playing --> Lost: no shot left, 300 steps after the last, target not reached
+    Won --> Playing: N (next level) or R (same level)
+    Lost --> Playing: R (same level)
+    Won --> Won: last level, N does nothing
+```
+
+Results (this laptop): `cargo test --release -p app_demolition` plays every recorded win and loss back through the game (winning, losing, the number of shots, time for the last ball, the same hash twice; the stored hash is compared only on Windows x86-64, where it was recorded) and the three replay files also end on their recorded hash in windows on OpenGL and Vulkan. **Limits:** a recorded win reaches its target exactly (270 of 270 on level 1, 260 of 260 on level 3, 211 of 210 on level 2), so a change in the physics that moves one box changes the outcome of the recorded game and the test fails, which is the point of recording, but it means the targets are not a margin of safety; nobody has played the levels by hand, so whether they are fun, fair or too easy for a human aiming with the keys is not known (the search used the best aim of a grid, and a human is not as exact). No `--level` flag; no menu; no saved progress; the camera of a level is set by hand, not tuned by looking.
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -190,7 +210,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | W3 | Record and replay a game (card 9-145, built: section 5b) | a replay ends with the same state hash as the game | 2 |
 | W4 | Impact sounds on the speakers (card 9-19, built: section 5c) | a hit is heard in the game | 2 |
 | W5 | Text on screen: shots left and score (card 9-20, built: section 5d) | both are readable | 2 |
-| W6 | Three levels, scoring, win and lose | the three levels can be finished | 1 |
+| W6 | Three levels, scoring, win and lose (card 9-146, built: section 5e) | each level has a recorded winning and losing replay that a test plays back | 1 |
 | W7 | Wrecking ball on a chain or rod | a level that uses it passes the section 4 measures | 2 |
 
 Not in version 0: shadows, dust particles, gamepad, menus, a level editor, a game starter shared with other games (card 9-18).

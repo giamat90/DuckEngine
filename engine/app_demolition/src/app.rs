@@ -2,7 +2,7 @@
 //! Vulkan. As in the sandbox, everything that decides what happens is in [`crate::session`]; this
 //! file only owns the window, the clock and the device.
 
-use crate::cli::{Args, Report, RunError, SoundReport, SoundSetting};
+use crate::cli::{Args, Report, RunError, SoundReport, SoundSetting, Standing};
 use crate::replay::{MAX_FILE_BYTES, Replay};
 use crate::session::{Session, Source};
 use crate::sound::{GameAudio, SetupError, start_on};
@@ -75,7 +75,7 @@ impl Job {
     fn session(&self, session: Result<Session, app_sandbox3d::Error>) -> Result<Session, RunError> {
         let mut session = session.map_err(failed)?;
         if let Some(replay) = &self.replay {
-            session.start_replay(replay.clone());
+            session.start_replay(replay.clone()).map_err(failed)?;
         }
         Ok(session)
     }
@@ -189,6 +189,12 @@ fn report(
         mean_cpu_ms: timing.mean_ms(),
         verdict: session.verdict(),
         sound,
+        standing: Standing {
+            level: session.game().level_number(),
+            name: session.game().level().name,
+            result: session.game().outcome(),
+            down: (session.game().down(), session.game().level().target),
+        },
     })
 }
 
