@@ -13,11 +13,11 @@ use app_sandbox3d::sandbox::DT;
 use base::math::Vec3;
 use physics::d3::STANDARD_GRAVITY;
 
-/// Physics steps between two dots of the path: a tenth of a second.
-pub const STEPS_PER_DOT: usize = 6;
-/// Dots at most: 4.8 s of flight.
-pub const DOTS: usize = 48;
-/// Instances the guide adds to the scene at most: the dots and the marker.
+/// Physics steps between two dots of the path: dense, so the dots read as the path itself.
+pub const STEPS_PER_DOT: usize = 2;
+/// Dots at most: 4 s of flight.
+pub const DOTS: usize = 120;
+/// Instances the guide adds to the scene at most: the dots and a last one where the ball touches.
 pub const INSTANCES: usize = DOTS + 1;
 /// Steps worked out at most: 6 s of flight, more than any shot takes to land.
 const MAX_STEPS: usize = 360;

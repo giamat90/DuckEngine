@@ -38,11 +38,9 @@ pub const MAX_SHOTS: u32 = 8;
 pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
 /// Instances the scene holds at most: those of the world and those of the aim guide.
 pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES;
-/// Radius of a dot of the aim guide and of its marker, metres.
-const DOT_RADIUS: f32 = 0.14;
-const MARKER_RADIUS: f32 = 0.45;
+/// Radius of a dot of the aim guide, metres, and its colour.
+const DOT_RADIUS: f32 = 0.09;
 const DOT_COLOUR: [f32; 4] = [1.0, 0.95, 0.4, 1.0];
-const MARKER_COLOUR: [f32; 4] = [1.0, 0.2, 0.15, 1.0];
 /// Radius of a ball, metres, and its density (five times a box).
 pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
@@ -357,8 +355,8 @@ impl Game {
         Ok(())
     }
 
-    /// Puts the aim guide in the scene while a shot can be fired: a dot every tenth of a second
-    /// of flight and a marker where the ball first touches. They are drawn, nothing more: no body,
+    /// Puts the aim guide in the scene while a shot can be fired: a dot every two physics steps of
+    /// flight, the last where the ball first touches. They are drawn, nothing more: no body,
     /// no entity, so the physics does not know them.
     fn add_guide(&mut self) {
         self.guide = if self.outcome == Outcome::Playing && self.shots_left() > 0 {
@@ -366,22 +364,14 @@ impl Game {
         } else {
             Guide::empty()
         };
-        let dots = self
-            .guide
-            .dots()
-            .iter()
-            .map(|at| (*at, DOT_RADIUS, DOT_COLOUR));
-        let marker = self
-            .guide
-            .hit()
-            .map(|at| (at, MARKER_RADIUS, MARKER_COLOUR));
-        for (at, radius, colour) in dots.chain(marker) {
-            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(radius));
-            // The scene has room for every dot and the marker; one that does not fit is not drawn.
+        let landing = self.guide.hit();
+        for at in self.guide.dots().iter().copied().chain(landing) {
+            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(DOT_RADIUS));
+            // The scene has room for every dot and the last one; one that does not fit is not drawn.
             let _ = self.scene.push(MeshInstance {
                 mesh: MeshRef(SPHERE),
                 model,
-                material: Material { colour },
+                material: Material { colour: DOT_COLOUR },
                 texture: self.texture,
             });
         }

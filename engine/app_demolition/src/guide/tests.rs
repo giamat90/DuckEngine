@@ -64,8 +64,8 @@ fn the_dots_follow_the_path_from_the_muzzle_and_stop_before_the_hit() {
     assert!(dots.len() >= 2 && dots.len() <= DOTS, "{}", dots.len());
     let first = dots[0];
     let step = (first - MUZZLE).length();
-    // 0.1 s at 25 m/s is 2.5 m, a little less than that along the path.
-    assert!(step > 1.5 && step < 3.0, "{step}");
+    // Two steps at 25 m/s is 0.83 m, a little less than that along the path.
+    assert!(step > 0.5 && step < 1.0, "{step}");
     let hit = guide.hit().unwrap_or(Vec3::ZERO);
     for dot in dots {
         assert!(

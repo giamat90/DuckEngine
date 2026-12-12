@@ -201,21 +201,19 @@ Results (this laptop): `cargo test --release -p app_demolition` plays every reco
 
 ### 5f. What card 9-156 built: the aim guide
 
-The cannon cannot be seen, so the player could not tell where a ball would go without spending one. While a shot can be fired (the level is being played and a shot is left) the game now draws the path of the next ball: a small yellow dot every tenth of a second of flight, up to 4.8 s, and a red ball where it first touches the floor or the tower. It follows the aim keys at once and goes when the shots are used up or the level is decided.
+The cannon cannot be seen, so the player could not tell where a ball would go without spending one. While a shot can be fired (the level is being played and a shot is left) the game now draws the path of the next ball as a dense row of small yellow dots, one every two physics steps (30 a second) up to 4 s, the last on the spot where the ball first touches the floor or the tower. A first version also had a red marker; on a screenshot it was too much and the owner asked for denser dots only. The dots follow the aim keys at once and go when the shots are used up or the level is decided.
 
-The path is worked out with the same arithmetic as the physics: from the muzzle with the velocity of the aim, gravity first and then the move, 1/60 s a step, no air drag (a ball has none). Every step is looked at in 16 points, so a ball that would clip the top corner of the tower is not missed, and the first touching point is found by halving. It checks the floor and the box the standing tower fills, widened by the radius of the ball. The dots and the marker are put into the scene as plain drawn spheres: no entity and no body, so the physics does not know them and the scripted game still ends on `a2fa5e12f3fcb51d`.
+The path is worked out with the same arithmetic as the physics: from the muzzle with the velocity of the aim, gravity first and then the move, 1/60 s a step, no air drag (a ball has none). Every step is looked at in 16 points, so a ball that would clip the top corner of the tower is not missed, and the first touching point is found by halving. It checks the floor and the box the standing tower fills, widened by the radius of the ball. The dots are put into the scene as plain drawn spheres: no entity and no body, so the physics does not know them and the scripted game still ends on `a2fa5e12f3fcb51d`.
 
 ```mermaid
 flowchart LR
     AIM["aim: yaw, pitch, power"] --> PRED["predict: steps of the physics, looked at 16 times each"]
     LV["level: size of the tower"] --> PRED
-    PRED -->|"dots every 0.1 s"| SC["scene: small spheres"]
-    PRED -->|"first touch"| MK["scene: red marker"]
+    PRED -->|"a dot every 2 steps, the last at the first touch"| SC["scene: small spheres"]
     SC --> RN["renderer"]
-    MK --> RN
 ```
 
-Tests: the dots are compared with the real ball, fired in the real game, step by step, and are within 1 cm of it; the marker is within 0.8 m along the flight, 0.5 m up and 0.3 m across of the place the real ball is when its first hit is heard (that step is the one after the touch); a straight shot hits the front face, a weak one the floor, a turned cannon moves the hit to the matching side. **Limits:** it assumes the tower stands as it began, so with a half fallen tower the marker says where the ball would meet the tower as it was, not the boxes that are left; the corners of the box are squared, so a graze of an edge is marked a little early; and nobody has seen the dots and the marker on a screen (their size and colour are guessed).
+Tests: the dots are compared with the real ball, fired in the real game, step by step, and are within 1 cm of it; the last dot is within 0.8 m along the flight, 0.5 m up and 0.3 m across of the place the real ball is when its first hit is heard (that step is the one after the touch); a straight shot hits the front face, a weak one the floor, a turned cannon moves the hit to the matching side. **Limits:** it assumes the tower stands as it began, so with a half fallen tower the last dot says where the ball would meet the tower as it was, not the boxes that are left; the corners of the box are squared, so a graze of an edge is marked a little early; and on a screenshot (OpenGL, level 1) the dots read as the path, ending on the tower face when aimed at it and passing beside it when the cannon is turned; Vulkan was not looked at.
 
 ## 6. Proposed cards
 
