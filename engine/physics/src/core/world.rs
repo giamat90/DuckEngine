@@ -403,8 +403,8 @@ fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
 enum Follow {
     /// Not followed.
     No,
-    /// Dynamic, its way and its [`swing`] together farther than [`Dim::follow_limit`] (card 9-71: a
-    /// body whose corners move fast by turning is followed too), and its way not farther than
+    /// Dynamic, [`is_far`] (card 9-71: a body whose corners move fast by turning is followed too;
+    /// card 9-128: a straight way counts from a shorter distance), and its way not farther than
     /// [`Dim::follow_cap`] (card 9-59).
     Fast,
     /// Dynamic and below the limit, but its [`swing`] farther than its own thinnest size (card
@@ -415,13 +415,19 @@ enum Follow {
     Turning(f32),
 }
 
+/// True when a way of `length`, with `swung` more by turning, is far enough for the time of impact:
+/// the two together past [`Dim::follow_limit`], or the way alone past [`Dim::follow_way_limit`].
+fn is_far<D: Dim>(length: f32, swung: f32) -> bool {
+    length + swung > D::follow_limit() || length > D::follow_way_limit()
+}
+
 fn follow_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> Follow {
     if ended.kind() != BodyKind::Dynamic {
         return Follow::No;
     }
     let length = way_length(begun, ended);
     let swung = swing(begun, ended);
-    if length + swung > D::follow_limit() {
+    if is_far::<D>(length, swung) {
         return if length <= D::follow_cap() {
             Follow::Fast
         } else {
@@ -534,7 +540,7 @@ const RULED_OUT_SHARE: f32 = 0.5;
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
 /// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
 /// from where both began, so two bodies that cross meet; in the first round of the step only when
-/// they close more than [`Dim::follow_limit`] (bodies that move together are left to their
+/// they close far enough ([`is_far`]; bodies that move together are left to their
 /// contacts), in a later round only when the rounds before left them inside each other deeper than
 /// the speculative margin and they were not where their search begins (card 9-67). The caller has
 /// found that their paths overlap ([`travel_fraction`], card 9-78).
@@ -560,7 +566,7 @@ fn impact_with<D: Dim>(
     // fast pair one of which they held back, unless it ends in touch: the shorter path of a body
     // held back can lie across the way of another, which then passes through it and ends beyond
     // it, inside nothing (a row of bodies passed through itself).
-    let fast = length + swings > D::follow_limit();
+    let fast = is_far::<D>(length, swings);
     // A slower pair (card 9-72) is searched too when it begins the step apart, beyond the margin,
     // and its way can close the gap: its contact was made from the speeds at the start of the
     // step, and a hit earlier in the step can make it close faster (a row passed through itself
@@ -1930,7 +1936,7 @@ impl<D: Dim> World<D> {
         self.boxes_stale = false;
     }
 
-    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`] or
+    /// Holds back every body of the step's copies that moved far enough ([`is_far`]) or
     /// turned a point farther than its own thinnest size into a shape thinner than that ([`Follow`],
     /// [`is_searched`], card 9-74), and every body such a body meets, to where they first meet
     /// (cards 9-59, 9-61); each keeps the rest of its velocity, and the two are parted along the
@@ -2102,7 +2108,9 @@ impl<D: Dim> World<D> {
     }
 
     /// The push of [`Self::part`] on the copy in `index` and what it met, where they now are, at the
-    /// middle of the points of their contact within `reach`.
+    /// middle of the points of their contact within `reach`. A pair that began the step in touch,
+    /// whose contact point does not close (the two turn) but whose centres do, is pushed apart by the
+    /// closing of the centres (card 9-133).
     fn push_apart(&mut self, (index, other): (usize, usize), normal: D::Vec, reach: f32) {
         let (Some(Some(first)), Some(Some(second))) =
             (self.scratch.get(index), self.scratch.get(other))
@@ -2120,9 +2128,12 @@ impl<D: Dim> World<D> {
         // Two bodies of one group that meet are parted as single bodies.
         let apart = self.group.get(index) != self.group.get(other);
         let (group1, group2) = (self.grouped(index, apart), self.grouped(other, apart));
-        let first = self.side(first, group1, levers.map(|(lever, _)| lever));
-        let second = self.side(second, group2, levers.map(|(_, lever)| lever));
-        let Some(push) = parting_push(&first, &second, normal, self.restitution_threshold) else {
+        let Some((push, [first, second])) = self.parting_of(
+            (index, other),
+            [first, second],
+            [group1, group2],
+            (levers, normal),
+        ) else {
             return;
         };
         let (turn_first, turn_second) = (first.lever, second.lever);
@@ -2131,6 +2142,53 @@ impl<D: Dim> World<D> {
         if let (Some(point), None, None) = (point, group1, group2) {
             let most = friction * push;
             self.brake((index, group1), (other, group2), (point, normal, most));
+        }
+    }
+
+    /// The push that parts the copies in `index` and `other` (`bodies`, in `groups`) along `normal`,
+    /// and the two sides it acts on. Card 9-133: where the contact point of a pair that began the
+    /// step in touch parts (the two turn) but their centres close, the pair is parted by the closing
+    /// of the centres, without a turn; else it would stay held every step with its speeds unchanged.
+    fn parting_of<'a>(
+        &self,
+        (index, other): (usize, usize),
+        bodies: [&'a Body<D>; 2],
+        groups: [Option<usize>; 2],
+        (levers, normal): (Levers<D>, D::Vec),
+    ) -> Option<(f32, [Side<'a, D>; 2])> {
+        let threshold = self.restitution_threshold;
+        let sides = [
+            self.side(bodies[0], groups[0], levers.map(|(lever, _)| lever)),
+            self.side(bodies[1], groups[1], levers.map(|(_, lever)| lever)),
+        ];
+        if let Some(push) = parting_push(&sides[0], &sides[1], normal, threshold) {
+            return Some((push, sides));
+        }
+        if levers.is_none() || !self.began_in_touch(index, other) {
+            return None;
+        }
+        let plain = [
+            self.side(bodies[0], groups[0], None),
+            self.side(bodies[1], groups[1], None),
+        ];
+        let push = parting_push(&plain[0], &plain[1], normal, threshold)?;
+        Some((push, plain))
+    }
+
+    /// Whether the bodies in slots `index` and `other` began the step in touch: inside each other
+    /// or within the speculative margin (card 9-133). Such a pair is a contact, not a hit: its
+    /// contact is as the step began.
+    fn began_in_touch(&self, index: usize, other: usize) -> bool {
+        let placed = |slot: usize| {
+            self.slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|slot| slot.body.placed())
+        };
+        let margin = self.speculative_margin;
+        match (placed(index), placed(other)) {
+            (Some(first), Some(second)) => D::gap_between(&first, &second, margin).is_some(),
+            _ => false,
         }
     }
 
@@ -2422,6 +2480,23 @@ mod tests {
 
     const DT: f32 = 1.0 / 60.0;
     const G: f32 = -9.8;
+
+    #[test]
+    fn a_dimension_without_limits_never_counts_a_way_as_far() {
+        assert!(!is_far::<D2>(1.0e6, 1.0e6));
+    }
+
+    #[test]
+    fn a_way_is_far_past_half_a_metre_alone_or_past_a_metre_with_its_turn() {
+        use crate::d3::D3;
+        assert!(!is_far::<D3>(0.5, 0.0), "half a metre is not far");
+        assert!(is_far::<D3>(0.5001, 0.0), "past half a metre is far");
+        assert!(!is_far::<D3>(0.5, 0.5), "a metre with the turn is not far");
+        assert!(
+            is_far::<D3>(0.3, 0.7001),
+            "past a metre with the turn is far"
+        );
+    }
 
     fn world(max_bodies: u32, gravity: Vec2) -> World2 {
         match World::new(WorldConfig {

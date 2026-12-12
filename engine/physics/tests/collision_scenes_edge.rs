@@ -374,8 +374,10 @@ fn destroying_the_fast_first_body_does_not_cure_the_refusal() -> Result<(), Phys
 /// not counted. Card 9-77 made the test of the overlap use the exact shapes: two balls overlap when their centres
 /// come closer than one metre; two cubes when no axis of the separating-axis test parts them at
 /// one of [`SAMPLES`] poses along the step (card 9-72 took one metre for both, which misses cubes
-/// that touch corner first with their centres up to 1.73 m apart). The cubes are sampled, so an
-/// overlap shorter than a step over [`SAMPLES`] can be missed.
+/// that touch corner first with their centres up to 1.73 m apart). Card 9-129: an overlap counts
+/// from [`PASS_DEPTH`] deep (a pair that rests 12 mm into each other after tumbling beside its
+/// neighbour is a contact). The cubes are sampled, so an overlap shorter than a step over
+/// [`SAMPLES`] can be missed.
 fn passes_through(row: Row) -> Result<(Option<usize>, bool), PhysicsError> {
     let mut world = row3(row)?;
     let mut before = poses(&world);
@@ -407,14 +409,21 @@ fn poses(world: &d3::World) -> Vec<(Vec3, Quat)> {
 /// Poses of a step at which two cubes are tested for overlap.
 const SAMPLES: u16 = 400;
 
+/// How deep two bodies of `form` must overlap, in metres, to count as one that went through the
+/// other (card 9-129, a twentieth of the side): the pair 3-4 of the row of eight at 450 m/s and
+/// 0.98 m swaps its order along x by tumbling beside its neighbour and rests 12 mm into it, which
+/// is a contact, not a pass-through (card 9-121); the pairs that the sweep of card 9-129 flags overlap by 0.13 m and
+/// more.
+const PASS_DEPTH: f32 = 0.05;
+
 /// Whether two bodies of `form` that moved from the first to the second pose of `a` and of `b` in
-/// the same time overlapped on the way.
+/// the same time overlapped on the way by more than [`PASS_DEPTH`].
 fn overlapped(form: Form, a: [(Vec3, Quat); 2], b: [(Vec3, Quat); 2]) -> bool {
     match form {
-        Form::Round => closest(a[0].0, a[1].0, b[0].0, b[1].0) < 1.0,
+        Form::Round => 1.0 - closest(a[0].0, a[1].0, b[0].0, b[1].0) > PASS_DEPTH,
         Form::Boxy => (0..=SAMPLES).any(|sample| {
             let t = f32::from(sample) / f32::from(SAMPLES);
-            cubes_overlap(between(a, t), between(b, t))
+            overlap_depth(between(a, t), between(b, t)) > PASS_DEPTH
         }),
     }
 }
@@ -426,9 +435,10 @@ fn between(pose: [(Vec3, Quat); 2], t: f32) -> (Vec3, Quat) {
     (from + (to - from) * t, turn)
 }
 
-/// Whether two unit cubes at these poses overlap: no axis of the separating-axis test (the three
-/// face normals of each and the nine cross products) parts them.
-fn cubes_overlap(a: (Vec3, Quat), b: (Vec3, Quat)) -> bool {
+/// How deep two unit cubes at these poses overlap, in metres (negative: apart): over the axes of
+/// the separating-axis test (the three face normals of each and the nine cross products), the
+/// smallest of the two reaches added minus the distance of the centres along the axis.
+fn overlap_depth(a: (Vec3, Quat), b: (Vec3, Quat)) -> f32 {
     let axes_of = |turn: Quat| [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| turn.rotate(axis));
     let (faces_a, faces_b) = (axes_of(a.1), axes_of(b.1));
     let crossed = faces_a
@@ -442,7 +452,8 @@ fn cubes_overlap(a: (Vec3, Quat), b: (Vec3, Quat)) -> bool {
         .into_iter()
         .chain(faces_b)
         .chain(crossed)
-        .all(|axis| apart.dot(axis).abs() < reach(&faces_a, axis) + reach(&faces_b, axis))
+        .map(|axis| reach(&faces_a, axis) + reach(&faces_b, axis) - apart.dot(axis).abs())
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// The closest two centres come while moving in a straight line from `a0` to `a1` and from `b0`
@@ -469,17 +480,43 @@ fn two_cubes_turned_corner_to_corner_overlap_with_their_centres_more_than_a_metr
     assert!(overlapped(Form::Boxy, [still, still], [near, near]));
     assert!(closest(still.0, still.0, near.0, near.0) > 1.0);
     // 1.25 m apart they do not, and two straight cubes 1.01 m apart do not either.
-    assert!(!cubes_overlap(still, (Vec3::new(1.25, 0.0, 0.0), turned)));
-    assert!(!cubes_overlap(
-        still,
-        (Vec3::new(1.01, 0.0, 0.0), Quat::IDENTITY)
-    ));
+    assert!(overlap_depth(still, (Vec3::new(1.25, 0.0, 0.0), turned)) <= 0.0);
+    assert!(overlap_depth(still, (Vec3::new(1.01, 0.0, 0.0), Quat::IDENTITY)) <= 0.0);
     // A cube that crosses another within a step overlaps it on the way, though both ends are apart.
     let crossing = [
         (Vec3::new(-2.0, 0.0, 0.0), Quat::IDENTITY),
         (Vec3::new(2.0, 0.0, 0.0), Quat::IDENTITY),
     ];
     assert!(overlapped(Form::Boxy, crossing, [still, still]));
+}
+
+#[test]
+fn two_cubes_that_rest_12_mm_into_each_other_are_not_a_pass_through() {
+    // Card 9-129: the pair 3-4 of the row of eight at 450 m/s, 0.98 m ends beside each other and
+    // 12 mm deep (card 9-121); the neighbours of the row keep a gap. An overlap of that size is a
+    // contact at rest, not a body that went through the other.
+    let at = |x: f32| (Vec3::new(x, 0.0, 0.0), Quat::IDENTITY);
+    assert!(!overlapped(
+        Form::Boxy,
+        [at(0.0), at(0.0)],
+        [at(0.988), at(0.988)]
+    ));
+    assert!(!overlapped(
+        Form::Round,
+        [at(0.0), at(0.0)],
+        [at(0.988), at(0.988)]
+    ));
+    // A tenth of the side deep is one.
+    assert!(overlapped(
+        Form::Boxy,
+        [at(0.0), at(0.0)],
+        [at(0.9), at(0.9)]
+    ));
+    assert!(overlapped(
+        Form::Round,
+        [at(0.0), at(0.0)],
+        [at(0.9), at(0.9)]
+    ));
 }
 
 /// Whether a row of eight unit boxes hit at 450 m/s, `spacing` metres between centres, has a body
@@ -504,26 +541,15 @@ fn a_row_of_eight_boxes_hit_at_450_m_s_does_not_pass_through_itself_at_spacings_
     // against a fast one was no longer looked at by a slow neighbour that began the step inside
     // it, which then ran on into it. Held bodies are now looked at by the others in the rounds
     // after, and these six no longer pass through; card 9-105 added the five spacings that card
-    // 9-107 traced (0.875, 0.88, 0.885, 0.99, 0.995).
+    // 9-107 traced (0.875, 0.88, 0.885, 0.99, 0.995). Card 9-129 added 0.98: the pair that made it
+    // a pass-through (bodies 3 and 4, their order along x swapped by tumbling beside each other)
+    // rests 12 mm into each other (card 9-121), under [`PASS_DEPTH`]. It was the one spacing of
+    // 0.80 to 1.00 m in steps of 5 mm that card 9-105 left, pinned as a known limit until then.
     for spacing in [
-        0.875, 0.88, 0.885, 0.89, 0.905, 0.91, 0.925, 0.93, 0.935, 0.99, 0.995,
+        0.875, 0.88, 0.885, 0.89, 0.905, 0.91, 0.925, 0.93, 0.935, 0.98, 0.99, 0.995,
     ] {
         assert!(!eight_boxes_pass_through(spacing)?, "spacing {spacing}");
     }
-    Ok(())
-}
-
-#[test]
-fn a_row_of_eight_boxes_hit_at_450_m_s_still_passes_through_itself_at_five_spacings()
--> Result<(), PhysicsError> {
-    // Card 9-104, an observation of a known limit (not a promise): of the eleven spacings that
-    // passed through, five still did, traced by card 9-107 (0.875 to 0.885, a pair that begins
-    // 0.32 m deep inside each other is kicked sideways by its contact, card 9-109; 0.99 and 0.995,
-    // a spinning pair in touch is left to its contact, card 9-110). Card 9-105 (friction in the
-    // push between moving bodies) made those five hold and moved the failure to 0.98, the one
-    // spacing of 0.80 to 1.00 m in steps of 5 mm that passes through now; the pattern is not
-    // monotone, as in card 9-100. When it holds, this test fails: move it to the test above.
-    assert!(eight_boxes_pass_through(0.98)?, "spacing 0.98");
     Ok(())
 }
 
@@ -553,7 +579,7 @@ fn a_row_of_six_boxes_hit_at_700_m_s_does_not_pass_through_itself_at_0_80_m()
 fn a_row_of_eight_boxes_hit_at_1000_m_s_does_not_pass_through_itself_at_0_98_m()
 -> Result<(), PhysicsError> {
     // Card 9-116: the same rule cured the third pass-through of the sweep of card 9-109 (8 boxes,
-    // 1000 m/s, 0.98 m); the 450 m/s row at 0.98 m is the pin above and still passes through.
+    // 1000 m/s, 0.98 m); the 450 m/s row at 0.98 m is in the list above since card 9-129.
     let hit = Row {
         spacing: 0.98,
         ..row(Form::Boxy, 8, 1.0, 1000.0)
@@ -595,5 +621,78 @@ fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
             "{links}, {ratio}, {speed} m/s: refused"
         );
     }
+    Ok(())
+}
+
+/// Where a body is and how it is turned.
+type Pose = (Vec3, Quat);
+
+/// Counts a step for every body of `world` that goes faster than 60 m/s and stays within 0.1 mm of
+/// where it was (`poses`, before and after the step), zeroes the others, and gives the largest
+/// count.
+fn count_still(world: &d3::World, counts: &mut [u32], poses: (&[Pose], &[Pose])) -> u32 {
+    let (before, now) = poses;
+    for (i, (_, body)) in world.iter().enumerate() {
+        let still = (now[i].0 - before[i].0).length() < 1.0e-4;
+        let fast = body.linear_velocity().length() > 60.0;
+        counts[i] = if still && fast { counts[i] + 1 } else { 0 };
+    }
+    counts.iter().copied().max().unwrap_or(0)
+}
+
+/// The most steps in a row of [`STEPS`] in which some neighbouring pair of the row is at least
+/// `deep` metres inside each other (card 9-133), and the most steps in a row in which some body
+/// that goes faster than 60 m/s stays within 0.1 mm of where it was.
+fn stuck_runs(row: Row, deep: f32) -> Result<(u32, u32), PhysicsError> {
+    let mut world = row3(row)?;
+    let mut before = poses(&world);
+    let (mut inside, mut inside_most) = (0_u32, 0_u32);
+    let mut frozen = vec![0_u32; usize::try_from(row.links).unwrap_or(0)];
+    let mut frozen_most = 0_u32;
+    for _ in 0..STEPS {
+        world.step(DT)?;
+        let now = poses(&world);
+        let depth = (1..now.len())
+            .map(|i| overlap_depth(now[i - 1], now[i]))
+            .fold(f32::NEG_INFINITY, f32::max);
+        inside = if depth >= deep { inside + 1 } else { 0 };
+        inside_most = inside_most.max(inside);
+        frozen_most = frozen_most.max(count_still(&world, &mut frozen, (&before, &now)));
+        before = now;
+    }
+    Ok((inside_most, frozen_most))
+}
+
+#[test]
+fn a_pair_that_parts_at_its_contact_point_is_not_held_inside_each_other_for_steps_on_end()
+-> Result<(), PhysicsError> {
+    // Card 9-133 (from cards 9-123 and 9-130): in a row of four boxes hit at 450 m/s, 0.98 m, the
+    // pair 1-2 began each step inside the other and its centres closed, so the time of impact held
+    // it back to a hundredth of its way, but the two turned so that their contact point parted
+    // (the parting push found nothing to part), so it stayed held, 0.13 to 0.72 m deep, for seven
+    // steps with its speeds unchanged. At 250 m/s and 0.91 m a pair stayed 0.99 m deep for 38.
+    let cases = [
+        (4, 450.0, 0.98),
+        (4, 250.0, 0.91),
+        (4, 700.0, 0.98),
+        (4, 1000.0, 1.0),
+        (6, 450.0, 1.0),
+        (6, 250.0, 0.88),
+        (8, 700.0, 1.0),
+    ];
+    let mut stuck = Vec::new();
+    for (links, speed, spacing) in cases {
+        let hit = Row {
+            spacing,
+            ..row(Form::Boxy, links, 1.0, speed)
+        };
+        let (inside, frozen) = stuck_runs(hit, 0.3)?;
+        if inside >= 6 || frozen >= 8 {
+            stuck.push(format!(
+                "{links} boxes, {speed} m/s, {spacing} m: {inside} steps deep in a row, {frozen} in place"
+            ));
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
     Ok(())
 }

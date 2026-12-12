@@ -104,7 +104,7 @@ impl Hit {
 fn a_fast_hit_between_two_moving_balls_turns_both_through_the_friction_of_the_push()
 -> Result<(), PhysicsError> {
     // Equal balls, 100 m/s, the hit ball 0.5 m off the line of centres: the time of impact acts
-    // (it follows every body from 60 m/s). The contact point is off the line of the speed, so the
+    // (it follows every body from 30 m/s). The contact point is off the line of the speed, so the
     // balls slide past each other there and the friction of the push turns them: the two
     // turn the same way (equal and opposite impulses at opposite arms).
     let mut hit = scene(1.0, 100.0, 0.5, 0.5)?;

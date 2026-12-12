@@ -217,6 +217,17 @@ impl Ends<'_> {
         self.a.push(point.anchor_a, -impulse);
         self.b.push(point.anchor_b, impulse);
     }
+
+    /// Pushes by `applied` along `normal`, unless `applied` is zero: a point that is not pushed (most
+    /// of the points of a pile that is not moving, card 9-125; in the block solve and the bounce,
+    /// card 9-136) leaves the bodies alone, as the push of an impulse of zero changes nothing but a
+    /// minus zero.
+    #[inline]
+    fn push_along(&mut self, point: &Point, normal: Vec3, applied: f32) {
+        if applied != 0.0 {
+            self.push_apart(point, normal * applied);
+        }
+    }
 }
 
 /// The passes over the constraints of a sub-step that move velocities. A pass changes the velocity
@@ -561,11 +572,7 @@ impl Shape {
         let delta = -point.normal_mass * mass_scale * (approach + bias)
             - impulse_scale * accumulated.normal;
         let applied = accumulated.accumulate(delta);
-        // A point that is not pushed (most of the points of a pile that is not moving, card 9-125)
-        // leaves the bodies alone: the push of an impulse of zero changes nothing but a minus zero.
-        if applied != 0.0 {
-            ends.push_apart(point, self.normal * applied);
-        }
+        ends.push_along(point, self.normal, applied);
     }
 
     /// Bounce: after the last sub-step, a point that approached faster than the threshold and
@@ -585,20 +592,17 @@ impl Shape {
     /// One pass of [`Self::restitute`] over the points that bounce.
     fn restitute_once(&self, impulses: &mut Impulses, ends: &mut Ends, sweep: &Sweep) {
         let approach = -sweep.restitution_threshold;
-        let bounces = |(point, accumulated): &(&Point, &mut Impulse)| {
-            point.relative_velocity <= approach && accumulated.max_normal != 0.0
-        };
         for (point, accumulated) in self
             .points
             .iter()
             .zip(impulses.iter_mut())
             .take(self.count)
-            .filter(bounces)
+            .filter(|(point, accumulated)| bounces(point, accumulated, approach))
         {
             let speed = self.normal.dot(ends.relative_velocity(point));
             let delta = -point.normal_mass * (speed + self.restitution * point.relative_velocity);
             let applied = accumulated.accumulate(delta);
-            ends.push_apart(point, self.normal * applied);
+            ends.push_along(point, self.normal, applied);
         }
     }
 }
@@ -751,8 +755,26 @@ impl Shape {
         shared.then_some((error, first))
     }
 
-    /// The bounce of all the points together, when every point bounces; `false`, with nothing
-    /// changed, otherwise or when no set of active points fits.
+    /// The speed along the normal each point is aimed at by the bounce: `restitution` times its
+    /// approach speed for a point that bounces, zero for the others.
+    fn bounce_aims(&self, impulses: &Impulses, approach: f32) -> [f32; MAX_MANIFOLD_POINTS] {
+        let mut aims = [0.0; MAX_MANIFOLD_POINTS];
+        let bouncing = self
+            .points
+            .iter()
+            .zip(impulses.iter())
+            .map(|(point, impulse)| bounces(point, impulse, approach).then_some(point));
+        for (aim, point) in aims.iter_mut().zip(bouncing) {
+            *aim = point.map_or(0.0, |point| self.restitution * point.relative_velocity);
+        }
+        aims
+    }
+
+    /// The bounce of all the points together, when at least one point bounces: the points that
+    /// bounce are aimed at `restitution` times their approach speed, the others at no speed along
+    /// the normal (card 9-139; before it a face needed every point to bounce, and the others went
+    /// point by point, which gained energy when the body turned). `false`, with nothing changed,
+    /// when no point bounces or no set of active points fits.
     fn restitute_block(
         &self,
         impulses: &mut Impulses,
@@ -761,23 +783,23 @@ impl Shape {
         block: &Block,
     ) -> bool {
         let approach = -sweep.restitution_threshold;
-        let every = self
-            .points
-            .iter()
-            .zip(impulses.iter())
-            .take(self.count)
-            .all(|(point, impulse)| {
-                point.relative_velocity <= approach && impulse.max_normal != 0.0
-            });
-        if self.restitution == 0.0 || !every {
+        if self.restitution == 0.0 {
+            return false;
+        }
+        let aims = self.bounce_aims(impulses, approach);
+        if aims.iter().take(self.count).all(|&aim| aim == 0.0) {
             return false;
         }
         let pushed = times(&block.coupling, impulses, self.count);
         let mut c = [0.0; MAX_MANIFOLD_POINTS];
-        for ((slot, point), push) in c.iter_mut().zip(&self.points).zip(pushed).take(self.count) {
-            *slot = self.normal.dot(ends.relative_velocity(point))
-                + self.restitution * point.relative_velocity
-                - push;
+        for (((slot, point), push), aim) in c
+            .iter_mut()
+            .zip(&self.points)
+            .zip(pushed)
+            .zip(aims)
+            .take(self.count)
+        {
+            *slot = self.normal.dot(ends.relative_velocity(point)) + aim - push;
         }
         self.apply_solved(block, (&c, 1.0), impulses, ends)
     }
@@ -813,9 +835,15 @@ impl Shape {
             .take(self.count)
         {
             let applied = accumulated.accumulate(*total - accumulated.normal);
-            ends.push_apart(point, self.normal * applied);
+            ends.push_along(point, self.normal, applied);
         }
     }
+}
+
+/// Whether the point bounces: it approached faster than the threshold (`approach` is minus the
+/// threshold) and took a normal impulse in the step.
+fn bounces(point: &Point, impulse: &Impulse, approach: f32) -> bool {
+    point.relative_velocity <= approach && impulse.max_normal != 0.0
 }
 
 /// `K` times the normal impulses of the first `n` points.
@@ -964,6 +992,79 @@ mod tests {
         ball.velocity = Vec3::new(3.0, -0.0, -0.0);
         let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
         solve_once(&mut contact, &mut fixed, &mut ball, true);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
+    }
+
+    /// Two contact points a metre apart on the normal through the fixed body, `gap` above it, and a
+    /// ball that falls at `falling` m/s when the points are made (so each point approaches at
+    /// `falling`), then is at rest with minus zeros in every component.
+    fn two_points(
+        gap: f32,
+        restitution: f32,
+        falling: f32,
+    ) -> (Constraint, SolverBody, SolverBody) {
+        let (fixed, mut ball) = bodies();
+        ball.velocity = Vec3::new(0.0, -falling, 0.0);
+        let at = |x: f32| ContactPoint3 {
+            point: Vec3::new(x, 0.0, 0.0),
+            separation: gap,
+        };
+        let manifold = Manifold3::new(Vec3::Y, &[at(-0.5), at(0.5)]);
+        let setup = Setup {
+            bodies: [&fixed, &ball],
+            centres: [Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0)],
+            surface: Surface {
+                friction: 0.0,
+                restitution,
+            },
+            softness: Softness::new(30.0, 10.0, H),
+        };
+        let link = Link {
+            first: handle(0),
+            second: handle(1),
+            a: 0,
+            b: 1,
+        };
+        let contact = Constraint::new(link, &manifold, &setup);
+        (contact, fixed, ball_with_minus_zeros(ball))
+    }
+
+    #[test]
+    fn points_solved_together_that_take_no_normal_impulse_leave_the_bodies_as_they_were_bit_for_bit()
+     {
+        // Card 9-136: as card 9-125 for the points solved one by one, in the block path: a gap of a
+        // metre cannot close within a sub-step at rest, the totals are zero and so is every push (it
+        // would turn a minus zero into a plus zero).
+        let (mut contact, mut fixed, mut ball) = two_points(1.0, 0.0, 0.0);
+        let block = contact.block([&fixed, &ball]);
+        assert!(block.solvable);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        let mut ends = Ends {
+            a: &mut fixed,
+            b: &mut ball,
+        };
+        Pass::Solve(&sweep(true)).apply_blocked(&mut contact, &mut ends, &block);
+        assert_eq!(bits(ball.velocity), velocity);
+        assert_eq!(bits(ball.spin), spin);
+    }
+
+    #[test]
+    fn a_bounce_that_changes_nothing_leaves_the_bodies_as_they_were_bit_for_bit() {
+        // Card 9-136: a point that fell at 3 m/s and is already leaving at the bounce speed of
+        // 1.5 m/s (restitution 0.5) is asked for an impulse of zero; it is not pushed (it would turn
+        // a minus zero into a plus zero).
+        let (mut contact, mut fixed, mut ball) = two_points(0.0, 0.5, 3.0);
+        for impulse in &mut contact.impulses {
+            let _ = impulse.accumulate(1.0);
+        }
+        ball.velocity = Vec3::new(-0.0, 1.5, -0.0);
+        let (velocity, spin) = (bits(ball.velocity), bits(ball.spin));
+        let mut ends = Ends {
+            a: &mut fixed,
+            b: &mut ball,
+        };
+        contact.restitute(&mut ends, &sweep(true));
         assert_eq!(bits(ball.velocity), velocity);
         assert_eq!(bits(ball.spin), spin);
     }
@@ -1562,6 +1663,64 @@ mod tests {
                 .iter()
                 .all(|normal| normal.to_bits() == pushed[0].to_bits()),
             "{pushed:?}"
+        );
+    }
+
+    /// The speeds along the normal of the four corners of the cube, the relative speed of the
+    /// bodies there.
+    fn corner_speeds(
+        constraint: &Constraint,
+        floor: &mut SolverBody,
+        cube: &mut SolverBody,
+    ) -> Vec<f32> {
+        let ends = Ends { a: floor, b: cube };
+        constraint
+            .shape
+            .points
+            .iter()
+            .take(constraint.shape.count)
+            .map(|point| constraint.shape.normal.dot(ends.relative_velocity(point)))
+            .collect()
+    }
+
+    #[test]
+    fn a_face_where_one_point_does_not_bounce_takes_the_block_bounce_for_the_others() {
+        // Two corners approach at 2 m/s, the other two do not (they separate at the start of the
+        // step, at 0.5 m/s): the block bounce aims the two at 1 m/s and the others at 0, together.
+        let prepare = || {
+            let (mut face, block, mut floor, mut cube) = cube_face(&CORNERS, 2.0, 0.5);
+            let mut ends = Ends {
+                a: &mut floor,
+                b: &mut cube,
+            };
+            Pass::Solve(&sweep(true)).apply_blocked(&mut face, &mut ends, &block);
+            face.shape.points[2].relative_velocity = 0.5;
+            face.shape.points[3].relative_velocity = 0.5;
+            (face, block, floor, cube)
+        };
+        let (mut blocked, block, mut floor, mut cube) = prepare();
+        let mut ends = Ends {
+            a: &mut floor,
+            b: &mut cube,
+        };
+        Pass::Restitute(&sweep(false)).apply_blocked(&mut blocked, &mut ends, &block);
+        let (mut apart, _, mut floor_apart, mut cube_apart) = prepare();
+        let mut ends = Ends {
+            a: &mut floor_apart,
+            b: &mut cube_apart,
+        };
+        apart.restitute(&mut ends, &sweep(false));
+        // Not the point-by-point result ...
+        assert_ne!(cube.velocity.y.to_bits(), cube_apart.velocity.y.to_bits());
+        // ... but the one the block solve gives: no corner moves into the floor, and the two
+        // bouncing corners leave faster than the other two.
+        let speeds = corner_speeds(&blocked, &mut floor, &mut cube);
+        assert!(speeds.iter().all(|&speed| speed >= -1.0e-4), "{speeds:?}");
+        assert!(
+            speeds[..2]
+                .iter()
+                .all(|&speed| speed > speeds[2].max(speeds[3])),
+            "{speeds:?}"
         );
     }
 

@@ -25,7 +25,7 @@ const BLOCK: SolverConfig = SolverConfig {
     ..SolverConfig::DEFAULT
 };
 
-/// Speeds below the 60 m/s that the time of impact follows at 60 Hz.
+/// Speeds of the rows: the last is one the time of impact follows since card 9-128 (30 m/s at 60 Hz).
 const SPEEDS: [f32; 3] = [5.0, 20.0, 59.0];
 
 /// Centres 1.05 apart start with a gap; 0.9 apart, the boxes overlap at the first step.
@@ -99,7 +99,7 @@ fn the_option_is_off_by_default_and_in_the_stiff_preset() {
 #[test]
 fn by_default_three_boxes_hit_head_on_in_a_row_turn() -> Result<(), PhysicsError> {
     // Measured: 0.37 rad/s at 5 m/s and 2.5 at 59 m/s when the boxes start in touch, with no
-    // bounce; 0.07 and 1.0 when they start apart.
+    // bounce; 0.07 and 2.3 when they start 5 cm apart.
     let slow = row(SolverConfig::DEFAULT, 0.9, 5.0, 0.0)?;
     let fast = row(SolverConfig::DEFAULT, 0.9, 59.0, 0.0)?;
     assert!(

@@ -235,9 +235,11 @@ fn a_heavy_box_in_the_middle_of_eight_never_settles_at_the_default_and_always_wi
 }
 
 #[test]
-fn the_preset_keeps_sixteen_boxes_with_a_top_of_five_standing_and_the_default_does_not()
+fn the_preset_keeps_sixteen_boxes_with_a_top_of_five_standing_and_the_default_in_one_run_of_two()
 -> Result<(), PhysicsError> {
-    assert_eq!(settled_in_both(Scene::new(16, 15, 5.0, DEFAULT))?, [0, 0]);
+    // Card 9-134: [0, 0] before equal points of a face contact were merged; one of the two runs
+    // now settles at the default, the preset still settles both.
+    assert_eq!(settled_in_both(Scene::new(16, 15, 5.0, DEFAULT))?, [0, 1]);
     assert_eq!(settled_in_both(Scene::new(16, 15, 5.0, STIFF))?, [5, 5]);
     Ok(())
 }

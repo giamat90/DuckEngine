@@ -1381,13 +1381,14 @@ fn off_centre_hit(
 #[test]
 fn a_fast_off_centre_hit_turns_the_body_it_hits_and_keeps_the_angular_momentum()
 -> Result<(), PhysicsError> {
-    // Card 9-70: the time of impact (from 60 m/s at 60 steps a second) parted the two along the
+    // Card 9-70: the time of impact (from 60 m/s at 60 steps a second, from 30 m/s since card 9-128) parted the two along the
     // normal only, so the hit body did not turn and the angular momentum was lost (kept: 0.008 at
     // restitution 0) or turned round (-0.984 at restitution 1). The closed form of one push at
     // the point, from the masses (unit cube 1 kg, inverse inertia 6 per kg m2; shot 0.008 kg) and
     // the arm of 0.3 m: the push is (1 + e) v / (1 / 0.008 + 1 + 0.3 * 0.3 * 6) and turns the unit
-    // cube by -1.8 rad/s per unit of push. (The contact solver, below 60 m/s, turns it 4 to 6%
-    // less and keeps 92 to 99% of the angular momentum.) At friction 0: since card 9-105 the push
+    // cube by -1.8 rad/s per unit of push. (The contact solver, below 30 m/s since card 9-128,
+    // turns it 4 to 6% less and keeps 92 to 99% of the angular momentum, measured below 60 m/s
+    // before that card.) At friction 0: since card 9-105 the push
     // brakes the slide between two moving bodies, so at the default friction the spin differs
     // (the next test).
     for restitution in [0.0, 0.5, 1.0] {

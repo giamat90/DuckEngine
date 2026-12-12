@@ -350,29 +350,31 @@ fn an_elastic_cube_and_plate_that_meet_while_the_plate_bounces_off_the_floor_gai
     // minus the restitution times its own closing speed (Newton's rule, as Box2D and Jolt do).
     // When the cube meets the plate in the step where the plate bounces off the floor, the two
     // contacts' aims, when met, add energy: the scene of card 9-66 gains 22.0%
-    // in that one step (0.2 points of it in spin), and the worst of 567 scenes 31.1%.
+    // in that one step (0.2 points of it in spin), and the worst of 567 scenes 23.8% (31.1%
+    // before card 9-128 followed the bodies above 30 m/s).
     let scene = three_bodies(1.0, 20.0, 100.0)?;
     assert!((1.21..1.23).contains(&scene), "{scene}");
     let (worst, plate, cube) = largest_over_the_grid(1.0)?;
-    assert!((1.30..1.32).contains(&worst), "{worst} at {plate}, {cube}");
+    assert!((1.23..1.25).contains(&worst), "{worst} at {plate}, {cube}");
     Ok(())
 }
 
 #[test]
 fn at_restitution_0_9_three_bodies_that_meet_at_once_gain_up_to_a_twentieth_in_a_step()
 -> Result<(), PhysicsError> {
-    // Card 9-68: the gain rises steeply above 0.8 (worst of the grid: 0.85 0.19%, 0.9 5.5%, 0.95
-    // 18.0%, 0.99 28.4%), so a game that wants no gain keeps restitution at 0.8 or lower.
+    // Card 9-68: the gain rises above 0.8, so a game that wants no gain keeps restitution at 0.8
+    // or lower. Worst of the grid since card 9-128: 0.85 3.8% (0.19% before it), 0.9 2.8% (5.5%),
+    // 0.95 13.3% (18.0%), 0.99 21.8% (28.4%).
     let (worst, plate, cube) = largest_over_the_grid(0.9)?;
-    assert!((1.05..1.06).contains(&worst), "{worst} at {plate}, {cube}");
+    assert!((1.02..1.04).contains(&worst), "{worst} at {plate}, {cube}");
     Ok(())
 }
 
 #[test]
 fn below_full_restitution_three_bodies_that_meet_at_once_do_not_gain_more_than_a_fifth_of_a_percent()
 -> Result<(), PhysicsError> {
-    // Card 9-68: the same 567 scenes at restitution 0.8 and 0.5 gained at most 0.15% and 0.17% in
-    // a step (one scene each, the same in debug and release builds); the bound is tight on purpose,
+    // Card 9-68: the same 567 scenes at restitution 0.8 and 0.5 gain at most 0.06% and 0.07% in
+    // a step (card 9-128; 0.15% and 0.17% before it); the bound is tight on purpose,
     // so that a change of the solver that adds energy here shows.
     for restitution in [0.8, 0.5] {
         let (worst, plate, cube) = largest_over_the_grid(restitution)?;
