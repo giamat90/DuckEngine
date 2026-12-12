@@ -1,7 +1,9 @@
 //! A session: the game, its renderer and its controls, driven one frame at a time.
 
 use crate::controls::{Controls, Requests};
+use crate::font;
 use crate::game::{FrameReport, Game, OBJECTS};
+use crate::hud::{Glyphs, INSTANCES};
 use crate::replay::{Player, Replay, Verdict};
 use crate::script;
 use crate::sound::{GameAudio, Played};
@@ -48,8 +50,16 @@ impl Session {
         (surface, size): (SurfaceId, (u32, u32)),
         source: Source,
     ) -> Result<Self, Error> {
-        let renderer = Renderer::with_capacity(device, program, (surface, size), None, OBJECTS)?;
-        let game = Game::new(renderer.texture(), size)?;
+        let mut renderer =
+            Renderer::with_capacity(device, program, (surface, size), None, OBJECTS)?;
+        let first_mesh = renderer.enable_overlay(device, program, &font::meshes(), INSTANCES)?;
+        let mut game = Game::new(renderer.texture(), size)?;
+        if let Some(texture) = renderer.overlay_texture() {
+            game.set_glyphs(Glyphs {
+                first_mesh,
+                texture,
+            });
+        }
         Ok(Self {
             game,
             renderer,

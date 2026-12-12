@@ -70,7 +70,7 @@ fn every_frame_of_the_script_with_the_renderer_makes_no_allocator_call() -> Resu
     use render::desc::SurfaceDesc;
     use render::device::IRenderDevice;
     use render::null::NullDevice;
-    let mut device = NullDevice::with_capacity(512);
+    let mut device = NullDevice::with_capacity(1024);
     let surface = device.create_surface(SurfaceDesc {
         native_token: 1,
         width: crate::common::VIEW.0,
@@ -110,7 +110,7 @@ fn every_frame_of_the_script_with_the_renderer_and_the_sound_makes_no_allocator_
     use render::desc::SurfaceDesc;
     use render::device::IRenderDevice;
     use render::null::NullDevice;
-    let mut device = NullDevice::with_capacity(512);
+    let mut device = NullDevice::with_capacity(1024);
     let surface = device.create_surface(SurfaceDesc {
         native_token: 1,
         width: crate::common::VIEW.0,

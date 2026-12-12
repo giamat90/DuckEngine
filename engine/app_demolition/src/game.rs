@@ -4,6 +4,7 @@
 
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
+use crate::hud::{Glyphs, Hud, Line};
 use crate::impact::{Impact, Impacts};
 use crate::level::{BOX_DENSITY, DEEP, HALF, TOWER_BOXES, WIDE, floor_centre, floor_half, tower};
 use crate::replay::{LEVEL_TOWER, Replay, Shot};
@@ -12,6 +13,7 @@ use app_sandbox3d::mesh::{BOX, SPHERE};
 use app_sandbox3d::orbit::OrbitCamera;
 use app_sandbox3d::sandbox::{DT, Draw, MAX_STEPS, STEP_TICKS};
 use base::math::{Quat, Vec3};
+use core::fmt::Write;
 use ecs::World;
 use frame::{FixedStep, FramePlan, Phase};
 use physics::d3::{
@@ -36,6 +38,8 @@ pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
 /// How fast a ball's spin dies away, per second.
 pub const BALL_SPIN_DAMPING: f32 = 2.0;
+/// The edge of a box, metres: how far a box must have moved to count as knocked down.
+const BOX_EDGE: f32 = 2.0 * HALF;
 /// Boxes in one level of the tower.
 const BOXES_PER_LEVEL: usize = WIDE as usize * DEEP as usize;
 /// Pairs and manifolds the physics world holds (a collapsing tower needs thousands).
@@ -131,6 +135,12 @@ pub struct Game {
     tracked: Vec<(BodyHandle, Vec3)>,
     /// What was hit in the last frame, loudest first kept.
     impacts: Impacts,
+    /// Where each box of the tower started, in the order of the first entries of `tracked`.
+    starts: Vec<Vec3>,
+    /// Boxes of the tower knocked down, as of the last frame.
+    down: u32,
+    /// The text over the picture.
+    hud: Hud,
     /// Whether the room of a full level has been reserved in this world.
     room_made: bool,
 }
@@ -161,6 +171,9 @@ impl Game {
             shots: Vec::with_capacity(MAX_SHOTS as usize),
             tracked: Vec::with_capacity(OBJECTS),
             impacts: Impacts::new(),
+            starts: Vec::with_capacity(TOWER_BOXES),
+            down: 0,
+            hud: Hud::new(view)?,
             room_made: false,
         };
         game.populate()?;
@@ -212,6 +225,7 @@ impl Game {
         };
         let handle = attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
         self.tracked.push((handle, desc.linear_velocity));
+        self.starts.push(at);
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
         renderer.material = Material {
             colour: BOX_COLOURS[(index / BOXES_PER_LEVEL) % BOX_COLOURS.len()],
@@ -231,6 +245,8 @@ impl Game {
         self.fired = 0;
         self.shots.clear();
         self.tracked.clear();
+        self.starts.clear();
+        self.down = 0;
         self.impacts.clear();
         self.room_made = false;
         self.populate()
@@ -313,6 +329,41 @@ impl Game {
         Ok(())
     }
 
+    /// The overlay, then the scene.
+    fn render(&mut self, draw: &mut dyn Draw) -> Result<(), Error> {
+        self.update_hud();
+        if self.hud.is_ready() {
+            draw.overlay(self.hud.scene())?;
+        }
+        draw.draw(&self.scene)
+    }
+
+    /// Counts the boxes of the tower that have been knocked down: moved from where they started by
+    /// at least their own size. It only reads the physics world.
+    fn count_down(&self) -> u32 {
+        let moved = self
+            .tracked
+            .iter()
+            .zip(&self.starts)
+            .filter(|((handle, _), start)| {
+                self.physics
+                    .body(*handle)
+                    .is_ok_and(|body| (body.position() - **start).length() >= BOX_EDGE)
+            })
+            .count();
+        u32::try_from(moved).unwrap_or(u32::MAX)
+    }
+
+    /// The text of the HUD: the shots left and the boxes down.
+    fn update_hud(&mut self) {
+        self.down = self.count_down();
+        let (mut shots, mut boxes) = (Line::new(), Line::new());
+        // A line that does not fit is cut; these always fit.
+        let _ = write!(shots, "SHOTS {}/{MAX_SHOTS}", self.shots_left());
+        let _ = write!(boxes, "DOWN {}/{TOWER_BOXES}", self.down);
+        self.hud.show(&[shots.as_str(), boxes.as_str()]);
+    }
+
     /// Notes how hard each moving body was hit in the last step: the change of its velocity.
     /// It only reads the physics world, so listening changes nothing in the simulation.
     fn find_impacts(&mut self) {
@@ -355,7 +406,7 @@ impl Game {
             Phase::SyncRender => {
                 report.extracted = extract_meshes(&mut self.world, &mut self.scene)?.extracted;
             }
-            Phase::Render => draw.draw(&self.scene)?,
+            Phase::Render => self.render(draw)?,
         }
         Ok(())
     }
@@ -390,6 +441,7 @@ impl Game {
     pub fn resize(&mut self, view: (u32, u32)) -> Result<(), Error> {
         let aspect = aspect_of(view)?;
         self.scene.set_camera(self.orbit.camera(aspect));
+        self.hud.resize(view)?;
         self.view = view;
         Ok(())
     }
@@ -440,6 +492,25 @@ impl Game {
     #[must_use]
     pub fn camera(&self) -> PerspectiveCamera {
         *self.scene.camera()
+    }
+
+    /// Tells the game where the glyph meshes and the white texture are on the renderer; the HUD
+    /// shows nothing before that.
+    pub fn set_glyphs(&mut self, glyphs: Glyphs) {
+        self.hud.set_glyphs(glyphs);
+    }
+
+    /// The HUD.
+    #[must_use]
+    pub fn hud(&self) -> &Hud {
+        &self.hud
+    }
+
+    /// Boxes of the tower knocked down (moved by at least their own size from where they
+    /// started), as of the last frame.
+    #[must_use]
+    pub fn down(&self) -> u32 {
+        self.down
     }
 
     /// What was hit in the last frame: at most [`crate::impact::PER_FRAME`], the loudest.

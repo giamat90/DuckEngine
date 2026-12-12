@@ -6,7 +6,7 @@ use render::device::IRenderDevice;
 use render::null::NullDevice;
 
 fn null_session(source: Source) -> Result<(NullDevice, Session), Failure> {
-    let mut device = NullDevice::with_capacity(512);
+    let mut device = NullDevice::with_capacity(1024);
     let surface = device.create_surface(SurfaceDesc {
         native_token: 1,
         width: VIEW.0,
@@ -22,7 +22,9 @@ fn a_session_draws_the_floor_and_the_tower_on_the_null_device() -> Result<(), Fa
     let (mut device, mut session) = null_session(Source::Player)?;
     let report = session.frame(&mut device, STEP_TICKS)?;
     assert_eq!(report.extracted as usize, FIXED);
-    assert_eq!(session.renderer().stats().draws as usize, FIXED);
+    // The floor and the tower, and over them the text of the HUD: a shadow and a character each.
+    let text = "SHOTS8/8DOWN0/300".len();
+    assert_eq!(session.renderer().stats().draws as usize, FIXED + 2 * text);
     assert_eq!(session.size(), VIEW);
     Ok(())
 }
@@ -87,7 +89,15 @@ fn the_renderer_writes_only_the_objects_that_changed() -> Result<(), Failure> {
     // The tower is asleep: nothing moves, so nothing is written, and it is still drawn.
     session.frame(&mut device, STEP_TICKS)?;
     assert_eq!(session.renderer().uploads(), 0);
-    assert_eq!(session.renderer().stats().draws as usize, FIXED);
+    assert_eq!(
+        session.renderer().overlay_uploads(),
+        0,
+        "the text did not change either"
+    );
+    assert_eq!(
+        session.renderer().stats().draws as usize,
+        FIXED + 2 * "SHOTS8/8DOWN0/300".len()
+    );
     Ok(())
 }
 
