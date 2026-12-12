@@ -14,6 +14,7 @@ fn the_arguments_are_read() {
             null: true,
             vulkan: false,
             script: true,
+            ..Args::default()
         })
     );
     assert_eq!(
@@ -55,6 +56,7 @@ fn a_run_gives_a_message_and_a_failure_an_exit_code() {
             frames: 3,
             state_hash: 0xabc,
             mean_cpu_ms: 1.234,
+            verdict: None,
         })
     });
     assert_eq!(ok.code, EXIT_OK);
@@ -67,4 +69,55 @@ fn a_run_gives_a_message_and_a_failure_an_exit_code() {
     assert!(usage.message.contains("usage: app_demolition"));
     let failed = execute(words(&[]), |_| Err(RunError::Failed("boom".to_owned())));
     assert_eq!(failed.code, EXIT_FAILED);
+}
+
+#[test]
+fn record_and_replay_take_a_file_name() {
+    let args = Args::parse(words(&["--null", "--frames", "5", "--record", "game.txt"]));
+    assert_eq!(args.map(|a| a.record), Ok(Some(PathBuf::from("game.txt"))));
+    let args = Args::parse(words(&["--null", "--replay", "game.txt"]));
+    assert_eq!(args.map(|a| a.replay), Ok(Some(PathBuf::from("game.txt"))));
+    for flag in ["--record", "--replay"] {
+        assert!(matches!(
+            Args::parse(words(&[flag])),
+            Err(ArgsError::MissingPath(_))
+        ));
+        assert!(matches!(
+            Args::parse(words(&[flag, ""])),
+            Err(ArgsError::MissingPath(_))
+        ));
+    }
+}
+
+#[test]
+fn a_replay_stands_alone() {
+    for other in [
+        &["--script"][..],
+        &["--record", "b.txt"],
+        &["--frames", "9"],
+    ] {
+        let mut args = words(&["--replay", "a.txt"]);
+        args.extend(words(other));
+        assert_eq!(Args::parse(args), Err(ArgsError::ReplayAlone), "{other:?}");
+    }
+}
+
+#[test]
+fn a_replay_that_ends_on_another_hash_is_a_failure_and_says_so() {
+    let verdict = |hash| Verdict {
+        steps: (10, 10),
+        hash: (0xaa, hash),
+    };
+    let report = |verdict| Report {
+        frames: 12,
+        state_hash: 0xaa,
+        mean_cpu_ms: 0.5,
+        verdict: Some(verdict),
+    };
+    let ok = execute(words(&["--replay", "a.txt"]), |_| Ok(report(verdict(0xaa))));
+    assert_eq!(ok.code, EXIT_OK);
+    assert!(ok.message.contains("replay ok"), "{}", ok.message);
+    let bad = execute(words(&["--replay", "a.txt"]), |_| Ok(report(verdict(0xbb))));
+    assert_eq!(bad.code, EXIT_FAILED);
+    assert!(bad.message.contains("replay differs"), "{}", bad.message);
 }

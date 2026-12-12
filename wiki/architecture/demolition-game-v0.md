@@ -123,6 +123,26 @@ Play: arrows turn and lift the cannon, Q and E take power off and add it (10 to 
 
 The same hash on the three devices shows that the game logic and the physics do not depend on the device (the physics never reads it); it does not show that the three pictures agree, and nobody compared them. The Vulkan figure: a timed run (temporary probe, not kept) split the Vulkan frame into 68 ms for the buffer writes (208 writes a frame on average, about 0.3 ms each), 12 ms for the submit and 1.4 ms for the end of the frame, 86 ms in all on a busier machine; on OpenGL the writes took 1.4 ms of 9 ms. The Vulkan device waits on a fence after every buffer write (read in the code, `upload.rs`), and the renderer writes one buffer per object. Card 9-152 (Backlog) batches the writes. A reset frame allocates (it builds the worlds again), and so do the first frames of a level. Not measured: the pool solver, how the picture looks (nobody has looked at it on a screen yet; the floor texture is one stretched checker), whether the dip of section 4 is visible. Not done: a ball that leaves the floor is not removed, there is no score or text (W5), no sound (W4), no replay (W3).
 
+### 5b. What W3 built (card 9-145)
+
+A replay is the shots of a game and nothing else. The engine is deterministic, so the same shots fired at the same physics steps give the same state hash; no body state is stored. The file is a few lines of text (about 400 bytes for three shots): the version, the level, the steps run, one `shot` line per shot (the step it was fired at and the three aim values as the exact bits of the numbers, so the text round-trip loses nothing) and the hash at the end. `Game` records each shot as it is fired and `Game::replay()` gives the replay of the game since its last reset. A `Player` feeds a replay to a game: a frame of no time that fires the shot when its step comes, otherwise a frame of exactly one physics step, so the replay is the same however the original frames were cut up (a played game has frames of any length).
+
+```mermaid
+flowchart LR
+    P["played game: frames of any length"] -->|"Game records each shot: step and aim"| R["Replay: steps, shots, hash"]
+    R -->|"--record FILE: text"| F[("file")]
+    F -->|"--replay FILE: read, parse, check"| PL["Player: one step per frame"]
+    PL --> G["a new Game"]
+    G --> V{"hash equal?"}
+    R -.->|"recorded hash"| V
+    V -->|"yes: exit 0"| OK["replay ok"]
+    V -->|"no: exit 1"| BAD["replay differs"]
+```
+
+Command line: `--record FILE` writes the game when the run ends (with `--script`, the scripted game); `--replay FILE` plays a file on the chosen device (Null needs no `--frames`), prints `replay ok` or `replay differs` with both hashes and exits with code 1 when they differ; it cannot be combined with `--script`, `--record` or `--frames`. The file is read as untrusted input: at most 4096 bytes are read, the step count is limited to 1 000 000, at most 8 shots, in order, none after the last step, every aim number must be a number inside the limits of the cannon, every number must be written as this code writes it (digits only, no sign, no leading zero, hashes of 16 digits), anything else is an error that names the problem and the file.
+
+Results (this laptop): the scripted game of 900 frames recorded and replayed on the Null device, in the OpenGL window and in the Vulkan window ends on `a2fa5e12f3fcb51d` every time, the hash W2 reported (the window runs were done by hand with the binary; the tests cover the Null device). A game with a reset in the middle replays from the reset to the same hash (a test). The same replay on 1 and on 4 solver workers ends on the recorded hash (a test). A replay with one shot left out ends on another hash, so the check can fail. Not covered: a replay made on another machine (the hash is the same across machines only with the `cross-platform-determinism` feature, and no replay file has been moved between Windows and Linux); a game with a reset in the middle records only what came after the reset; a game of more than 1 000 000 steps (4.6 hours) writes a file that `--replay` refuses; a replay of 1 000 000 steps takes minutes to run (the file is small, the work is not bounded by its size); the aim keys, the camera and the clock are not recorded (they do not touch the physics).
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -131,7 +151,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 |---|---|---|---|
 | W1 | Feasibility of the shot (section 4) | the table of section 4 is filled and the owner has said go or no-go | 1 |
 | W2 | Playable core: tower, aim, fire, reset, orbit camera, OpenGL and Vulkan (card 9-144, built: section 5a) | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame; mean CPU frame with 300 boxes at most 16.7 ms (report only) | 2 |
-| W3 | Record and replay a game | a replay ends with the same state hash as the game | 2 |
+| W3 | Record and replay a game (card 9-145, built: section 5b) | a replay ends with the same state hash as the game | 2 |
 | W4 | Impact sounds on the speakers (card 9-19) | a hit is heard in the game | 2 |
 | W5 | Text on screen: shots left and score (card 9-20) | both are readable | 2 |
 | W6 | Three levels, scoring, win and lose | the three levels can be finished | 1 |

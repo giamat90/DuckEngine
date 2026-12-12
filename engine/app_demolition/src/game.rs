@@ -5,6 +5,7 @@
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
 use crate::level::{BOX_DENSITY, DEEP, HALF, TOWER_BOXES, WIDE, floor_centre, floor_half, tower};
+use crate::replay::{LEVEL_TOWER, Replay, Shot};
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
 use app_sandbox3d::orbit::OrbitCamera;
@@ -108,6 +109,8 @@ pub struct Game {
     aim: Aim,
     steps: u64,
     fired: u32,
+    /// The shots of this level so far, for the replay.
+    shots: Vec<Shot>,
     /// Whether the room of a full level has been reserved in this world.
     room_made: bool,
 }
@@ -135,6 +138,7 @@ impl Game {
             aim: Aim::default(),
             steps: 0,
             fired: 0,
+            shots: Vec::with_capacity(MAX_SHOTS as usize),
             room_made: false,
         };
         game.populate()?;
@@ -202,6 +206,7 @@ impl Game {
         self.physics.set_execution(self.execution.clone());
         self.steps = 0;
         self.fired = 0;
+        self.shots.clear();
         self.room_made = false;
         self.populate()
     }
@@ -251,6 +256,10 @@ impl Game {
         };
         self.world.insert(entity, renderer)?;
         self.fired += 1;
+        self.shots.push(Shot {
+            step: self.steps,
+            aim: self.aim,
+        });
         Ok(true)
     }
 
@@ -360,6 +369,18 @@ impl Game {
     #[must_use]
     pub fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// The game since its start or last reset as a replay: the shots, the steps run and the hash
+    /// of the physics state now.
+    #[must_use]
+    pub fn replay(&self) -> Replay {
+        Replay {
+            level: LEVEL_TOWER,
+            steps: self.steps,
+            shots: self.shots.clone(),
+            hash: self.state_hash(),
+        }
     }
 
     /// A hash of the state of the world after the last frame: the physics state.

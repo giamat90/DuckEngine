@@ -4,4 +4,5 @@
 mod common;
 mod game;
 mod no_allocation;
+mod replay;
 mod session;
