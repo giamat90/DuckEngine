@@ -623,3 +623,76 @@ fn no_body_of_a_row_passes_through_the_one_ahead_of_it_at_any_followed_speed()
     }
     Ok(())
 }
+
+/// Where a body is and how it is turned.
+type Pose = (Vec3, Quat);
+
+/// Counts a step for every body of `world` that goes faster than 60 m/s and stays within 0.1 mm of
+/// where it was (`poses`, before and after the step), zeroes the others, and gives the largest
+/// count.
+fn count_still(world: &d3::World, counts: &mut [u32], poses: (&[Pose], &[Pose])) -> u32 {
+    let (before, now) = poses;
+    for (i, (_, body)) in world.iter().enumerate() {
+        let still = (now[i].0 - before[i].0).length() < 1.0e-4;
+        let fast = body.linear_velocity().length() > 60.0;
+        counts[i] = if still && fast { counts[i] + 1 } else { 0 };
+    }
+    counts.iter().copied().max().unwrap_or(0)
+}
+
+/// The most steps in a row of [`STEPS`] in which some neighbouring pair of the row is at least
+/// `deep` metres inside each other (card 9-133), and the most steps in a row in which some body
+/// that goes faster than 60 m/s stays within 0.1 mm of where it was.
+fn stuck_runs(row: Row, deep: f32) -> Result<(u32, u32), PhysicsError> {
+    let mut world = row3(row)?;
+    let mut before = poses(&world);
+    let (mut inside, mut inside_most) = (0_u32, 0_u32);
+    let mut frozen = vec![0_u32; usize::try_from(row.links).unwrap_or(0)];
+    let mut frozen_most = 0_u32;
+    for _ in 0..STEPS {
+        world.step(DT)?;
+        let now = poses(&world);
+        let depth = (1..now.len())
+            .map(|i| overlap_depth(now[i - 1], now[i]))
+            .fold(f32::NEG_INFINITY, f32::max);
+        inside = if depth >= deep { inside + 1 } else { 0 };
+        inside_most = inside_most.max(inside);
+        frozen_most = frozen_most.max(count_still(&world, &mut frozen, (&before, &now)));
+        before = now;
+    }
+    Ok((inside_most, frozen_most))
+}
+
+#[test]
+fn a_pair_that_parts_at_its_contact_point_is_not_held_inside_each_other_for_steps_on_end()
+-> Result<(), PhysicsError> {
+    // Card 9-133 (from cards 9-123 and 9-130): in a row of four boxes hit at 450 m/s, 0.98 m, the
+    // pair 1-2 began each step inside the other and its centres closed, so the time of impact held
+    // it back to a hundredth of its way, but the two turned so that their contact point parted
+    // (the parting push found nothing to part), so it stayed held, 0.13 to 0.72 m deep, for seven
+    // steps with its speeds unchanged. At 250 m/s and 0.91 m a pair stayed 0.99 m deep for 38.
+    let cases = [
+        (4, 450.0, 0.98),
+        (4, 250.0, 0.91),
+        (4, 700.0, 0.98),
+        (4, 1000.0, 1.0),
+        (6, 450.0, 1.0),
+        (6, 250.0, 0.88),
+        (8, 700.0, 1.0),
+    ];
+    let mut stuck = Vec::new();
+    for (links, speed, spacing) in cases {
+        let hit = Row {
+            spacing,
+            ..row(Form::Boxy, links, 1.0, speed)
+        };
+        let (inside, frozen) = stuck_runs(hit, 0.3)?;
+        if inside >= 6 || frozen >= 8 {
+            stuck.push(format!(
+                "{links} boxes, {speed} m/s, {spacing} m: {inside} steps deep in a row, {frozen} in place"
+            ));
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
+    Ok(())
+}
