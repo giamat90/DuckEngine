@@ -1,6 +1,6 @@
 # Demolition game, version 0: design note `[P]` (card 9-142)
 
-Status: approved by the owner on 2026-12-11 (card 9-142); the owner's choices are recorded in section 7. Card 9-143 (W1) measured the shot on 2026-12-12: **the pass value for the sink is not met, the other values are met** (section 4). The owner decides go or no-go.
+Status: approved by the owner on 2026-12-11 (card 9-142); the owner's choices are recorded in section 7. Card 9-143 (W1) measured the shot on 2026-12-12: **the pass value for the sink is not met, the other values are met** (section 4). The owner decided go on 2026-12-12 with a looser sink value (section 4).
 
 ## 1. The game
 
@@ -34,33 +34,35 @@ So the first card is a measurement with a go or no-go, before any game code.
 
 **Scene.** A static floor of 60 m by 60 m. A tower of 300 boxes (edge 0.5 m, density 1, 6 wide, 5 deep, 10 high, touching, resting on the floor). A sphere of radius 0.4 m and density 5, angular damping 2 per second, starts 3 m from the tower's face and flies along +x at 10, 20, 30 or 40 m/s with no aim correction for gravity: it falls about 0.44 m on the way at 10 m/s, so the five heights are start heights and the impact height is lower (a start at 0.5 m hits at the foot of the tower at 10 m/s). 20 starts per speed: 5 heights (0.5, 1.25, 2, 2.75, 3.5 m) times 4 side offsets (0, 0.1, 0.2, 0.3 m). Default solver configuration, scalar contact path on a pool of 4 workers, 1/60 s, sleeping on, bodies below -2 m destroyed. Tool: `cargo run --release -p tools_physics_bench --example demolition_w1` (control without a hit: add `rest`).
 
-**Results** (Windows laptop, 4 workers, release, code of `develop` at `b342f2a`; 80 shots; each shot run three times: 4 workers twice and 1 worker):
+**Results** (Windows laptop, 4 workers, release, code of `develop` at `7a4e833`; 80 shots; each shot run three times: 4 workers twice and 1 worker):
 
 | Measure | Pass | 10 m/s | 20 m/s | 30 m/s | 40 m/s | Verdict |
 |---|---|---|---|---|---|---|
-| Deepest sink of the lowest box corner during the shot (m) | at most 0.05 | 0.007 to 0.141 (12 of 20 over) | 0.009 to 0.147 (17 of 20 over) | 0.067 to 0.130 (20 of 20 over) | 0.095 to 0.161 (20 of 20 over) | **not met** |
-| Sink at the end of the run (m) | not a pass value | at most 0.0041 | 0.0042 | 0.0034 | 0.0045 | every pile settles back |
+| Deepest sink of the lowest box corner during the shot (m) | at most 0.05 | 0.008 to 0.132 (12 of 20 over) | 0.009 to 0.157 (16 of 20 over) | 0.056 to 0.153 (20 of 20 over) | 0.085 to 0.152 (20 of 20 over) | **not met** |
+| Sink at the end of the run (m) | not a pass value | at most 0.0040 | 0.0056 | 0.0035 | 0.0038 | every pile settles back |
 | Refused steps | none | 0 | 0 | 0 | 0 | met |
 | Pair and manifold lists complete every step | yes | yes | yes | yes | yes | met |
-| Physics step, 300 steps from the moment the sphere reaches the tower's face: worst median (ms), worst p95 (ms) | 8 and 13 | 3.31, 3.95 | 2.23, 2.64 | 1.72, 1.99 | 1.51, 1.87 | met, with room |
-| Pile asleep within 20 s | all 20 | 20 of 20 | 20 of 20 | 19 of 20 | 19 of 20 | **not met** in 2 shots (30 m/s, 2.75 m high, 0.1 m side: 216 boxes awake; 40 m/s, 3.5 m, 0.3 m: 235 awake; the sphere was asleep) |
+| Physics step, 300 steps from the moment the sphere reaches the tower's face: worst median (ms), worst p95 (ms) | 8 and 13 | 3.49, 4.06 | 2.15, 2.62 | 1.70, 2.08 | 1.45, 1.90 | met, with room |
+| Pile asleep within 20 s | all 20 | 19 of 20 | 19 of 20 | 20 of 20 | 19 of 20 | **not met** in 3 shots (10 m/s, 3.5 m high, 0.2 m side: 279 boxes awake; 20 m/s, 0.5 m, 0.1 m: 280 awake; 40 m/s, 2.75 m, 0 m: 225 awake and the sphere awake) |
 | Same hash twice, and with 1 and 4 workers | yes | yes | yes | yes | yes | met (0 of 80 differ) |
 
-Times differ by a few tenths of a millisecond between runs (an earlier full run, with the first hit taken as the first tower movement, gave worst medians of 3.45 and 3.53 ms); the sink, sleep and hash columns were identical in all three runs. Control without a hit (the sphere placed to the side, not moving): sink 0.0047 m, the tower asleep after 173 steps in the earlier run. So the dip is caused by the hit and is not the tower settling.
+The sweep was run three times while the card was open. The first two ran on `develop` at `b342f2a` and agreed on the sink, sleep and hash columns (worst sink 0.161 m; 2 piles not asleep); the figures above are from the last run, on the merged `develop` at `7a4e833`, after the physics cards 9-136 to 9-139 had landed, and they differ a little (worst sink 0.157 m, 3 piles not asleep), so the 0.05 pass value is missed in every run and which shots stay awake is not stable. Times differ by a few tenths of a millisecond between runs. Control without a hit (the sphere placed to the side, not moving): sink 0.0047 m, the tower asleep after 173 steps in the earlier run. So the dip is caused by the hit and is not the tower settling.
 
 **Rod.** One rigid distance joint of 4 m, released horizontally with a sphere of density 20 and radius 0.4 m: the longest rod over 600 steps is 4.0007 m (stretch 0.0007 m). The rod hits nothing in this run, so a wrecking ball striking a tower is not covered. A free swing of this load does not stretch the joint; a heavier load or a chain is not measured.
 
-**Reading.** Time and determinism are not a problem: the step is two to five times faster than the budget. The boxes of a collapsing tower dip into the floor by 0.1 to 0.16 m (a fifth to a third of the edge) while they land (a box that falls 5 m reaches about 10 m/s; landing speeds were not recorded), and come back out: after 20 s no box is more than 5 mm below the floor top. Not measured here: whether the dip is visible on screen; whether a lower pass value is needed for a game that is only watched. A slow pile that is still awake after 20 s happens in 2 of 80 shots.
+**Reading.** Time and determinism are not a problem: the step is two to five times faster than the budget. The boxes of a collapsing tower dip into the floor by up to 0.16 m (up to a third of the edge; 51 of 80 shots are over 0.1 m) while they land (a box that falls 5 m reaches about 10 m/s; landing speeds were not recorded), and come back out: at the end of every shot no box is more than 6 mm below the floor top. Not measured here: whether the dip is visible on screen; whether a lower pass value is needed for a game that is only watched. A slow pile that is still awake after 20 s happens in 3 of 80 shots.
 
-**Options for the owner.** (1) Go, and accept the dip: it is a transient and the end state is clean; whether it can be seen is not measured, W2 shows it on screen. Change the pass value to "no more than 0.35 of the edge (0.17 m) during the shot and 0.01 m at the end" (the maximum measured is 0.161 m, 0.32 of the edge; 57 of 80 shots are over 0.1 m). (2) Go, and design the first levels lower and wider so boxes fall less far. (3) Fix the solver first (card 9-88, Class 2, size unknown). Recommendation: (1), then see the shots on screen in W2 before spending effort on the solver.
+**Decision of the owner (2026-12-12): go, option (1).** Pass value of the sink from now on: no more than 0.35 of the edge (0.17 m) during the shot and 0.01 m at the end; the sleep value stays as a report (3 of 80), watched in W2. Options as offered:
+
+**Options for the owner.** (1) Go, and accept the dip: it is a transient and the end state is clean; whether it can be seen is not measured, W2 shows it on screen. Change the pass value to "no more than 0.35 of the edge (0.17 m) during the shot and 0.01 m at the end" (the maximum measured is 0.157 m, 0.31 of the edge). (2) Go, and design the first levels lower and wider so boxes fall less far. (3) Fix the solver first (card 9-88, Class 2, size unknown). Recommendation: (1), then see the shots on screen in W2 before spending effort on the solver.
 
 ```mermaid
 flowchart LR
     S["80 shots: 4 speeds x 20 starts"] --> M["step time"] --> P1["met"]
     S --> D["hash, 1 and 4 workers"] --> P1
-    S --> K["sink during the shot"] --> F1["not met: 0.007 to 0.161 m"]
+    S --> K["sink during the shot"] --> F1["not met: 0.008 to 0.157 m"]
     S --> E["sink at the end"] --> P1
-    S --> A["asleep within 20 s"] --> F2["not met: 2 of 80"]
+    S --> A["asleep within 20 s"] --> F2["not met: 3 of 80"]
     F1 --> O["owner: go, design around, or fix the solver"]
     F2 --> O
     P1 --> O
