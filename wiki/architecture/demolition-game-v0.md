@@ -90,6 +90,39 @@ flowchart TB
 
 A replay stores the level, the seed and, for each shot, the step number, yaw, pitch and power. It does not store body states. It is exact on one machine; across Windows and Linux only with the `cross-platform-determinism` feature.
 
+### 5a. What W2 built (card 9-144)
+
+The crate `engine/app_demolition` exists (layer 4, no new dependency, no architecture gate change). It reuses the renderer, the orbit camera and the mesh numbers of `app_sandbox3d`; two small changes were made there: the renderer takes the number of objects as a parameter (`Renderer::with_capacity`; the sandbox keeps its 160) and it writes an object's uniform buffer only when the block changed.
+
+```mermaid
+flowchart LR
+    subgraph app_demolition
+        CTL["controls: arrows, Q E, Space, R"] --> REQ["Requests"]
+        SCR["script: three fixed shots"] --> REQ
+        REQ --> GAME["Game: aim, fire, reset, frame"]
+        LVL["level: floor and 300 boxes"] --> GAME
+        AIM["Aim: yaw, pitch, power"] --> GAME
+        GAME --> SES["Session: game, renderer, controls"]
+    end
+    SES --> REN["app_sandbox3d Renderer (capacity 309)"]
+    GAME --> SYNC["sync_physics, scene, sync_render"]
+    REN --> NUL["Null"]
+    REN --> GL["OpenGL"]
+    REN --> VK["Vulkan"]
+```
+
+Play: arrows turn and lift the cannon, Q and E take power off and add it (10 to 40 m/s), Space or the primary button fires (8 balls a level), R starts again, the secondary button drags the camera, the wheel zooms. `--script` fires three fixed shots at frames 30, 330 and 630 and takes one physics step per frame whatever the clock says; `--null` runs with no window.
+
+**Measured** (laptop, release, serial solver, 900 scripted frames, `develop` at `fba5bf5` plus this card; the machine was not idle and this is not the benchmark protocol; the frame time is the game, physics and drawing work of a frame without the wait between frames):
+
+| Measure | Done when | Null | OpenGL | Vulkan | Verdict |
+|---|---|---|---|---|---|
+| State hash after 900 frames | the same on all three | `a2fa5e12f3fcb51d` | `a2fa5e12f3fcb51d` | `a2fa5e12f3fcb51d` | met |
+| Allocator calls per frame | none in a warm frame | 0 in every frame of the 700-frame script (three shots and their collapses) on the game and the renderer | not measured | not measured | met on the Null device, serial solver, calling thread only |
+| Mean CPU frame, 300 boxes | at most 16.7 ms, report only | 2.6 to 3.1 ms | 5.1 to 6.1 ms | 52 to 58 ms | met on OpenGL; **not met on Vulkan** |
+
+The same hash on the three devices shows that the game logic and the physics do not depend on the device (the physics never reads it); it does not show that the three pictures agree, and nobody compared them. The Vulkan figure: a timed run (temporary probe, not kept) split the Vulkan frame into 68 ms for the buffer writes (208 writes a frame on average, about 0.3 ms each), 12 ms for the submit and 1.4 ms for the end of the frame, 86 ms in all on a busier machine; on OpenGL the writes took 1.4 ms of 9 ms. The Vulkan device waits on a fence after every buffer write (read in the code, `upload.rs`), and the renderer writes one buffer per object. Card 9-152 (Backlog) batches the writes. A reset frame allocates (it builds the worlds again), and so do the first frames of a level. Not measured: the pool solver, how the picture looks (nobody has looked at it on a screen yet; the floor texture is one stretched checker), whether the dip of section 4 is visible. Not done: a ball that leaves the floor is not removed, there is no score or text (W5), no sound (W4), no replay (W3).
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -97,7 +130,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | Step | Card | Done when | Class |
 |---|---|---|---|
 | W1 | Feasibility of the shot (section 4) | the table of section 4 is filled and the owner has said go or no-go | 1 |
-| W2 | Playable core: tower, aim, fire, reset, orbit camera, OpenGL and Vulkan | a shot can be played on both; no allocation per warm frame | 2 |
+| W2 | Playable core: tower, aim, fire, reset, orbit camera, OpenGL and Vulkan (card 9-144, built: section 5a) | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame; mean CPU frame with 300 boxes at most 16.7 ms (report only) | 2 |
 | W3 | Record and replay a game | a replay ends with the same state hash as the game | 2 |
 | W4 | Impact sounds on the speakers (card 9-19) | a hit is heard in the game | 2 |
 | W5 | Text on screen: shots left and score (card 9-20) | both are readable | 2 |

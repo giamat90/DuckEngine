@@ -1,0 +1,138 @@
+//! A session: the game, its renderer and its controls, driven one frame at a time.
+
+use crate::controls::{Controls, Requests};
+use crate::game::{FrameReport, Game, OBJECTS};
+use crate::script;
+use app_sandbox3d::Error;
+use app_sandbox3d::renderer::{Renderer, Target};
+use app_sandbox3d::sandbox::STEP_TICKS;
+use assets::dshd::Program;
+use platform::window::Event;
+use render::device::IRenderDevice;
+use render::ids::SurfaceId;
+
+/// How a session gets its requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// From the keyboard and the pointer, with the time the caller measured.
+    Player,
+    /// From the scripted shots, one physics step per frame.
+    Script,
+}
+
+/// One running game with its renderer and controls.
+pub struct Session {
+    game: Game,
+    renderer: Renderer,
+    controls: Controls,
+    source: Source,
+    frames: u32,
+}
+
+impl Session {
+    /// A session on `device` for a surface of `size` pixels, taking its requests from `source`.
+    ///
+    /// # Errors
+    /// The error of whatever cannot be built.
+    pub fn new(
+        device: &mut dyn IRenderDevice,
+        program: &Program<'_>,
+        (surface, size): (SurfaceId, (u32, u32)),
+        source: Source,
+    ) -> Result<Self, Error> {
+        let renderer = Renderer::with_capacity(device, program, (surface, size), None, OBJECTS)?;
+        let game = Game::new(renderer.texture(), size)?;
+        Ok(Self {
+            game,
+            renderer,
+            controls: Controls::new()?,
+            source,
+            frames: 0,
+        })
+    }
+
+    /// Takes in one window event.
+    pub fn apply(&mut self, event: &Event) {
+        self.controls.apply(event);
+    }
+
+    /// Whether the player asked to leave.
+    #[must_use]
+    pub fn quit(&self) -> bool {
+        self.controls.quit()
+    }
+
+    /// The size of the surface.
+    #[must_use]
+    pub fn size(&self) -> (u32, u32) {
+        self.renderer.size()
+    }
+
+    /// The game.
+    #[must_use]
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    /// The renderer.
+    #[must_use]
+    pub fn renderer(&self) -> &Renderer {
+        &self.renderer
+    }
+
+    /// Follows a new window size.
+    ///
+    /// # Errors
+    /// [`Error::NoView`] for a zero side, or the error of the device.
+    pub fn resize(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        size: (u32, u32),
+    ) -> Result<(), Error> {
+        self.renderer.resize(device, size)?;
+        self.game.resize(size)
+    }
+
+    /// Forgets the events of a frame that is not drawn.
+    pub fn discard_input(&mut self) {
+        self.controls.begin_frame();
+    }
+
+    /// Frames run so far.
+    #[must_use]
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    /// Runs one frame of `frame_ticks` nanoseconds (a scripted session ignores them and takes
+    /// exactly one physics step) and draws it on `device`.
+    ///
+    /// # Errors
+    /// The error of the first phase that fails.
+    pub fn frame(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        frame_ticks: u64,
+    ) -> Result<FrameReport, Error> {
+        let (requests, ticks) = match self.source {
+            Source::Player => (self.controls.requests(), frame_ticks),
+            Source::Script => (script::requests(self.frames), STEP_TICKS),
+        };
+        self.controls.begin_frame();
+        self.frames += 1;
+        self.run(device, requests, ticks)
+    }
+
+    fn run(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        requests: Requests,
+        ticks: u64,
+    ) -> Result<FrameReport, Error> {
+        let mut target = Target {
+            device,
+            renderer: &mut self.renderer,
+        };
+        self.game.frame(requests, ticks, &mut target)
+    }
+}

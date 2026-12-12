@@ -41,6 +41,9 @@ const CLEAR: [f32; 4] = [0.05, 0.07, 0.12, 1.0];
 const CLEAR_DEPTH: f32 = 1.0;
 /// Bytes the command stream starts with (it does not grow in a frame of this size).
 const STREAM_BYTES: usize = 32 * 1024;
+/// Command stream bytes one object needs (a draw and its bindings); a scene of more than the
+/// default [`MAX_OBJECTS`] gets a stream of this many per object (card 9-144).
+const STREAM_BYTES_PER_OBJECT: usize = 256;
 
 /// A mesh on the device.
 #[derive(Clone, Copy, Debug)]
@@ -200,6 +203,11 @@ pub struct Renderer {
     light: BufferId,
     meshes: Vec<GpuMesh>,
     objects: Vec<BufferId>,
+    /// The block last written to each object buffer: a block that has not changed is not written
+    /// again (card 9-144: the Vulkan device waits for every write, and a tower asleep changes nothing).
+    written: Vec<Option<[u8; OBJECT_BLOCK_BYTES]>>,
+    /// Object buffers written in the last frame.
+    uploads: u32,
     queue: LitQueue,
     stream: CommandStream,
     stats: SubmitStats,
@@ -232,6 +240,21 @@ impl Renderer {
         size: (u32, u32),
         model: Option<&Model>,
     ) -> Result<Self, Error> {
+        Self::with_capacity(device, program, (surface, size), model, MAX_OBJECTS)
+    }
+
+    /// [`Renderer::with_model`] for a scene of up to `objects` instances (card 9-144: a game with
+    /// more objects than the sandbox). Instances past the capacity are not drawn.
+    ///
+    /// # Errors
+    /// As [`Renderer::new`].
+    pub fn with_capacity(
+        device: &mut dyn IRenderDevice,
+        program: &Program<'_>,
+        (surface, size): (SurfaceId, (u32, u32)),
+        model: Option<&Model>,
+        objects: usize,
+    ) -> Result<Self, Error> {
         if size.0 == 0 || size.1 == 0 {
             return Err(Error::NoView);
         }
@@ -249,9 +272,9 @@ impl Renderer {
         {
             meshes.push(upload_mesh(device, mesh)?);
         }
-        let mut objects = Vec::with_capacity(MAX_OBJECTS);
-        for _ in 0..MAX_OBJECTS {
-            objects.push(uniform_buffer(device, OBJECT_BLOCK_BYTES)?);
+        let mut object_buffers = Vec::with_capacity(objects);
+        for _ in 0..objects {
+            object_buffers.push(uniform_buffer(device, OBJECT_BLOCK_BYTES)?);
         }
         Ok(Self {
             surface,
@@ -269,9 +292,13 @@ impl Renderer {
             })?,
             light: uniform_buffer(device, LIGHT_BLOCK_BYTES)?,
             meshes,
-            objects,
-            queue: LitQueue::new(MAX_OBJECTS),
-            stream: CommandStream::with_capacity(STREAM_BYTES),
+            objects: object_buffers,
+            written: vec![None; objects],
+            uploads: 0,
+            queue: LitQueue::new(objects),
+            stream: CommandStream::with_capacity(
+                STREAM_BYTES.max(objects * STREAM_BYTES_PER_OBJECT),
+            ),
             stats: SubmitStats::default(),
         })
     }
@@ -300,7 +327,14 @@ impl Renderer {
         &self.stream
     }
 
-    /// What the device reported for the last frame.
+    /// Object buffers written in the last frame (an object whose block did not change is not
+    /// written again).
+    #[must_use]
+    pub fn uploads(&self) -> u32 {
+        self.uploads
+    }
+
+    /// What the device reported for the last frame's stream.
     #[must_use]
     pub fn stats(&self) -> SubmitStats {
         self.stats
@@ -364,10 +398,35 @@ impl Renderer {
             .view_projection()
             .ok_or_else(|| Error::Render("the camera cannot look".to_owned()))?;
         self.queue.clear();
-        for (index, instance) in scene.instances().iter().take(MAX_OBJECTS).enumerate() {
+        self.uploads = 0;
+        for (index, instance) in scene
+            .instances()
+            .iter()
+            .take(self.objects.len())
+            .enumerate()
+        {
             self.queue_one(device, instance, index, &view_projection)?;
         }
         self.queue.sort();
+        Ok(())
+    }
+
+    /// Writes `block` to the buffer of object `index` unless it already holds exactly that.
+    fn write_object(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        index: usize,
+        object: BufferId,
+        block: [u8; OBJECT_BLOCK_BYTES],
+    ) -> Result<(), Error> {
+        let Some(slot) = self.written.get_mut(index) else {
+            return Ok(());
+        };
+        if *slot != Some(block) {
+            device.write_buffer(object, 0, &block)?;
+            *slot = Some(block);
+            self.uploads += 1;
+        }
         Ok(())
     }
 
@@ -386,7 +445,7 @@ impl Renderer {
         let Some((draw, block)) = self.object_draw(instance, object, view_projection) else {
             return Ok(());
         };
-        device.write_buffer(object, 0, &block)?;
+        self.write_object(device, index, object, block)?;
         // The queue and the object buffers are as large as each other, so this cannot be full.
         self.queue
             .push(draw)
@@ -441,3 +500,6 @@ impl Draw for Target<'_> {
         self.renderer.draw(self.device, scene)
     }
 }
+
+#[cfg(test)]
+mod tests;
