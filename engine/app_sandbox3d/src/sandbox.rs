@@ -69,6 +69,15 @@ pub trait Draw {
     /// # Errors
     /// Whatever the render side reports.
     fn draw(&mut self, scene: &MeshScene) -> Result<(), Error>;
+
+    /// Takes `overlay` as what is drawn over the scene from the next [`Draw::draw`] on (card
+    /// 9-20). A target with no overlay ignores it.
+    ///
+    /// # Errors
+    /// Whatever the render side reports.
+    fn overlay(&mut self, _overlay: &MeshScene) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// The light of the box: from above and to one side, a little ambient.

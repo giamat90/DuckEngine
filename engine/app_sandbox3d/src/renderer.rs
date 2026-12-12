@@ -45,6 +45,20 @@ const STREAM_BYTES: usize = 32 * 1024;
 /// default [`MAX_OBJECTS`] gets a stream of this many per object (card 9-144).
 const STREAM_BYTES_PER_OBJECT: usize = 256;
 
+/// The one texel of the overlay's texture: white, so a colour is drawn as it is.
+const WHITE_TEXEL: [u8; 4] = [255; 4];
+
+/// Depth test and write: what the scene is drawn with.
+const SOLID: DepthState = DepthState {
+    test: true,
+    write: true,
+};
+/// No depth test, no depth write: what the overlay is drawn with, over whatever is there.
+const OVER: DepthState = DepthState {
+    test: false,
+    write: false,
+};
+
 /// A mesh on the device.
 #[derive(Clone, Copy, Debug)]
 struct GpuMesh {
@@ -109,11 +123,11 @@ fn create_shader(
     })?)
 }
 
-/// The lit pipeline: opaque, depth test and write, `Depth32F`.
+/// The lit pipeline: opaque, `Depth32F`, with the depth state asked for.
 fn create_pipeline(
     device: &mut dyn IRenderDevice,
-    vertex: &Module<'_>,
-    fragment: &Module<'_>,
+    (vertex, fragment): (&Module<'_>, &Module<'_>),
+    depth: DepthState,
 ) -> Result<PipelineId, Error> {
     let vertex_shader = create_shader(device, ShaderStage::Vertex, vertex)?;
     let fragment_shader = create_shader(device, ShaderStage::Fragment, fragment)?;
@@ -123,10 +137,7 @@ fn create_pipeline(
         vertex_stride: MESH_VERTEX_STRIDE,
         attributes: &mesh_vertex_attributes(),
         blend: BlendMode::Opaque,
-        depth: DepthState {
-            test: true,
-            write: true,
-        },
+        depth,
         color_format: TextureFormat::Rgba8,
         depth_format: Some(TextureFormat::Depth32F),
     })?)
@@ -191,6 +202,21 @@ fn uniform_buffer(device: &mut dyn IRenderDevice, size: usize) -> Result<BufferI
     })?)
 }
 
+/// Writes `block` to `buffer` unless `slot` says it holds exactly that; true when it wrote.
+fn write_block(
+    device: &mut dyn IRenderDevice,
+    slot: &mut Option<[u8; OBJECT_BLOCK_BYTES]>,
+    buffer: BufferId,
+    block: [u8; OBJECT_BLOCK_BYTES],
+) -> Result<bool, Error> {
+    if *slot == Some(block) {
+        return Ok(false);
+    }
+    device.write_buffer(buffer, 0, &block)?;
+    *slot = Some(block);
+    Ok(true)
+}
+
 /// The device resources and the buffers of a frame.
 pub struct Renderer {
     surface: SurfaceId,
@@ -211,6 +237,19 @@ pub struct Renderer {
     queue: LitQueue,
     stream: CommandStream,
     stats: SubmitStats,
+    overlay: Option<Overlay>,
+}
+
+/// What is drawn over the scene (card 9-20): flat draws of its own pipeline (no depth test), its
+/// own light, white texture and object buffers, in the same pass after the scene.
+struct Overlay {
+    pipeline: PipelineId,
+    light: BufferId,
+    texture: TextureId,
+    objects: Vec<BufferId>,
+    written: Vec<Option<[u8; OBJECT_BLOCK_BYTES]>>,
+    uploads: u32,
+    queue: LitQueue,
 }
 
 impl Renderer {
@@ -259,7 +298,7 @@ impl Renderer {
             return Err(Error::NoView);
         }
         let (vertex, fragment) = check_asset(program)?;
-        let pipeline = create_pipeline(device, &vertex, &fragment)?;
+        let pipeline = create_pipeline(device, (&vertex, &fragment), SOLID)?;
         let [sphere, cuboid, capsule] =
             unit_meshes().ok_or_else(|| Error::Render("a mesh cannot be made".to_owned()))?;
         let scenery = scenery_meshes();
@@ -300,7 +339,161 @@ impl Renderer {
                 STREAM_BYTES.max(objects * STREAM_BYTES_PER_OBJECT),
             ),
             stats: SubmitStats::default(),
+            overlay: None,
         })
+    }
+
+    /// Makes room for an overlay of up to `capacity` instances and uploads `meshes` for it; returns
+    /// the [`MeshRef`](render::mesh_scene::MeshRef) number of `meshes[0]` (the others follow). The
+    /// overlay is flat (its own light, which the scene given to [`Self::set_overlay`] decides) and
+    /// is drawn over the scene, whatever the depth.
+    ///
+    /// # Errors
+    /// [`Error::Render`] when the shader asset does not fit or a mesh cannot be encoded, or the
+    /// device's error.
+    pub fn enable_overlay(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        program: &Program<'_>,
+        meshes: &[MeshData],
+        capacity: usize,
+    ) -> Result<u32, Error> {
+        if self.overlay.is_some() {
+            return Err(Error::Render("the overlay is already enabled".to_owned()));
+        }
+        let (vertex, fragment) = check_asset(program)?;
+        let pipeline = create_pipeline(device, (&vertex, &fragment), OVER)?;
+        let first = u32::try_from(self.meshes.len())
+            .map_err(|_| Error::Render("too many meshes".to_owned()))?;
+        for mesh in meshes {
+            self.meshes.push(upload_mesh(device, mesh)?);
+        }
+        let mut objects = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            objects.push(uniform_buffer(device, OBJECT_BLOCK_BYTES)?);
+        }
+        let texture = device.create_texture(TextureDesc {
+            width: 1,
+            height: 1,
+            mip_count: 1,
+            format: TextureFormat::Rgba8,
+        })?;
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        device.write_texture_level(texture, 0, area, &WHITE_TEXEL)?;
+        self.stream = CommandStream::with_capacity(
+            STREAM_BYTES.max((self.objects.len() + capacity) * STREAM_BYTES_PER_OBJECT),
+        );
+        self.overlay = Some(Overlay {
+            pipeline,
+            light: uniform_buffer(device, LIGHT_BLOCK_BYTES)?,
+            texture,
+            objects,
+            written: vec![None; capacity],
+            uploads: 0,
+            queue: LitQueue::new(capacity),
+        });
+        Ok(first)
+    }
+
+    /// Writes the block of overlay `instance` number `index` unless it is as it was, and queues its
+    /// draw; an instance with no block is left out.
+    fn queue_overlay_one(
+        &self,
+        device: &mut dyn IRenderDevice,
+        overlay: &mut Overlay,
+        (index, instance): (usize, &MeshInstance),
+        view_projection: &Mat4,
+    ) -> Result<(), Error> {
+        let (Some(object), Some(slot)) = (
+            overlay.objects.get(index).copied(),
+            overlay.written.get_mut(index),
+        ) else {
+            return Ok(());
+        };
+        let flat = (overlay.pipeline, overlay.light);
+        let Some((draw, block)) = self.object_draw(flat, instance, object, view_projection) else {
+            return Ok(());
+        };
+        if write_block(device, slot, object, block)? {
+            overlay.uploads += 1;
+        }
+        overlay
+            .queue
+            .push(draw)
+            .map_err(|_| Error::Render("more overlay draws than objects".to_owned()))
+    }
+
+    /// The texture an overlay instance is drawn with (one white texel); `None` before
+    /// [`Self::enable_overlay`].
+    #[must_use]
+    pub fn overlay_texture(&self) -> Option<TextureId> {
+        self.overlay.as_ref().map(|o| o.texture)
+    }
+
+    /// Overlay object buffers written by the last [`Self::set_overlay`].
+    #[must_use]
+    pub fn overlay_uploads(&self) -> u32 {
+        self.overlay.as_ref().map_or(0, |o| o.uploads)
+    }
+
+    /// Takes `scene` as the overlay of the frames from now on: its light and camera and the
+    /// blocks of its instances are written (an unchanged block is not), and every following
+    /// [`Self::draw`] draws it over the scene until the next call. Instances past the capacity are
+    /// not drawn.
+    ///
+    /// # Errors
+    /// [`Error::Render`] when no overlay was enabled or the camera cannot look, or the device's
+    /// error.
+    pub fn set_overlay(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        scene: &MeshScene,
+    ) -> Result<(), Error> {
+        let view_projection = scene
+            .view_projection()
+            .ok_or_else(|| Error::Render("the overlay camera cannot look".to_owned()))?;
+        let light = scene
+            .light()
+            .block_bytes()
+            .ok_or_else(|| Error::Render("the overlay light has no direction".to_owned()))?;
+        let Some(mut overlay) = self.overlay.take() else {
+            return Err(Error::Render("no overlay was enabled".to_owned()));
+        };
+        let result = self.stage_overlay(device, &mut overlay, scene, (&view_projection, &light));
+        if result.is_err() {
+            // A half-staged overlay is not drawn.
+            overlay.queue.clear();
+        }
+        self.overlay = Some(overlay);
+        result
+    }
+
+    /// Writes the blocks of the overlay `scene` and queues its draws.
+    fn stage_overlay(
+        &self,
+        device: &mut dyn IRenderDevice,
+        overlay: &mut Overlay,
+        scene: &MeshScene,
+        (view_projection, light): (&Mat4, &[u8]),
+    ) -> Result<(), Error> {
+        device.write_buffer(overlay.light, 0, light)?;
+        overlay.queue.clear();
+        overlay.uploads = 0;
+        for (index, instance) in scene
+            .instances()
+            .iter()
+            .take(overlay.objects.len())
+            .enumerate()
+        {
+            self.queue_overlay_one(device, overlay, (index, instance), view_projection)?;
+        }
+        overlay.queue.sort();
+        Ok(())
     }
 
     /// The texture the objects are drawn with.
@@ -364,6 +557,7 @@ impl Renderer {
     /// when the mesh is unknown or the instance has no block.
     fn object_draw(
         &self,
+        (pipeline, light): (PipelineId, BufferId),
         instance: &MeshInstance,
         object: BufferId,
         view_projection: &Mat4,
@@ -373,11 +567,11 @@ impl Renderer {
         let block = object_block(&mvp, &instance.model, &instance.material)?;
         let draw = LitDraw {
             bindings: LitBindings {
-                pipeline: self.pipeline,
+                pipeline,
                 vertices: mesh.vertices,
                 indices: mesh.indices,
                 object,
-                light: self.light,
+                light,
                 texture: instance.texture,
                 sampler: self.sampler,
             },
@@ -422,9 +616,7 @@ impl Renderer {
         let Some(slot) = self.written.get_mut(index) else {
             return Ok(());
         };
-        if *slot != Some(block) {
-            device.write_buffer(object, 0, &block)?;
-            *slot = Some(block);
+        if write_block(device, slot, object, block)? {
             self.uploads += 1;
         }
         Ok(())
@@ -442,7 +634,8 @@ impl Renderer {
         let Some(object) = self.objects.get(index).copied() else {
             return Ok(());
         };
-        let Some((draw, block)) = self.object_draw(instance, object, view_projection) else {
+        let flat = (self.pipeline, self.light);
+        let Some((draw, block)) = self.object_draw(flat, instance, object, view_projection) else {
             return Ok(());
         };
         self.write_object(device, index, object, block)?;
@@ -468,6 +661,9 @@ impl Renderer {
             height: self.size.1,
         });
         self.queue.record(&mut self.stream);
+        if let Some(overlay) = &self.overlay {
+            overlay.queue.record(&mut self.stream);
+        }
         self.stream.end_pass();
     }
 
@@ -498,6 +694,10 @@ pub struct Target<'a> {
 impl Draw for Target<'_> {
     fn draw(&mut self, scene: &MeshScene) -> Result<(), Error> {
         self.renderer.draw(self.device, scene)
+    }
+
+    fn overlay(&mut self, overlay: &MeshScene) -> Result<(), Error> {
+        self.renderer.set_overlay(self.device, overlay)
     }
 }
 

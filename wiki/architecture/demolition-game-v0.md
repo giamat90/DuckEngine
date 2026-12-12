@@ -160,6 +160,25 @@ Command line: sound is on by default. In a window it is played on the default so
 
 Results (this laptop): in the scripted game of 900 frames nothing is heard before the first shot (frame 30), the first hit is heard on frame 42, 12 frames (0.2 s) after it, and the loudest sample is 0.75 (inside the limit). No allocator call in any of 700 script frames with the renderer and the sound on (Null device, the game's thread; the device's own thread is not counted, but its callback is a command drain, a mix and the limiter, and allocates nothing by reading). On the real device the OpenGL and the Vulkan window runs counted 2481 and 6509 callbacks with 0 underruns, and ended on the same hash. **Not done: nobody has listened to it.** The tests prove that the engine is given the hit, with the right gain and side, and that the device pulls the mixed sound; whether it sounds good, is the right loudness or has the right side on the owner's speakers is for the owner to judge. Not covered: a body that rolls with a velocity noise above 2 m/s a step would sound every step (the tower at rest and about 150 frames of a collapse were listened for, not a long roll); a body the world no longer has is still looked up every step. The click is a plain tone; a ball and a box sound the same; sounds are not recorded in a replay (they follow from the physics).
 
+### 5d. What W5 built (card 9-20)
+
+The game now writes two lines in the top left corner of the picture: `SHOTS 5/8` (shots left of the 8 a level allows) and `DOWN 123/300` (the score: boxes of the tower knocked down, that is moved at least one box edge, 0.5 m, from where they started). The score only reads the physics world, so the scripted game still ends on `a2fa5e12f3fcb51d` (a test), and a reset sets it to 0.
+
+How the text gets to the screen: `app_demolition::font` holds a 5 by 7 bitmap font (digits, A to Z, `: / - .`) and turns each character into a mesh, one flat square for each lit cell. `Hud` places two instances of those meshes for each character, a dark one a little down and to the right and the text colour over it, in a scene of its own whose camera sits at the origin and looks down -z (so the view is 2 units high, and the text keeps its size in pixels per window height, not per width). The shared `Renderer` of the sandbox crate got an optional overlay (`enable_overlay`, `set_overlay`): its own pipeline with the depth test and write off, its own light (all ambient, so a colour is drawn as it is), its own white texel, its own object buffers with the same write cache, and its own draw queue that is recorded after the scene queue in the same render pass (a second pass was not used: reloading a pass is a risk on the Vulkan adapter). `Draw::overlay` has a default that does nothing, so the sandbox and the sprite sample are not touched. Text that did not change is not written again.
+
+```mermaid
+flowchart LR
+    PH["physics world"] -->|"boxes moved >= 0.5 m"| SC["score: down"]
+    GM["shots left"] --> TX["lines of text"]
+    SC --> TX
+    TX -->|"Hud: shadow + text per character"| OV["overlay scene: own camera, flat light"]
+    FT["font: 5x7 cells -> glyph meshes"] --> OV
+    OV -->|"Draw::overlay"| RN["Renderer overlay: no depth test, same pass, after the scene"]
+    SN["scene"] -->|"Draw::draw"| RN
+```
+
+Results (this laptop): the scripted game ends on the same hash on Null, OpenGL and Vulkan (`a2fa5e12f3fcb51d`); no allocator call in any script frame with the renderer, the sound and the text on (Null device); a CPU rasteriser in the tests projects the text quads through the overlay camera and compares the cells with the font (not mirrored, not upside down, in the top left corner, at least 30 pixels high at 720p). The mean CPU frame is unchanged (OpenGL 14.6 ms, Vulkan 60 ms, which is card 9-152). **Not done: nobody has looked at the picture.** The tests prove the geometry and the numbers, and the window runs on OpenGL and Vulkan ran to the end, but whether the text is readable on a real screen (size, colour over the sky and the tower) is for the owner to judge. Not covered: characters other than the ones listed are left out (no lower case); no font file, no menus, no text over the width of 20 characters (that is the general text layer, an option left for later); the glyph meshes are 1 to 20 squares each and the screen holds at most 120 instances.
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -170,7 +189,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | W2 | Playable core: tower, aim, fire, reset, orbit camera, OpenGL and Vulkan (card 9-144, built: section 5a) | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame; mean CPU frame with 300 boxes at most 16.7 ms (report only) | 2 |
 | W3 | Record and replay a game (card 9-145, built: section 5b) | a replay ends with the same state hash as the game | 2 |
 | W4 | Impact sounds on the speakers (card 9-19, built: section 5c) | a hit is heard in the game | 2 |
-| W5 | Text on screen: shots left and score (card 9-20) | both are readable | 2 |
+| W5 | Text on screen: shots left and score (card 9-20, built: section 5d) | both are readable | 2 |
 | W6 | Three levels, scoring, win and lose | the three levels can be finished | 1 |
 | W7 | Wrecking ball on a chain or rod | a level that uses it passes the section 4 measures | 2 |
 

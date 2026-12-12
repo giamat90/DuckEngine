@@ -3,6 +3,7 @@
 
 mod common;
 mod game;
+mod hud;
 mod impacts;
 mod no_allocation;
 mod replay;

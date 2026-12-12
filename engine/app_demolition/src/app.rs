@@ -29,7 +29,7 @@ const TITLE_GL: &str = "DuckEngine 9-144: demolition (OpenGL)";
 const TITLE_VULKAN: &str = "DuckEngine 9-144: demolition (Vulkan)";
 
 /// Resources of each kind a Null device holds: one uniform buffer per scene object and the meshes.
-const NULL_POOL: u32 = 512;
+const NULL_POOL: u32 = 1024;
 
 /// Milliseconds in a second.
 const MS_PER_SECOND: f64 = 1000.0;

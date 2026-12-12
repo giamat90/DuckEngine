@@ -21,12 +21,21 @@ pub(crate) const FIXED: usize = 301;
 pub(crate) struct Recorder {
     pub(crate) draws: u32,
     pub(crate) instances: Vec<MeshInstance>,
+    /// How many times the overlay was handed over, and what it held the last time.
+    pub(crate) overlays: u32,
+    pub(crate) overlay: Vec<MeshInstance>,
 }
 
 impl Draw for Recorder {
     fn draw(&mut self, scene: &MeshScene) -> Result<(), Error> {
         self.draws += 1;
         self.instances = scene.instances().to_vec();
+        Ok(())
+    }
+
+    fn overlay(&mut self, overlay: &MeshScene) -> Result<(), Error> {
+        self.overlays += 1;
+        self.overlay = overlay.instances().to_vec();
         Ok(())
     }
 }
