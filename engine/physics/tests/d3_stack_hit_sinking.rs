@@ -14,7 +14,8 @@
 //! and 200 m/s (worst deepest centre): by default box 0.134, capsule 0.297, sphere 0.278; with 16
 //! sub-steps 0.471, 0.360 and 0.315; with `STIFF_CONTACTS` 0.423, 0.403 and 0.312. Both help the
 //! box and the capsule; for the sphere it depends on the speed (at 59 m/s its worst is 0.315 with
-//! 16 sub-steps and 0.437 with the preset against 0.341 by default). Card 9-88 found no setting
+//! 16 sub-steps and 0.437 with the preset against 0.341 by default; after card 9-134, over the nine
+//! start points of the pin below: 0.381 with 16 sub-steps, 0.437 with the preset, 0.344 by default). Card 9-88 found no setting
 //! that holds every form above 200 m/s; its cases were not measured again, and the wide sample
 //! below covers only the box and the capsule up to 300 m/s. These are observations, not promises.
 
@@ -231,14 +232,15 @@ fn sixteen_sub_steps_keep_a_stack_hit_by_a_box_or_a_capsule_up_to_200_m_s_near_r
 }
 
 #[test]
-fn at_59_m_s_stiff_contacts_keep_a_stack_hit_by_a_sphere_up_better_and_more_sub_steps_do_not()
+fn at_59_m_s_stiff_contacts_keep_a_stack_hit_by_a_sphere_up_better_than_the_default_or_16_sub_steps()
 -> Result<(), PhysicsError> {
-    // Measured (worst of 9): 0.344 by default, 0.315 with 16 sub-steps, 0.437 with the preset.
+    // Measured (worst of 9): 0.344 by default, 0.381 with 16 sub-steps, 0.437 with the preset. Before
+    // card 9-134 (equal points of a face contact merged) 16 sub-steps gave 0.315, under the default.
     let [_, _, (_, sphere)] = forms();
     let (default, _) = sinking(&sphere, 59.0, d3::SolverConfig::DEFAULT)?;
     let (more, _) = sinking(&sphere, 59.0, sub_steps(MANY_SUB_STEPS))?;
     let (stiff, _) = sinking(&sphere, 59.0, d3::SolverConfig::STIFF_CONTACTS)?;
-    assert!(more < default, "16 sub-steps {more}, default {default}");
     assert!(stiff > default, "stiff {stiff}, default {default}");
+    assert!(stiff > more, "stiff {stiff}, 16 sub-steps {more}");
     Ok(())
 }

@@ -87,6 +87,14 @@ impl<const N: usize> Candidates<N> {
         }
     }
 
+    /// Adds `contact` unless one equal to it (point and separation) is kept already
+    /// (card 9-134: a face cut down to a line or a point repeats its corners).
+    fn push_new(&mut self, contact: ContactPoint3) {
+        if !self.as_slice().contains(&contact) {
+            self.push(contact);
+        }
+    }
+
     pub(super) fn from_polygon(
         polygon: &Polygon<N>,
         plane_point: Vec3,
@@ -109,8 +117,7 @@ impl<const N: usize> Candidates<N> {
             })
             .filter(|contact| contact.separation <= margin);
         for contact in kept {
-            list.items[list.len] = contact;
-            list.len += 1;
+            list.push_new(contact);
         }
         list
     }
@@ -277,6 +284,44 @@ mod tests {
         assert!((list.as_slice()[0].separation + 0.5).abs() < 1e-6);
         assert!(near(list.as_slice()[0].point, Vec3::new(0.0, 0.05, 0.0)));
         assert!(near(list.as_slice()[1].point, Vec3::new(1.0, 0.2, 0.0)));
+    }
+
+    fn polygon_of(corners: &[Vec3]) -> Polygon<CAPACITY> {
+        let mut polygon = Polygon::<CAPACITY>::empty();
+        for corner in corners {
+            polygon.push(*corner);
+        }
+        polygon
+    }
+
+    #[test]
+    fn equal_corners_make_one_contact_an_edge_touch_two_and_a_corner_touch_one() {
+        // Card 9-134: a clipped face that is cut down to a line or a point repeats its corners.
+        let on_plane = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        let kept = |corners: &[Vec3]| {
+            let polygon = polygon_of(corners);
+            Candidates::from_polygon(&polygon, Vec3::ZERO, Vec3::Y, 0.0).len
+        };
+        let edge = [
+            on_plane(0.0, 0.0),
+            on_plane(1.0, 0.0),
+            on_plane(1.0, 0.0),
+            on_plane(0.0, 0.0),
+        ];
+        assert_eq!(kept(&edge), 2);
+        assert_eq!(kept(&[on_plane(2.0, 3.0); 4]), 1);
+        let face = [
+            on_plane(0.0, 0.0),
+            on_plane(1.0, 0.0),
+            on_plane(1.0, 1.0),
+            on_plane(0.0, 1.0),
+        ];
+        assert_eq!(kept(&face), 4);
+        // Points that differ by one bit are not merged, and the same point at another depth is not.
+        let near_equal = [on_plane(0.0, 0.0), on_plane(f32::EPSILON, 0.0)];
+        assert_eq!(kept(&near_equal), 2);
+        let deeper = [on_plane(0.0, 0.0), Vec3::new(0.0, -0.1, 0.0)];
+        assert_eq!(kept(&deeper), 2);
     }
 
     #[test]

@@ -193,7 +193,9 @@ fn with_block_contacts_the_elastic_pair_gains_a_third_of_that_or_less() -> Resul
 {
     let default = largest((SolverConfig::DEFAULT, 190.0, 0.0))?;
     let seen = largest((BLOCK, 190.0, 0.0))?;
-    assert_between(seen, [(0.21, 0.24), (0.76, 0.79), (0.49, 0.52)]);
+    // Card 9-134: the head-on start was 0.76 to 0.79 before equal points of a face contact were
+    // merged (0.22 and 0.50 for the others, as now).
+    assert_between(seen, [(0.21, 0.24), (0.51, 0.53), (0.49, 0.52)]);
     for (block, default) in seen.into_iter().zip(default) {
         assert!(block * 3.0 < default, "{seen:?} against {default:?}");
     }
