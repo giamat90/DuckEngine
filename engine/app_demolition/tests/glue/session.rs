@@ -101,3 +101,35 @@ fn an_object_that_moves_is_written_again() -> Result<(), Failure> {
     assert!(session.renderer().uploads() > 0);
     Ok(())
 }
+
+#[test]
+fn a_session_with_no_replay_has_no_verdict_and_is_never_finished() -> Result<(), Failure> {
+    let (_, session) = null_session(Source::Player)?;
+    assert!(session.verdict().is_none());
+    assert!(!session.replay_finished());
+    Ok(())
+}
+
+#[test]
+fn a_session_plays_a_replay_to_its_end_and_agrees_with_it() -> Result<(), Failure> {
+    use app_demolition::replay::Replay;
+    // The scripted session is the game that gets recorded.
+    let (mut device, mut scripted) = null_session(Source::Script)?;
+    for _ in 0..400 {
+        scripted.frame(&mut device, STEP_TICKS)?;
+    }
+    let recorded: Replay = scripted.game().replay();
+    let (mut device, mut session) = null_session(Source::Player)?;
+    session.start_replay(recorded);
+    assert!(!session.replay_finished());
+    let mut frames = 0;
+    while !session.replay_finished() {
+        // The wall clock handed in is ignored: a replay brings its own time.
+        session.frame(&mut device, STEP_TICKS * 7)?;
+        frames += 1;
+        assert!(frames < 1000, "the replay never ended");
+    }
+    assert!(session.verdict().is_some_and(|v| v.agrees()));
+    assert_eq!(session.game().state_hash(), scripted.game().state_hash());
+    Ok(())
+}

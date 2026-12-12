@@ -3,6 +3,7 @@
 //! file only owns the window, the clock and the device.
 
 use crate::cli::{Args, Report, RunError};
+use crate::replay::{MAX_FILE_BYTES, Replay};
 use crate::session::{Session, Source};
 use adapter_render_gl::GlDevice;
 use adapter_render_vk::VulkanDevice;
@@ -17,6 +18,8 @@ use platform::window::EventQueue;
 use render::desc::SurfaceDesc;
 use render::device::IRenderDevice;
 use render::null::NullDevice;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const TITLE_GL: &str = "DuckEngine 9-144: demolition (OpenGL)";
@@ -33,13 +36,72 @@ fn asset_for(vulkan: bool) -> &'static [u8] {
     if vulkan { LIT_SPIRV } else { LIT_GLSL }
 }
 
-/// Where a session takes its requests from.
-fn source_for(script: bool) -> Source {
-    if script {
-        Source::Script
-    } else {
-        Source::Player
+/// What a run does besides drawing: where its requests come from, a replay to play, a file to
+/// write the game to.
+#[derive(Clone, Debug, Default)]
+pub struct Job {
+    /// Fire the scripted shots.
+    pub script: bool,
+    /// Play this replay instead of taking requests from anywhere else.
+    pub replay: Option<Replay>,
+    /// Write the game here when the run ends.
+    pub record: Option<PathBuf>,
+}
+
+impl Job {
+    /// A job of `script` or of the player, nothing else.
+    #[must_use]
+    pub fn of(script: bool) -> Self {
+        Self {
+            script,
+            ..Self::default()
+        }
     }
+
+    fn source(&self) -> Source {
+        if self.script {
+            Source::Script
+        } else {
+            Source::Player
+        }
+    }
+
+    /// A session of this job: a replay, when there is one, starts playing.
+    fn session(&self, session: Result<Session, app_sandbox3d::Error>) -> Result<Session, RunError> {
+        let mut session = session.map_err(failed)?;
+        if let Some(replay) = &self.replay {
+            session.start_replay(replay.clone());
+        }
+        Ok(session)
+    }
+}
+
+/// The text of the file at `path`, at most [`MAX_FILE_BYTES`] bytes of it.
+fn read_text(path: &Path) -> Result<String, RunError> {
+    let named = |what: &str, error: &dyn std::fmt::Display| {
+        RunError::Failed(format!("{what} {}: {error}", path.display()))
+    };
+    let file = std::fs::File::open(path).map_err(|e| named("cannot open", &e))?;
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| named("cannot read", &e))?;
+    Ok(text)
+}
+
+/// The replay in the file at `path`.
+fn read_replay(path: &Path) -> Result<Replay, RunError> {
+    Replay::parse(&read_text(path)?)
+        .map_err(|e| RunError::Failed(format!("{}: {e}", path.display())))
+}
+
+/// The job the command line asked for; a replay file is read here.
+fn job_of(args: &Args) -> Result<Job, RunError> {
+    Ok(Job {
+        script: args.script,
+        replay: args.replay.as_deref().map(read_replay).transpose()?,
+        record: args.record.clone(),
+    })
 }
 
 /// The wall time the frames' own work took.
@@ -66,19 +128,26 @@ impl Timing {
     }
 }
 
-fn report(frames: u32, session: &Session, timing: &Timing) -> Report {
-    Report {
+/// The report of a run that ended; the game is written to the file the job names.
+fn report(frames: u32, session: &Session, timing: &Timing, job: &Job) -> Result<Report, RunError> {
+    if let Some(path) = &job.record {
+        std::fs::write(path, session.game().replay().to_text())
+            .map_err(|e| RunError::Failed(format!("cannot write {}: {e}", path.display())))?;
+    }
+    Ok(Report {
         frames,
         state_hash: session.game().state_hash(),
         mean_cpu_ms: timing.mean_ms(),
-    }
+        verdict: session.verdict(),
+    })
 }
 
-/// Runs `frames` frames on the Null device, with no window and no wall clock.
+/// Runs `frames` frames on the Null device, with no window and no wall clock (a replay runs to its
+/// end when `frames` is `None`).
 ///
 /// # Errors
 /// [`RunError::Failed`] when the session cannot be built or a frame fails.
-pub fn run_null(frames: u32, script: bool) -> Result<Report, RunError> {
+pub fn run_null(frames: Option<u32>, job: &Job) -> Result<Report, RunError> {
     let mut device = NullDevice::with_capacity(NULL_POOL);
     let surface = device
         .create_surface(SurfaceDesc {
@@ -88,21 +157,23 @@ pub fn run_null(frames: u32, script: bool) -> Result<Report, RunError> {
         })
         .map_err(failed)?;
     let program = Program::parse(LIT_GLSL).map_err(failed)?;
-    let mut session = Session::new(
+    let mut session = job.session(Session::new(
         &mut device,
         &program,
         (surface, (WIDTH, HEIGHT)),
-        source_for(script),
-    )
-    .map_err(failed)?;
+        job.source(),
+    ))?;
     let mut timing = Timing::default();
-    let drawn = count_frames(Some(frames), |_| {
+    let drawn = count_frames(frames, |_| {
+        if session.replay_finished() {
+            return Ok(Step::Closing);
+        }
         let started = Instant::now();
         session.frame(&mut device, STEP_TICKS).map_err(failed)?;
         timing.add(started.elapsed());
         Ok(Step::Drawn)
     })?;
-    Ok(report(drawn, &session, &timing))
+    report(drawn, &session, &timing, job)
 }
 
 /// One frame of the window: follows the framebuffer, takes the time since the last frame, runs
@@ -133,7 +204,7 @@ fn run_window<D: Backend>(
     frames: Option<u32>,
     title: &'static str,
     asset: &[u8],
-    script: bool,
+    job: &Job,
 ) -> Result<Report, RunError> {
     let mut opened = Opened::<D>::open_with(title)?;
     let size = first_size(&mut opened)?;
@@ -146,19 +217,18 @@ fn run_window<D: Backend>(
         })
         .map_err(failed)?;
     let program = Program::parse(asset).map_err(failed)?;
-    let mut session = Session::new(
+    let mut session = job.session(Session::new(
         &mut opened.device,
         &program,
         (surface, size),
-        source_for(script),
-    )
-    .map_err(failed)?;
+        job.source(),
+    ))?;
     let mut queue = EventQueue::with_capacity(EVENT_CAPACITY);
     let mut last = Instant::now();
     let mut timing = Timing::default();
     let drawn = count_frames(frames, |_| {
         let closing = opened.pump(&mut queue, |event| session.apply(event));
-        if closing || session.quit() {
+        if closing || session.quit() || session.replay_finished() {
             return Ok(Step::Closing);
         }
         let started = Instant::now();
@@ -169,7 +239,7 @@ fn run_window<D: Backend>(
         std::thread::sleep(FRAME);
         Ok(step)
     })?;
-    Ok(report(drawn, &session, &timing))
+    report(drawn, &session, &timing, job)
 }
 
 /// Runs what the command line asked for.
@@ -178,16 +248,19 @@ fn run_window<D: Backend>(
 /// [`RunError::NoDevice`] when the window or the graphics device cannot be set up,
 /// [`RunError::Failed`] for anything else.
 pub fn run(args: &Args) -> Result<Report, RunError> {
+    let job = job_of(args)?;
     if args.vulkan {
-        return run_window::<VulkanDevice>(args.frames, TITLE_VULKAN, asset_for(true), args.script);
+        return run_window::<VulkanDevice>(args.frames, TITLE_VULKAN, asset_for(true), &job);
     }
     if !args.null {
-        return run_window::<GlDevice>(args.frames, TITLE_GL, asset_for(false), args.script);
+        return run_window::<GlDevice>(args.frames, TITLE_GL, asset_for(false), &job);
     }
-    let frames = args
-        .frames
-        .ok_or_else(|| RunError::Failed("`--null` needs `--frames N`".to_owned()))?;
-    run_null(frames, args.script)
+    if args.frames.is_none() && job.replay.is_none() {
+        return Err(RunError::Failed(
+            "`--null` needs `--frames N` or `--replay FILE`".to_owned(),
+        ));
+    }
+    run_null(args.frames, &job)
 }
 
 #[cfg(test)]

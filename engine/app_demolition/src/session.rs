@@ -2,6 +2,7 @@
 
 use crate::controls::{Controls, Requests};
 use crate::game::{FrameReport, Game, OBJECTS};
+use crate::replay::{Player, Replay, Verdict};
 use crate::script;
 use app_sandbox3d::Error;
 use app_sandbox3d::renderer::{Renderer, Target};
@@ -26,6 +27,8 @@ pub struct Session {
     renderer: Renderer,
     controls: Controls,
     source: Source,
+    /// A replay being played: it decides every frame, whatever the source says.
+    player: Option<Player>,
     frames: u32,
 }
 
@@ -47,8 +50,31 @@ impl Session {
             renderer,
             controls: Controls::new()?,
             source,
+            player: None,
             frames: 0,
         })
+    }
+
+    /// Starts playing `replay` on a game at its start: from now on the replay decides every
+    /// frame, the keyboard and the clock are ignored.
+    pub fn start_replay(&mut self, replay: Replay) {
+        self.player = Some(Player::new(replay));
+    }
+
+    /// Whether a replay is being played and has nothing left to do.
+    #[must_use]
+    pub fn replay_finished(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|player| player.finished(self.game.steps()))
+    }
+
+    /// What the replay found, when one was played: its steps and hash against the game's.
+    #[must_use]
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.player
+            .as_ref()
+            .map(|player| player.verdict(self.game.steps(), self.game.state_hash()))
     }
 
     /// Takes in one window event.
@@ -114,9 +140,12 @@ impl Session {
         device: &mut dyn IRenderDevice,
         frame_ticks: u64,
     ) -> Result<FrameReport, Error> {
-        let (requests, ticks) = match self.source {
-            Source::Player => (self.controls.requests(), frame_ticks),
-            Source::Script => (script::requests(self.frames), STEP_TICKS),
+        let (requests, ticks) = match (&mut self.player, self.source) {
+            (Some(player), _) => player
+                .next_frame(self.game.steps())
+                .unwrap_or((Requests::default(), 0)),
+            (None, Source::Player) => (self.controls.requests(), frame_ticks),
+            (None, Source::Script) => (script::requests(self.frames), STEP_TICKS),
         };
         self.controls.begin_frame();
         self.frames += 1;

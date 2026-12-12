@@ -1,16 +1,18 @@
-//! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script]`.
+//! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE]`.
 
+use crate::replay::Verdict;
 use core::fmt;
+use std::path::PathBuf;
 
 pub use app_sandbox3d::cli::{
     EXIT_FAILED, EXIT_NO_DEVICE, EXIT_OK, EXIT_USAGE, MAX_FRAMES, Outcome, RunError,
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_demolition [--frames N] [--null] [--vulkan] [--script]  (--null: no window, needs --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard)";
+pub const USAGE: &str = "usage: app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE]  (--null: no window, needs --frames or --replay; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard; --record: write the game, its shots and its final state hash, to FILE when the run ends; --replay: play a recorded game one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --script, --record or --frames)";
 
 /// What the command line asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Args {
     /// Stop after this many frames.
     pub frames: Option<u32>,
@@ -20,6 +22,10 @@ pub struct Args {
     pub vulkan: bool,
     /// Play the scripted shots.
     pub script: bool,
+    /// Write the game to this file when the run ends.
+    pub record: Option<PathBuf>,
+    /// Play the game recorded in this file and check its final hash.
+    pub replay: Option<PathBuf>,
 }
 
 /// Why the command line was refused.
@@ -35,6 +41,10 @@ pub enum ArgsError {
     NullNeedsFrames,
     /// `--vulkan` with `--null`.
     VulkanWithNull,
+    /// `--record` or `--replay` without a file name.
+    MissingPath(&'static str),
+    /// `--replay` with `--script`, `--record` or `--frames`.
+    ReplayAlone,
 }
 
 impl fmt::Display for ArgsError {
@@ -50,6 +60,10 @@ impl fmt::Display for ArgsError {
             }
             Self::NullNeedsFrames => f.write_str("`--null` needs `--frames N`"),
             Self::VulkanWithNull => f.write_str("`--vulkan` cannot be combined with `--null`"),
+            Self::MissingPath(flag) => write!(f, "`{flag}` needs a file name"),
+            Self::ReplayAlone => f.write_str(
+                "`--replay` cannot be combined with `--script`, `--record` or `--frames`",
+            ),
         }
     }
 }
@@ -62,6 +76,14 @@ fn frames_value(value: Option<String>) -> Result<u32, ArgsError> {
         Ok(n) if (1..=MAX_FRAMES).contains(&n) => Ok(n),
         _ => Err(ArgsError::BadValue(value)),
     }
+}
+
+/// The file name after `flag`.
+fn path_value(value: Option<String>, flag: &'static str) -> Result<PathBuf, ArgsError> {
+    value
+        .filter(|name| !name.is_empty())
+        .map(PathBuf::from)
+        .ok_or(ArgsError::MissingPath(flag))
 }
 
 impl Args {
@@ -78,10 +100,17 @@ impl Args {
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
                 "--script" => parsed.script = true,
+                "--record" => parsed.record = Some(path_value(args.next(), "--record")?),
+                "--replay" => parsed.replay = Some(path_value(args.next(), "--replay")?),
                 _ => return Err(ArgsError::Unknown(flag)),
             }
         }
-        if parsed.null && parsed.frames.is_none() {
+        if parsed.replay.is_some()
+            && (parsed.script || parsed.record.is_some() || parsed.frames.is_some())
+        {
+            return Err(ArgsError::ReplayAlone);
+        }
+        if parsed.null && parsed.frames.is_none() && parsed.replay.is_none() {
             return Err(ArgsError::NullNeedsFrames);
         }
         if parsed.null && parsed.vulkan {
@@ -101,6 +130,8 @@ pub struct Report {
     /// Mean wall time of a frame's own work (game, physics, drawing: not the wait between frames),
     /// in milliseconds; zero when no frame was drawn. Report only.
     pub mean_cpu_ms: f64,
+    /// What a replay found at its end; `None` when the run was not a replay.
+    pub verdict: Option<Verdict>,
 }
 
 /// Reads the arguments, runs `run` and turns the result into an exit code and a message.
@@ -119,13 +150,7 @@ where
         }
     };
     match run(&args) {
-        Ok(report) => Outcome {
-            code: EXIT_OK,
-            message: format!(
-                "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms",
-                report.frames, report.state_hash, report.mean_cpu_ms
-            ),
-        },
+        Ok(report) => finished(&report),
         Err(error) => Outcome {
             code: match error {
                 RunError::NoDevice(_) => EXIT_NO_DEVICE,
@@ -134,6 +159,22 @@ where
             message: error.to_string(),
         },
     }
+}
+
+/// The outcome of a run that ended: a replay that ended on another hash is a failure.
+fn finished(report: &Report) -> Outcome {
+    let mut message = format!(
+        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms",
+        report.frames, report.state_hash, report.mean_cpu_ms
+    );
+    let mut code = EXIT_OK;
+    if let Some(verdict) = report.verdict {
+        message = format!("{verdict}\n{message}");
+        if !verdict.agrees() {
+            code = EXIT_FAILED;
+        }
+    }
+    Outcome { code, message }
 }
 
 #[cfg(test)]

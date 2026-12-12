@@ -10,5 +10,6 @@ pub mod cli;
 pub mod controls;
 pub mod game;
 pub mod level;
+pub mod replay;
 pub mod script;
 pub mod session;
