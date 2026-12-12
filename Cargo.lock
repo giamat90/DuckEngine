@@ -59,12 +59,14 @@ dependencies = [
 name = "app_demolition"
 version = "0.1.0"
 dependencies = [
+ "adapter_audio_miniaudio",
  "adapter_render_gl",
  "adapter_render_vk",
  "adapter_window_glfw",
  "app_sandbox3d",
  "app_sprite_sample",
  "assets",
+ "audio",
  "base",
  "ecs",
  "frame",

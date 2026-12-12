@@ -19,7 +19,7 @@ The working title "Wrecking Crew" used in the session is the name of a Nintendo 
 | Lit, textured scene, orbit camera | `app_sandbox3d`, `render` | the sample is capped at 128 pieces and 160 objects; one directional light, no shadows |
 | Aiming | `input` actions, keys and pointer | none needed: yaw, pitch and power, no ray cast (the engine has none) |
 | Replay | `World::state_hash`, determinism D0 and D1 | recording the shots is new, small code |
-| Impact sound | `sync_audio` cues, `adapter_audio_miniaudio` | no game loop sends sound to the device (card 9-19); pan follows world x only, so it is wrong after the camera orbits |
+| Impact sound | `sync_audio` cues, `adapter_audio_miniaudio` | the game plays impacts on the default device (card 9-19, section 5c); the sandbox 2D still sends nothing to a device |
 | Score and text on screen | none | no text drawing (card 9-20) |
 
 ## 3. The main risk
@@ -143,6 +143,23 @@ Command line: `--record FILE` writes the game when the run ends (with `--script`
 
 Results (this laptop): the scripted game of 900 frames recorded and replayed on the Null device, in the OpenGL window and in the Vulkan window ends on `a2fa5e12f3fcb51d` every time, the hash W2 reported (the window runs were done by hand with the binary; the tests cover the Null device). A game with a reset in the middle replays from the reset to the same hash (a test). The same replay on 1 and on 4 solver workers ends on the recorded hash (a test). A replay with one shot left out ends on another hash, so the check can fail. Not covered: a replay made on another machine (the hash is the same across machines only with the `cross-platform-determinism` feature, and no replay file has been moved between Windows and Linux); a game with a reset in the middle records only what came after the reset; a game of more than 1 000 000 steps (4.6 hours) writes a file that `--replay` refuses; a replay of 1 000 000 steps takes minutes to run (the file is small, the work is not bounded by its size); the aim keys, the camera and the clock are not recorded (they do not touch the physics).
 
+### 5c. What W4 built (card 9-19)
+
+The game now makes the sound of a hit. After each physics step the game compares the velocity of every moving body (the tower's 300 boxes and the balls) with the one it had after the step before; a change of at least 2 m/s is an impact (gravity changes it by 0.16 m/s a step, so only a contact reaches that). This only reads the physics world, so listening changes nothing in the simulation: the scripted game still ends on `a2fa5e12f3fcb51d` with the sound on or off (a test). A collapsing tower has hundreds of boxes hitting at once, so a frame keeps only its six loudest impacts. Each becomes a voice of the audio engine: the gain follows how hard the hit was (0.2 at the threshold, 1 from 12 m/s), the pan follows where the body is seen from the camera (distance to the side of the view axis, 8 m to hard left or right), so it follows the camera when it is orbited (the sandbox panned by world x only). One click (a 50 ms decaying tone) is the only sound. Everything the voices add up to goes through a soft limiter that keeps every sample inside -1 and 1, so a pile of hits does not clip on the device.
+
+```mermaid
+flowchart LR
+    PH["physics step"] -->|"velocity change per body"| IM["Impacts: 6 loudest of the frame"]
+    IM -->|"gain by jolt, pan by camera"| EN["AudioEngine: 24 voices"]
+    EN --> PR["AudioProcessor"] --> LI["soft limiter"]
+    LI -->|"window runs"| DV["default sound device, its own thread"]
+    LI -->|"--null runs"| MX["mixed in the program: loudest sample reported"]
+```
+
+Command line: sound is on by default. In a window it is played on the default sound device (miniaudio) and the run ends with `sound on the device, N callbacks, M underruns`; with no usable sound device (none, or one that will not open or start) the game runs silent and says `sound off: no usable sound device`; the report also counts the impacts the engine refused (no free voice, a full queue: lost, not retried). With `--null` the sound is mixed in the program (one 1/60 s block a frame, nothing is heard) and the run reports the loudest sample, which is how a test or a headless run knows a hit was heard. `--no-sound` turns it off.
+
+Results (this laptop): in the scripted game of 900 frames nothing is heard before the first shot (frame 30), the first hit is heard on frame 42, 12 frames (0.2 s) after it, and the loudest sample is 0.75 (inside the limit). No allocator call in any of 700 script frames with the renderer and the sound on (Null device, the game's thread; the device's own thread is not counted, but its callback is a command drain, a mix and the limiter, and allocates nothing by reading). On the real device the OpenGL and the Vulkan window runs counted 2481 and 6509 callbacks with 0 underruns, and ended on the same hash. **Not done: nobody has listened to it.** The tests prove that the engine is given the hit, with the right gain and side, and that the device pulls the mixed sound; whether it sounds good, is the right loudness or has the right side on the owner's speakers is for the owner to judge. Not covered: a body that rolls with a velocity noise above 2 m/s a step would sound every step (the tower at rest and about 150 frames of a collapse were listened for, not a long roll); a body the world no longer has is still looked up every step. The click is a plain tone; a ball and a box sound the same; sounds are not recorded in a replay (they follow from the physics).
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -152,7 +169,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | W1 | Feasibility of the shot (section 4) | the table of section 4 is filled and the owner has said go or no-go | 1 |
 | W2 | Playable core: tower, aim, fire, reset, orbit camera, OpenGL and Vulkan (card 9-144, built: section 5a) | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame; mean CPU frame with 300 boxes at most 16.7 ms (report only) | 2 |
 | W3 | Record and replay a game (card 9-145, built: section 5b) | a replay ends with the same state hash as the game | 2 |
-| W4 | Impact sounds on the speakers (card 9-19) | a hit is heard in the game | 2 |
+| W4 | Impact sounds on the speakers (card 9-19, built: section 5c) | a hit is heard in the game | 2 |
 | W5 | Text on screen: shots left and score (card 9-20) | both are readable | 2 |
 | W6 | Three levels, scoring, win and lose | the three levels can be finished | 1 |
 | W7 | Wrecking ball on a chain or rod | a level that uses it passes the section 4 measures | 2 |

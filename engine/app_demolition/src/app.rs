@@ -2,9 +2,11 @@
 //! Vulkan. As in the sandbox, everything that decides what happens is in [`crate::session`]; this
 //! file only owns the window, the clock and the device.
 
-use crate::cli::{Args, Report, RunError};
+use crate::cli::{Args, Report, RunError, SoundReport, SoundSetting};
 use crate::replay::{MAX_FILE_BYTES, Replay};
 use crate::session::{Session, Source};
+use crate::sound::{GameAudio, SetupError, start_on};
+use adapter_audio_miniaudio::MiniaudioDevice;
 use adapter_render_gl::GlDevice;
 use adapter_render_vk::VulkanDevice;
 use app_sandbox3d::app::{SizePlan, plan_size, ticks_between};
@@ -14,6 +16,7 @@ use app_sprite_sample::app::{EVENT_CAPACITY, FRAME, HEIGHT, Opened, WIDTH, faile
 use app_sprite_sample::backend::Backend;
 use app_sprite_sample::looping::{Step, count_frames};
 use assets::dshd::Program;
+use audio::device::IAudioDevice;
 use platform::window::EventQueue;
 use render::desc::SurfaceDesc;
 use render::device::IRenderDevice;
@@ -46,6 +49,8 @@ pub struct Job {
     pub replay: Option<Replay>,
     /// Write the game here when the run ends.
     pub record: Option<PathBuf>,
+    /// Play no sound.
+    pub no_sound: bool,
 }
 
 impl Job {
@@ -108,6 +113,7 @@ fn job_of(args: &Args) -> Result<Job, RunError> {
         script: args.script,
         replay: args.replay.as_deref().map(read_replay).transpose()?,
         record: args.record.clone(),
+        no_sound: args.sound == SoundSetting::Off,
     })
 }
 
@@ -135,8 +141,44 @@ impl Timing {
     }
 }
 
+/// A sound that could not be set up, as the error of the run.
+fn sound_failed(error: SetupError) -> RunError {
+    RunError::Failed(error.to_string())
+}
+
+/// The default sound device, started, and the game's side of its sound.
+fn open_sound() -> Result<(GameAudio, MiniaudioDevice), SetupError> {
+    let mut device = MiniaudioDevice::new();
+    let audio = start_on(&mut device)?;
+    Ok((audio, device))
+}
+
+/// Stops the sound device, if there is one, and says what it counted; `unheard` when there is
+/// none.
+fn finish_sound(
+    device: Option<&mut MiniaudioDevice>,
+    unheard: SoundReport,
+    refused: u32,
+) -> SoundReport {
+    let Some(device) = device else {
+        return unheard;
+    };
+    let status = device.status();
+    let _stopped = device.stop();
+    SoundReport::Device {
+        callbacks: status.callbacks,
+        underruns: status.underruns,
+        refused,
+    }
+}
+
 /// The report of a run that ended; the game is written to the file the job names.
-fn report(frames: u32, session: &Session, timing: &Timing, job: &Job) -> Result<Report, RunError> {
+fn report(
+    frames: u32,
+    session: &Session,
+    timing: &Timing,
+    (job, sound): (&Job, SoundReport),
+) -> Result<Report, RunError> {
     if let Some(path) = &job.record {
         std::fs::write(path, session.game().replay().to_text())
             .map_err(|e| RunError::Failed(format!("cannot write {}: {e}", path.display())))?;
@@ -146,6 +188,7 @@ fn report(frames: u32, session: &Session, timing: &Timing, job: &Job) -> Result<
         state_hash: session.game().state_hash(),
         mean_cpu_ms: timing.mean_ms(),
         verdict: session.verdict(),
+        sound,
     })
 }
 
@@ -170,6 +213,9 @@ pub fn run_null(frames: Option<u32>, job: &Job) -> Result<Report, RunError> {
         (surface, (WIDTH, HEIGHT)),
         job.source(),
     ))?;
+    if !job.no_sound {
+        session.set_audio(GameAudio::mixed().map_err(sound_failed)?);
+    }
     let mut timing = Timing::default();
     let drawn = count_frames(frames, |_| {
         if session.replay_finished() {
@@ -180,7 +226,13 @@ pub fn run_null(frames: Option<u32>, job: &Job) -> Result<Report, RunError> {
         timing.add(started.elapsed());
         Ok(Step::Drawn)
     })?;
-    report(drawn, &session, &timing, job)
+    let sound = session
+        .audio()
+        .map_or(SoundReport::Off, |audio| SoundReport::Mixed {
+            peak: audio.peak(),
+            refused: session.refused(),
+        });
+    report(drawn, &session, &timing, (job, sound))
 }
 
 /// One frame of the window: follows the framebuffer, takes the time since the last frame, runs
@@ -230,6 +282,17 @@ fn run_window<D: Backend>(
         (surface, size),
         job.source(),
     ))?;
+    let (mut device, mut unheard) = (None, SoundReport::Off);
+    if !job.no_sound {
+        match open_sound() {
+            Ok((audio, opened)) => {
+                session.set_audio(audio);
+                device = Some(opened);
+            }
+            Err(error) if error.is_device_error() => unheard = SoundReport::Unavailable,
+            Err(error) => return Err(sound_failed(error)),
+        }
+    }
     let mut queue = EventQueue::with_capacity(EVENT_CAPACITY);
     let mut last = Instant::now();
     let mut timing = Timing::default();
@@ -245,8 +308,10 @@ fn run_window<D: Backend>(
         }
         std::thread::sleep(FRAME);
         Ok(step)
-    })?;
-    report(drawn, &session, &timing, job)
+    });
+    // The device is stopped whether the run ended well or not.
+    let sound = finish_sound(device.as_mut(), unheard, session.refused());
+    report(drawn?, &session, &timing, (job, sound))
 }
 
 /// Runs what the command line asked for.

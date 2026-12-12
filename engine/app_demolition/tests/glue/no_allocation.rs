@@ -100,3 +100,38 @@ fn every_frame_of_the_script_with_the_renderer_makes_no_allocator_call() -> Resu
     assert_eq!(session.game().shots_left(), MAX_SHOTS - 3);
     Ok(())
 }
+
+#[test]
+fn every_frame_of_the_script_with_the_renderer_and_the_sound_makes_no_allocator_call()
+-> Result<(), Failure> {
+    use app_demolition::session::{Session, Source};
+    use app_demolition::sound::GameAudio;
+    use assets::dshd::Program;
+    use render::desc::SurfaceDesc;
+    use render::device::IRenderDevice;
+    use render::null::NullDevice;
+    let mut device = NullDevice::with_capacity(512);
+    let surface = device.create_surface(SurfaceDesc {
+        native_token: 1,
+        width: crate::common::VIEW.0,
+        height: crate::common::VIEW.1,
+    })?;
+    let program = Program::parse(app_sandbox3d::renderer::LIT_GLSL)?;
+    let mut session = Session::new(
+        &mut device,
+        &program,
+        (surface, crate::common::VIEW),
+        Source::Script,
+    )?;
+    session.set_audio(GameAudio::mixed()?);
+    session.frame(&mut device, STEP_TICKS)?;
+    let mut loud = 0;
+    for frame in 1..700 {
+        let (result, counts) = count_allocations(|| session.frame(&mut device, STEP_TICKS));
+        result?;
+        assert_eq!(counts.calls(), 0, "frame {frame}");
+        loud += u32::from(session.audio().is_some_and(|a| a.block_peak() > 0.01));
+    }
+    assert!(loud > 20, "frames with a sound in them: {loud}");
+    Ok(())
+}

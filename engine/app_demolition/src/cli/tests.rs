@@ -57,12 +57,13 @@ fn a_run_gives_a_message_and_a_failure_an_exit_code() {
             state_hash: 0xabc,
             mean_cpu_ms: 1.234,
             verdict: None,
+            sound: SoundReport::Off,
         })
     });
     assert_eq!(ok.code, EXIT_OK);
     assert_eq!(
         ok.message,
-        "drew 3 frames, state hash 0000000000000abc, mean CPU frame 1.23 ms"
+        "drew 3 frames, state hash 0000000000000abc, mean CPU frame 1.23 ms, sound off"
     );
     let usage = execute(words(&["--nope"]), |_| unreachable!("not run"));
     assert_eq!(usage.code, EXIT_USAGE);
@@ -113,6 +114,7 @@ fn a_replay_that_ends_on_another_hash_is_a_failure_and_says_so() {
         state_hash: 0xaa,
         mean_cpu_ms: 0.5,
         verdict: Some(verdict),
+        sound: SoundReport::Off,
     };
     let ok = execute(words(&["--replay", "a.txt"]), |_| Ok(report(verdict(0xaa))));
     assert_eq!(ok.code, EXIT_OK);

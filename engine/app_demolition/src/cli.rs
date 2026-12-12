@@ -1,4 +1,4 @@
-//! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE]`.
+//! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]`.
 
 use crate::replay::Verdict;
 use core::fmt;
@@ -9,7 +9,7 @@ pub use app_sandbox3d::cli::{
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE]  (--null: no window, needs --frames or --replay; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard; --record: write the game, its shots and its final state hash, to FILE when the run ends; --replay: play a recorded game one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --script, --record or --frames)";
+pub const USAGE: &str = "usage: app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]  (--null: no window, needs --frames or --replay; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard; --record: write the game, its shots and its final state hash, to FILE when the run ends; --replay: play a recorded game one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --script, --record or --frames; --no-sound: no sound, which is otherwise played on the default device, or mixed in the program with --null)";
 
 /// What the command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -26,6 +26,18 @@ pub struct Args {
     pub record: Option<PathBuf>,
     /// Play the game recorded in this file and check its final hash.
     pub replay: Option<PathBuf>,
+    /// Whether to play sound.
+    pub sound: SoundSetting,
+}
+
+/// Whether the run plays sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SoundSetting {
+    /// Play it (the default).
+    #[default]
+    On,
+    /// `--no-sound`.
+    Off,
 }
 
 /// Why the command line was refused.
@@ -100,6 +112,7 @@ impl Args {
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
                 "--script" => parsed.script = true,
+                "--no-sound" => parsed.sound = SoundSetting::Off,
                 "--record" => parsed.record = Some(path_value(args.next(), "--record")?),
                 "--replay" => parsed.replay = Some(path_value(args.next(), "--replay")?),
                 _ => return Err(ArgsError::Unknown(flag)),
@@ -132,6 +145,57 @@ pub struct Report {
     pub mean_cpu_ms: f64,
     /// What a replay found at its end; `None` when the run was not a replay.
     pub verdict: Option<Verdict>,
+    /// What became of the sound.
+    pub sound: SoundReport,
+}
+
+/// What became of the sound of a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SoundReport {
+    /// No sound was asked for (`--no-sound`).
+    Off,
+    /// A sound was asked for and the device could not be used (there is none, or it would not
+    /// open or start); the game ran without.
+    Unavailable,
+    /// Mixed in the program, no device: the loudest sample of the run.
+    Mixed {
+        /// Loudest sample, 0 to 1.
+        peak: f32,
+        /// Impacts the engine refused (no free voice, a full queue): lost, not retried.
+        refused: u32,
+    },
+    /// Played on the device: what it counted.
+    Device {
+        /// Times the device called the mixer.
+        callbacks: u64,
+        /// Underruns the adapter saw.
+        underruns: u64,
+        /// Impacts the engine refused (no free voice, a full queue): lost, not retried.
+        refused: u32,
+    },
+}
+
+impl fmt::Display for SoundReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Off => f.write_str("sound off"),
+            Self::Unavailable => f.write_str("sound off: no usable sound device"),
+            Self::Mixed { peak, refused } => {
+                write!(
+                    f,
+                    "sound mixed, loudest sample {peak:.3}, {refused} refused"
+                )
+            }
+            Self::Device {
+                callbacks,
+                underruns,
+                refused,
+            } => write!(
+                f,
+                "sound on the device, {callbacks} callbacks, {underruns} underruns, {refused} refused"
+            ),
+        }
+    }
 }
 
 /// Reads the arguments, runs `run` and turns the result into an exit code and a message.
@@ -164,8 +228,8 @@ where
 /// The outcome of a run that ended: a replay that ended on another hash is a failure.
 fn finished(report: &Report) -> Outcome {
     let mut message = format!(
-        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms",
-        report.frames, report.state_hash, report.mean_cpu_ms
+        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {}",
+        report.frames, report.state_hash, report.mean_cpu_ms, report.sound
     );
     let mut code = EXIT_OK;
     if let Some(verdict) = report.verdict {
