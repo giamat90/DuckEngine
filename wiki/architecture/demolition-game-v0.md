@@ -199,6 +199,24 @@ stateDiagram-v2
 
 Results (this laptop): `cargo test --release -p app_demolition` plays every recorded win and loss back through the game (winning, losing, the number of shots, time for the last ball, the same hash twice; the stored hash is compared only on Windows x86-64, where it was recorded) and the three replay files also end on their recorded hash in windows on OpenGL and Vulkan. **Limits:** a recorded win reaches its target exactly (270 of 270 on level 1, 260 of 260 on level 3, 211 of 210 on level 2), so a change in the physics that moves one box changes the outcome of the recorded game and the test fails, which is the point of recording, but it means the targets are not a margin of safety; nobody has played the levels by hand, so whether they are fun, fair or too easy for a human aiming with the keys is not known (the search used the best aim of a grid, and a human is not as exact). No `--level` flag; no menu; no saved progress; the camera of a level is set by hand, not tuned by looking.
 
+### 5f. What card 9-156 built: the aim guide
+
+The cannon cannot be seen, so the player could not tell where a ball would go without spending one. While a shot can be fired (the level is being played and a shot is left) the game now draws the path of the next ball: a small yellow dot every tenth of a second of flight, up to 4.8 s, and a red ball where it first touches the floor or the tower. It follows the aim keys at once and goes when the shots are used up or the level is decided.
+
+The path is worked out with the same arithmetic as the physics: from the muzzle with the velocity of the aim, gravity first and then the move, 1/60 s a step, no air drag (a ball has none). Every step is looked at in 16 points, so a ball that would clip the top corner of the tower is not missed, and the first touching point is found by halving. It checks the floor and the box the standing tower fills, widened by the radius of the ball. The dots and the marker are put into the scene as plain drawn spheres: no entity and no body, so the physics does not know them and the scripted game still ends on `a2fa5e12f3fcb51d`.
+
+```mermaid
+flowchart LR
+    AIM["aim: yaw, pitch, power"] --> PRED["predict: steps of the physics, looked at 16 times each"]
+    LV["level: size of the tower"] --> PRED
+    PRED -->|"dots every 0.1 s"| SC["scene: small spheres"]
+    PRED -->|"first touch"| MK["scene: red marker"]
+    SC --> RN["renderer"]
+    MK --> RN
+```
+
+Tests: the dots are compared with the real ball, fired in the real game, step by step, and are within 1 cm of it; the marker is within 0.8 m along the flight, 0.5 m up and 0.3 m across of the place the real ball is when its first hit is heard (that step is the one after the touch); a straight shot hits the front face, a weak one the floor, a turned cannon moves the hit to the matching side. **Limits:** it assumes the tower stands as it began, so with a half fallen tower the marker says where the ball would meet the tower as it was, not the boxes that are left; the corners of the box are squared, so a graze of an edge is marked a little early; and nobody has seen the dots and the marker on a screen (their size and colour are guessed).
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.

@@ -141,7 +141,12 @@ fn each_level_has_its_own_tower_shots_and_camera() -> Result<(), Failure> {
     for (number, level) in LEVELS.iter().enumerate() {
         game.select_level(number)?;
         step(&mut game, Requests::default(), &mut draw)?;
-        assert_eq!(draw.instances.len(), 1 + level.boxes(), "{}", level.name);
+        assert_eq!(
+            draw.instances.len() - crate::common::guide_len(&game),
+            1 + level.boxes(),
+            "{}",
+            level.name
+        );
         assert_eq!(game.shots_left(), level.shots);
         assert_eq!(game.down(), 0);
         assert_eq!(game.steps(), 1);

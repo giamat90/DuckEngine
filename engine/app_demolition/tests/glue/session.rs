@@ -24,7 +24,11 @@ fn a_session_draws_the_floor_and_the_tower_on_the_null_device() -> Result<(), Fa
     assert_eq!(report.extracted as usize, FIXED);
     // The floor and the tower, and over them the text of the HUD: a shadow and a character each.
     let text = "LEVEL1TOWERSHOTS8/8DOWN0/270".len();
-    assert_eq!(session.renderer().stats().draws as usize, FIXED + 2 * text);
+    let guide = crate::common::guide_len(session.game());
+    assert_eq!(
+        session.renderer().stats().draws as usize,
+        FIXED + 2 * text + guide
+    );
     assert_eq!(session.size(), VIEW);
     Ok(())
 }
@@ -80,8 +84,8 @@ fn the_renderer_writes_only_the_objects_that_changed() -> Result<(), Failure> {
     session.frame(&mut device, STEP_TICKS)?;
     assert_eq!(
         session.renderer().uploads() as usize,
-        FIXED,
-        "the first frame writes all"
+        FIXED + crate::common::guide_len(session.game()),
+        "the first frame writes all, the aim guide too"
     );
     for _ in 0..250 {
         session.frame(&mut device, STEP_TICKS)?;
@@ -96,7 +100,7 @@ fn the_renderer_writes_only_the_objects_that_changed() -> Result<(), Failure> {
     );
     assert_eq!(
         session.renderer().stats().draws as usize,
-        FIXED + 2 * "LEVEL1TOWERSHOTS8/8DOWN0/270".len()
+        FIXED + 2 * "LEVEL1TOWERSHOTS8/8DOWN0/270".len() + crate::common::guide_len(session.game())
     );
     Ok(())
 }

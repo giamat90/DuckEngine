@@ -10,6 +10,7 @@ pub mod cli;
 pub mod controls;
 pub mod font;
 pub mod game;
+pub mod guide;
 pub mod hud;
 pub mod impact;
 pub mod level;

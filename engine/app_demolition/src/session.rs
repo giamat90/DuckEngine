@@ -2,7 +2,7 @@
 
 use crate::controls::{Controls, Requests};
 use crate::font;
-use crate::game::{FrameReport, Game, OBJECTS};
+use crate::game::{FrameReport, Game, SCENE_OBJECTS};
 use crate::hud::{Glyphs, INSTANCES};
 use crate::replay::{Player, Replay, Verdict};
 use crate::script;
@@ -51,7 +51,7 @@ impl Session {
         source: Source,
     ) -> Result<Self, Error> {
         let mut renderer =
-            Renderer::with_capacity(device, program, (surface, size), None, OBJECTS)?;
+            Renderer::with_capacity(device, program, (surface, size), None, SCENE_OBJECTS)?;
         let first_mesh = renderer.enable_overlay(device, program, &font::meshes(), INSTANCES)?;
         let mut game = Game::new(renderer.texture(), size)?;
         if let Some(texture) = renderer.overlay_texture() {

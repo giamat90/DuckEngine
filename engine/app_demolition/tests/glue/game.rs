@@ -1,4 +1,4 @@
-use crate::common::{FIXED, Failure, Recorder, fire, game, run, step};
+use crate::common::{FIXED, Failure, Recorder, fire, game, guide_len, run, step};
 use app_demolition::aim::Aim;
 use app_demolition::controls::Requests;
 use app_demolition::game::{Game, MAX_SHOTS};
@@ -14,7 +14,7 @@ fn a_new_game_draws_the_floor_and_the_three_hundred_boxes() -> Result<(), Failur
     let mut draw = Recorder::default();
     let report = step(&mut game, Requests::default(), &mut draw)?;
     assert_eq!(report.extracted as usize, FIXED);
-    assert_eq!(draw.instances.len(), FIXED);
+    assert_eq!(draw.instances.len() - guide_len(&game), FIXED);
     assert_eq!(game.shots_left(), MAX_SHOTS);
     Ok(())
 }
@@ -43,7 +43,7 @@ fn firing_adds_a_ball_and_uses_a_shot() -> Result<(), Failure> {
     let report = step(&mut game, fire(shot()), &mut draw)?;
     assert_eq!(report.fired, 1);
     assert_eq!(game.shots_left(), MAX_SHOTS - 1);
-    assert_eq!(draw.instances.len(), FIXED + 1);
+    assert_eq!(draw.instances.len() - guide_len(&game), FIXED + 1);
     Ok(())
 }
 
@@ -53,7 +53,7 @@ fn a_shot_that_is_not_asked_for_does_not_fire() -> Result<(), Failure> {
     let mut draw = Recorder::default();
     run(&mut game, 5, &mut draw)?;
     assert_eq!(game.shots_left(), MAX_SHOTS);
-    assert_eq!(draw.instances.len(), FIXED);
+    assert_eq!(draw.instances.len() - guide_len(&game), FIXED);
     Ok(())
 }
 
@@ -65,7 +65,10 @@ fn the_cannon_has_a_few_shots_and_then_no_more() -> Result<(), Failure> {
         step(&mut game, fire(shot()), &mut draw)?;
     }
     assert_eq!(game.shots_left(), 0);
-    assert_eq!(draw.instances.len(), FIXED + MAX_SHOTS as usize);
+    assert_eq!(
+        draw.instances.len() - guide_len(&game),
+        FIXED + MAX_SHOTS as usize
+    );
     Ok(())
 }
 
@@ -137,7 +140,7 @@ fn a_reset_gives_the_tower_and_the_shots_back() -> Result<(), Failure> {
         &mut draw,
     )?;
     assert_eq!(game.shots_left(), MAX_SHOTS);
-    assert_eq!(draw.instances.len(), FIXED);
+    assert_eq!(draw.instances.len() - guide_len(&game), FIXED);
     assert_eq!(
         game.aim(),
         Aim::new(0.0, 0.05, 40.0),

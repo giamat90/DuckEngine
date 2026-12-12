@@ -3,6 +3,7 @@
 
 mod common;
 mod game;
+mod guide;
 mod hud;
 mod impacts;
 mod levels;
