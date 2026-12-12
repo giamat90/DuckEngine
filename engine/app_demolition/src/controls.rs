@@ -1,7 +1,7 @@
 //! The controls: keys and the pointer turned into the [`Requests`] of one frame.
 //!
 //! Arrow keys turn and lift the cannon, Q and E take power off and add it, Space or the primary
-//! button fires, R starts the level again, a drag with the secondary button orbits the camera, the
+//! button fires, R starts the level again, N goes on to the next level once one is won, a drag with the secondary button orbits the camera, the
 //! wheel zooms, Escape or closing the window ends the game.
 
 use crate::aim::Aim;
@@ -17,6 +17,8 @@ const SECONDARY: u8 = 1;
 pub struct Requests {
     /// Start the level again.
     pub reset: bool,
+    /// Go on to the next level (only a won level has one).
+    pub next: bool,
     /// Fire the cannon.
     pub fire: bool,
     /// Turn to the left (positive) or right, as an axis from -1 to 1.
@@ -45,6 +47,7 @@ struct Actions {
     look: ActionId,
     zoom: ActionId,
     reset: ActionId,
+    next: ActionId,
     quit: ActionId,
 }
 
@@ -72,6 +75,7 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
     let less = button("less", Binding::Key(KeyCode::Q))?;
     let fire = button("fire", Binding::Key(KeyCode::Space))?;
     let reset = button("reset", Binding::Key(KeyCode::R))?;
+    let next = button("next", Binding::Key(KeyCode::N))?;
     let quit = button("quit", Binding::Key(KeyCode::Escape))?;
     let look = button("look", Binding::MouseButton(SECONDARY))?;
     map.bind(play, fire, Binding::MouseButton(PRIMARY))?;
@@ -88,6 +92,7 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
         look,
         zoom,
         reset,
+        next,
         quit,
     };
     Ok((map, actions))
@@ -136,6 +141,7 @@ impl Controls {
         let input = &self.input;
         Requests {
             reset: input.pressed(actions.reset),
+            next: input.pressed(actions.next),
             fire: input.pressed(actions.fire),
             turn: self.pair(actions.left, actions.right),
             lift: self.pair(actions.up, actions.down),

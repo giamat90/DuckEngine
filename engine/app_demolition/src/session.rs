@@ -91,8 +91,15 @@ impl Session {
 
     /// Starts playing `replay` on a game at its start: from now on the replay decides every
     /// frame, the keyboard and the clock are ignored.
-    pub fn start_replay(&mut self, replay: Replay) {
+    ///
+    /// # Errors
+    /// [`Error::Render`] when the replay is of a level there is not, or the error of whatever
+    /// cannot be built.
+    pub fn start_replay(&mut self, replay: Replay) -> Result<(), Error> {
+        self.game
+            .select_level(usize::try_from(replay.level).unwrap_or(usize::MAX))?;
         self.player = Some(Player::new(replay));
+        Ok(())
     }
 
     /// Whether a replay is being played and has nothing left to do.

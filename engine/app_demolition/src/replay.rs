@@ -9,7 +9,7 @@
 
 use crate::aim::Aim;
 use crate::controls::Requests;
-use crate::game::MAX_SHOTS;
+use crate::level::LEVELS;
 use app_sandbox3d::sandbox::STEP_TICKS;
 use core::fmt;
 
@@ -17,8 +17,6 @@ use core::fmt;
 pub const HEADER: &str = "duck-demolition-replay";
 /// The version of the text this code writes and reads.
 pub const VERSION: u32 = 1;
-/// The only level there is so far.
-pub const LEVEL_TOWER: u32 = 0;
 /// The longest text accepted, bytes.
 pub const MAX_FILE_BYTES: usize = 4096;
 /// The most physics steps a replay may hold: 16 640 s at 60 Hz.
@@ -36,7 +34,7 @@ pub struct Shot {
 /// A recorded game.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Replay {
-    /// The level, [`LEVEL_TOWER`] so far.
+    /// The level, from zero: an index into [`LEVELS`].
     pub level: u32,
     /// Physics steps the game ran.
     pub steps: u64,
@@ -174,12 +172,13 @@ fn parse_shot(line: Option<&str>, steps: u64) -> Result<Shot, ParseError> {
     Ok(Shot { step, aim })
 }
 
-/// Whether `next` may follow `shots`: in order, and not more than a level has.
-fn check_next(shots: &[Shot], next: &Shot) -> Result<(), ParseError> {
+/// Whether `next` may follow `shots` in a level with `most` shots: in order, and not more than
+/// the level has.
+fn check_next(shots: &[Shot], next: &Shot, most: u32) -> Result<(), ParseError> {
     if shots.last().is_some_and(|last| last.step > next.step) {
         return Err(ParseError::Order);
     }
-    if shots.len() >= usize::try_from(MAX_SHOTS).unwrap_or(usize::MAX) {
+    if shots.len() >= usize::try_from(most).unwrap_or(usize::MAX) {
         return Err(ParseError::TooManyShots);
     }
     Ok(())
@@ -228,9 +227,10 @@ impl Replay {
             return Err(ParseError::Version);
         }
         let level = parse_u64(Some(&single(lines.next(), "level")?))?;
-        if level != u64::from(LEVEL_TOWER) {
-            return Err(ParseError::Level);
-        }
+        let (level, most) = usize::try_from(level)
+            .ok()
+            .and_then(|n| LEVELS.get(n).map(|l| (n, l.shots)))
+            .ok_or(ParseError::Level)?;
         let steps = parse_u64(Some(&single(lines.next(), "steps")?))?;
         if steps > MAX_STEPS {
             return Err(ParseError::TooLong);
@@ -239,7 +239,7 @@ impl Replay {
         let mut shots = Vec::new();
         while rest.peek().is_some_and(|line| line.starts_with("shot")) {
             let shot = parse_shot(rest.next(), steps)?;
-            check_next(&shots, &shot)?;
+            check_next(&shots, &shot, most)?;
             shots.push(shot);
         }
         let hash = parse_hash(&single(rest.next(), "hash")?)?;
@@ -247,7 +247,7 @@ impl Replay {
             return Err(ParseError::Extra);
         }
         Ok(Self {
-            level: LEVEL_TOWER,
+            level: u32::try_from(level).unwrap_or(u32::MAX),
             steps,
             shots,
             hash,

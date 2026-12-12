@@ -6,7 +6,7 @@ use app_demolition::controls::Requests;
 use app_demolition::font::index_of;
 use app_demolition::game::{Game, MAX_SHOTS};
 use app_demolition::hud::Glyphs;
-use app_demolition::level::TOWER_BOXES;
+use app_demolition::level::LEVELS;
 use render::ids::TextureId;
 
 fn glyphs() -> Glyphs {
@@ -78,7 +78,7 @@ fn a_shot_knocks_boxes_down_and_the_count_is_never_more_than_the_tower() -> Resu
     for _ in 0..300 {
         step(&mut game, Requests::default(), &mut draw)?;
         most = most.max(game.down());
-        assert!(usize::try_from(game.down())? <= TOWER_BOXES);
+        assert!(usize::try_from(game.down())? <= LEVELS[0].boxes());
     }
     assert!(
         most >= 5,
@@ -93,15 +93,15 @@ fn the_overlay_shows_the_shots_left_and_the_boxes_down() -> Result<(), Failure> 
     let mut draw = Recorder::default();
     step(&mut game, Requests::default(), &mut draw)?;
     assert_eq!(draw.overlays, 1);
-    assert_eq!(shown(&draw), "SHOTS8/8DOWN0/300");
-    assert_eq!(draw.overlay.len(), 2 * "SHOTS8/8DOWN0/300".len());
+    assert_eq!(shown(&draw), "LEVEL1TOWERSHOTS8/8DOWN0/270");
+    assert_eq!(draw.overlay.len(), 2 * "LEVEL1TOWERSHOTS8/8DOWN0/270".len());
     step(&mut game, fire(Aim::default()), &mut draw)?;
-    assert_eq!(shown(&draw), "SHOTS7/8DOWN0/300");
+    assert_eq!(shown(&draw), "LEVEL1TOWERSHOTS7/8DOWN0/270");
     run(&mut game, 200, &mut draw)?;
     let text = shown(&draw);
-    assert!(text.starts_with("SHOTS7/8DOWN"), "{text}");
+    assert!(text.starts_with("LEVEL1TOWERSHOTS7/8DOWN"), "{text}");
     assert!(
-        text.ends_with(&format!("{}/300", game.down())),
+        text.ends_with(&format!("{}/270", game.down())),
         "{text} against {}",
         game.down()
     );
@@ -122,7 +122,10 @@ fn every_character_of_the_overlay_has_a_mesh_of_the_font() -> Result<(), Failure
         assert!(at < meshes, "{at}");
         assert_eq!(instance.texture, glyphs().texture);
     }
-    assert_eq!(shown(&draw).chars().take(8).collect::<String>(), "SHOTS0/8");
+    assert_eq!(
+        shown(&draw).chars().skip(11).take(8).collect::<String>(),
+        "SHOTS0/8"
+    );
     Ok(())
 }
 

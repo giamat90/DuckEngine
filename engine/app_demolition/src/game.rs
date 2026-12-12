@@ -6,8 +6,10 @@ use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
 use crate::hud::{Glyphs, Hud, Line};
 use crate::impact::{Impact, Impacts};
-use crate::level::{BOX_DENSITY, DEEP, HALF, TOWER_BOXES, WIDE, floor_centre, floor_half, tower};
-use crate::replay::{LEVEL_TOWER, Replay, Shot};
+use crate::level::{
+    BOX_DENSITY, HALF, LEVELS, Level, MAX_BOXES, Outcome, floor_centre, floor_half,
+};
+use crate::replay::{Replay, Shot};
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
 use app_sandbox3d::orbit::OrbitCamera;
@@ -29,10 +31,10 @@ use scene::{Transform3D, TransformUpdater3D};
 use sync_physics::d3::{attach_body, pull_transforms, push_forces};
 use sync_render::d3::{MeshRenderer, extract_meshes};
 
-/// Balls the cannon has in one level.
+/// Balls the cannon has in the level with the most.
 pub const MAX_SHOTS: u32 = 8;
-/// Instances the scene holds at most: the floor, the tower and every ball.
-pub const OBJECTS: usize = 1 + TOWER_BOXES + MAX_SHOTS as usize;
+/// Instances the scene holds at most: the floor, the biggest tower and the most balls.
+pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
 /// Radius of a ball, metres, and its density (five times a box).
 pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
@@ -40,19 +42,15 @@ pub const BALL_DENSITY: f32 = 5.0;
 pub const BALL_SPIN_DAMPING: f32 = 2.0;
 /// The edge of a box, metres: how far a box must have moved to count as knocked down.
 const BOX_EDGE: f32 = 2.0 * HALF;
-/// Boxes in one level of the tower.
-const BOXES_PER_LEVEL: usize = WIDE as usize * DEEP as usize;
 /// Pairs and manifolds the physics world holds (a collapsing tower needs thousands).
 const CONTACTS: u32 = 8192;
 const SLATE: [f32; 4] = [0.28, 0.35, 0.5, 1.0];
 /// The colour of a box: two tones, level by level, so the levels of the tower can be told apart.
 const BOX_COLOURS: [[f32; 4]; 2] = [[0.9, 0.62, 0.35, 1.0], [0.8, 0.5, 0.3, 1.0]];
 const BALL_COLOUR: [f32; 4] = [0.25, 0.25, 0.3, 1.0];
-/// Where the camera starts: the target, yaw, pitch and distance.
-const CAMERA_TARGET: Vec3 = Vec3::new(-1.0, 2.0, 0.0);
+/// How the camera starts a level: its yaw and pitch (the target and the distance are the level's).
 const CAMERA_YAW: f32 = -1.0;
 const CAMERA_PITCH: f32 = 0.4;
-const CAMERA_DISTANCE: f32 = 16.0;
 
 /// What one frame did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -63,6 +61,11 @@ pub struct FrameReport {
     pub fired: u32,
     /// Mesh instances extracted for the frame.
     pub extracted: u32,
+}
+
+/// The orbit camera a level starts with.
+fn level_camera(level: &Level) -> OrbitCamera {
+    OrbitCamera::new(level.look_at, CAMERA_YAW, CAMERA_PITCH, level.distance)
 }
 
 /// The light: from above and to one side, a little ambient.
@@ -127,7 +130,12 @@ pub struct Game {
     scene: MeshScene,
     orbit: OrbitCamera,
     aim: Aim,
+    /// The number of the level being played.
+    level: usize,
+    outcome: Outcome,
     steps: u64,
+    /// The step the last ball was fired at.
+    last_shot: u64,
     fired: u32,
     /// The shots of this level so far, for the replay.
     shots: Vec<Shot>,
@@ -151,7 +159,7 @@ impl Game {
     /// # Errors
     /// [`Error::NoView`] for a view with a zero side, or the error of whatever cannot be built.
     pub fn new(texture: TextureId, view: (u32, u32)) -> Result<Self, Error> {
-        let orbit = OrbitCamera::new(CAMERA_TARGET, CAMERA_YAW, CAMERA_PITCH, CAMERA_DISTANCE);
+        let orbit = level_camera(&LEVELS[0]);
         let scene = MeshScene::new(OBJECTS, orbit.camera(aspect_of(view)?), sun())
             .map_err(|e| Error::Render(format!("{e:?}")))?;
         let mut game = Self {
@@ -166,12 +174,15 @@ impl Game {
             scene,
             orbit,
             aim: Aim::default(),
+            level: 0,
+            outcome: Outcome::Playing,
             steps: 0,
+            last_shot: 0,
             fired: 0,
             shots: Vec::with_capacity(MAX_SHOTS as usize),
             tracked: Vec::with_capacity(OBJECTS),
             impacts: Impacts::new(),
-            starts: Vec::with_capacity(TOWER_BOXES),
+            starts: Vec::with_capacity(MAX_BOXES),
             down: 0,
             hud: Hud::new(view)?,
             room_made: false,
@@ -201,14 +212,13 @@ impl Game {
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
         renderer.material = Material { colour: SLATE };
         self.world.insert(floor, renderer)?;
-        for (index, at) in tower().enumerate() {
+        for (index, at) in self.level().tower().enumerate() {
             self.add_box(index, at)?;
         }
         Ok(())
     }
 
-    /// Box number `index` of the tower, at `at`; its level (a layer of [`WIDE`] by [`DEEP`] boxes)
-    /// picks its tone.
+    /// Box number `index` of the tower, at `at`; its layer picks its tone.
     fn add_box(&mut self, index: usize, at: Vec3) -> Result<(), Error> {
         let half = Vec3::splat(HALF);
         let entity = self.world.spawn()?;
@@ -228,7 +238,7 @@ impl Game {
         self.starts.push(at);
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
         renderer.material = Material {
-            colour: BOX_COLOURS[(index / BOXES_PER_LEVEL) % BOX_COLOURS.len()],
+            colour: BOX_COLOURS[(index / self.level().per_layer()) % BOX_COLOURS.len()],
         };
         self.world.insert(entity, renderer)?;
         Ok(())
@@ -241,7 +251,11 @@ impl Game {
         self.world = World::new();
         self.physics = build_physics()?;
         self.physics.set_execution(self.execution.clone());
+        self.clock =
+            FixedStep::new(STEP_TICKS, MAX_STEPS).map_err(|e| Error::Render(format!("{e:?}")))?;
         self.steps = 0;
+        self.last_shot = 0;
+        self.outcome = Outcome::Playing;
         self.fired = 0;
         self.shots.clear();
         self.tracked.clear();
@@ -267,7 +281,7 @@ impl Game {
 
     /// Fires one ball with the current aim; false when the shots are used up.
     fn fire(&mut self) -> Result<bool, Error> {
-        if self.fired >= MAX_SHOTS {
+        if self.fired >= self.level().shots || self.outcome != Outcome::Playing {
             return Ok(false);
         }
         let entity = self.world.spawn()?;
@@ -298,6 +312,7 @@ impl Game {
         };
         self.world.insert(entity, renderer)?;
         self.fired += 1;
+        self.last_shot = self.steps;
         self.shots.push(Shot {
             step: self.steps,
             aim: self.aim,
@@ -307,7 +322,9 @@ impl Game {
 
     /// The requests of the frame: a reset, the aim, a shot, then the camera.
     fn gameplay(&mut self, requests: Requests, report: &mut FrameReport) -> Result<(), Error> {
-        if requests.reset {
+        if requests.next && self.outcome == Outcome::Won && self.level + 1 < LEVELS.len() {
+            self.select_level(self.level + 1)?;
+        } else if requests.reset {
             self.restart()?;
         }
         if let Some(aim) = requests.aim_to {
@@ -331,6 +348,7 @@ impl Game {
 
     /// The overlay, then the scene.
     fn render(&mut self, draw: &mut dyn Draw) -> Result<(), Error> {
+        self.judge();
         self.update_hud();
         if self.hud.is_ready() {
             draw.overlay(self.hud.scene())?;
@@ -354,14 +372,37 @@ impl Game {
         u32::try_from(moved).unwrap_or(u32::MAX)
     }
 
-    /// The text of the HUD: the shots left and the boxes down.
-    fn update_hud(&mut self) {
+    /// Counts the boxes down and decides whether the game is won or lost; once it is, it stays so
+    /// (and the count stops) until the level is started again.
+    fn judge(&mut self) {
+        if self.outcome != Outcome::Playing {
+            return;
+        }
         self.down = self.count_down();
-        let (mut shots, mut boxes) = (Line::new(), Line::new());
+        let since = self.steps.saturating_sub(self.last_shot);
+        self.outcome = self.level().judge(self.down, self.shots_left(), since);
+    }
+
+    /// The text of the HUD: the level, the shots left (or what to do next) and the boxes down
+    /// against the target.
+    fn update_hud(&mut self) {
+        let level = self.level();
+        let (mut top, mut middle, mut bottom) = (Line::new(), Line::new(), Line::new());
         // A line that does not fit is cut; these always fit.
-        let _ = write!(shots, "SHOTS {}/{MAX_SHOTS}", self.shots_left());
-        let _ = write!(boxes, "DOWN {}/{TOWER_BOXES}", self.down);
-        self.hud.show(&[shots.as_str(), boxes.as_str()]);
+        let _ = match self.outcome {
+            Outcome::Playing => write!(top, "LEVEL {} {}", self.level + 1, level.name),
+            Outcome::Won => write!(top, "LEVEL {} WON", self.level + 1),
+            Outcome::Lost => write!(top, "LEVEL {} LOST", self.level + 1),
+        };
+        let _ = match self.outcome {
+            Outcome::Playing => write!(middle, "SHOTS {}/{}", self.shots_left(), level.shots),
+            Outcome::Won if self.level + 1 < LEVELS.len() => write!(middle, "N NEXT LEVEL"),
+            Outcome::Won => write!(middle, "ALL LEVELS DONE"),
+            Outcome::Lost => write!(middle, "R TRY AGAIN"),
+        };
+        let _ = write!(bottom, "DOWN {}/{}", self.down, level.target);
+        self.hud
+            .show(&[top.as_str(), middle.as_str(), bottom.as_str()]);
     }
 
     /// Notes how hard each moving body was hit in the last step: the change of its velocity.
@@ -449,7 +490,39 @@ impl Game {
     /// Balls left to fire in this level.
     #[must_use]
     pub fn shots_left(&self) -> u32 {
-        MAX_SHOTS - self.fired
+        self.level().shots.saturating_sub(self.fired)
+    }
+
+    /// The level being played.
+    #[must_use]
+    pub fn level(&self) -> &'static Level {
+        &LEVELS[self.level]
+    }
+
+    /// The number of the level being played, from zero.
+    #[must_use]
+    pub fn level_number(&self) -> usize {
+        self.level
+    }
+
+    /// Whether the game is being played, won or lost.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    /// Starts level `number` (from zero): its tower stands, every shot is back, the camera looks
+    /// at it. Like a reset it allocates.
+    ///
+    /// # Errors
+    /// [`Error::Render`] when there is no such level, or the error of whatever cannot be built.
+    pub fn select_level(&mut self, number: usize) -> Result<(), Error> {
+        let level = LEVELS
+            .get(number)
+            .ok_or_else(|| Error::Render(format!("there is no level {number}")))?;
+        self.level = number;
+        self.orbit = level_camera(level);
+        self.restart()
     }
 
     /// Where the cannon points.
@@ -469,7 +542,7 @@ impl Game {
     #[must_use]
     pub fn replay(&self) -> Replay {
         Replay {
-            level: LEVEL_TOWER,
+            level: u32::try_from(self.level).unwrap_or(u32::MAX),
             steps: self.steps,
             shots: self.shots.clone(),
             hash: self.state_hash(),

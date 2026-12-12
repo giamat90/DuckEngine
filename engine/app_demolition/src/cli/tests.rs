@@ -49,6 +49,15 @@ fn bad_arguments_are_refused() {
     );
 }
 
+fn standing() -> Standing {
+    Standing {
+        level: 1,
+        name: "WALL",
+        result: crate::level::Outcome::Won,
+        down: (211, 210),
+    }
+}
+
 #[test]
 fn a_run_gives_a_message_and_a_failure_an_exit_code() {
     let ok = execute(words(&["--null", "--frames", "3"]), |_| {
@@ -58,12 +67,13 @@ fn a_run_gives_a_message_and_a_failure_an_exit_code() {
             mean_cpu_ms: 1.234,
             verdict: None,
             sound: SoundReport::Off,
+            standing: standing(),
         })
     });
     assert_eq!(ok.code, EXIT_OK);
     assert_eq!(
         ok.message,
-        "drew 3 frames, state hash 0000000000000abc, mean CPU frame 1.23 ms, sound off"
+        "drew 3 frames, state hash 0000000000000abc, mean CPU frame 1.23 ms, sound off\nlevel 2 WALL: won, 211/210 boxes down"
     );
     let usage = execute(words(&["--nope"]), |_| unreachable!("not run"));
     assert_eq!(usage.code, EXIT_USAGE);
@@ -115,6 +125,7 @@ fn a_replay_that_ends_on_another_hash_is_a_failure_and_says_so() {
         mean_cpu_ms: 0.5,
         verdict: Some(verdict),
         sound: SoundReport::Off,
+        standing: standing(),
     };
     let ok = execute(words(&["--replay", "a.txt"]), |_| Ok(report(verdict(0xaa))));
     assert_eq!(ok.code, EXIT_OK);

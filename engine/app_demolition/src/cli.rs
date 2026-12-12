@@ -1,5 +1,6 @@
 //! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]`.
 
+use crate::level::Outcome as GameResult;
 use crate::replay::Verdict;
 use core::fmt;
 use std::path::PathBuf;
@@ -147,6 +148,35 @@ pub struct Report {
     pub verdict: Option<Verdict>,
     /// What became of the sound.
     pub sound: SoundReport,
+    /// How the game stood at the end.
+    pub standing: Standing,
+}
+
+/// How a game stood at the end of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The level, from zero.
+    pub level: usize,
+    /// Its name.
+    pub name: &'static str,
+    /// Won, lost or still being played.
+    pub result: GameResult,
+    /// Boxes down, and the boxes that win.
+    pub down: (u32, u32),
+}
+
+impl fmt::Display for Standing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "level {} {}: {}, {}/{} boxes down",
+            self.level + 1,
+            self.name,
+            self.result,
+            self.down.0,
+            self.down.1
+        )
+    }
 }
 
 /// What became of the sound of a run.
@@ -228,8 +258,8 @@ where
 /// The outcome of a run that ended: a replay that ended on another hash is a failure.
 fn finished(report: &Report) -> Outcome {
     let mut message = format!(
-        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {}",
-        report.frames, report.state_hash, report.mean_cpu_ms, report.sound
+        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {}\n{}",
+        report.frames, report.state_hash, report.mean_cpu_ms, report.sound, report.standing
     );
     let mut code = EXIT_OK;
     if let Some(verdict) = report.verdict {

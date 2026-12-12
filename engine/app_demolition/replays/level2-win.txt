@@ -1,0 +1,7 @@
+duck-demolition-replay 1
+level 1
+steps 506
+shot 0 00000000 3dcccccd 42200000
+shot 240 3e19999a 00000000 41c80000
+shot 480 be19999a 00000000 41c80000
+hash f4e701cb1af0a021

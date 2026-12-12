@@ -5,6 +5,7 @@ mod common;
 mod game;
 mod hud;
 mod impacts;
+mod levels;
 mod no_allocation;
 mod replay;
 mod session;
