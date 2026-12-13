@@ -203,3 +203,26 @@ fn the_sound_does_not_change_the_game() -> Result<(), Failure> {
     assert_eq!(with_sound.refused(), 0, "no hit of the script was refused");
     Ok(())
 }
+
+#[test]
+fn the_scene_is_drawn_with_the_white_texel_and_the_frame_is_cleared_to_the_sky()
+-> Result<(), Failure> {
+    let (mut device, mut session) = null_session(Source::Player)?;
+    session.frame(&mut device, STEP_TICKS)?;
+    let white = session.renderer().overlay_texture().ok_or("no overlay")?;
+    assert_ne!(white, session.renderer().texture(), "not the checker");
+    let scene = session.game().scene().instances();
+    assert!(!scene.is_empty());
+    assert!(scene.iter().all(|instance| instance.texture == white));
+    let cleared = session
+        .renderer()
+        .stream()
+        .commands()
+        .filter_map(Result::ok)
+        .find_map(|command| match command {
+            render::stream::Command::BeginPass(pass) => pass.clear_color,
+            _ => None,
+        });
+    assert_eq!(cleared, Some(app_demolition::game::SKY));
+    Ok(())
+}
