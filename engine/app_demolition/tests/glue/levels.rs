@@ -5,13 +5,13 @@ use crate::common::{Failure, Recorder, STEP_TICKS, fire, game, run, step};
 use app_demolition::aim::Aim;
 use app_demolition::controls::Requests;
 use app_demolition::game::Game;
-use app_demolition::level::{LEVELS, Outcome, SETTLE_STEPS};
+use app_demolition::level::{LEVELS, Outcome, SETTLE_STEPS, Weapon};
 use app_demolition::replay::{Player, Replay};
 
 /// The recorded games, level by level: the winning text and the losing text. They were made with
 /// the game as it is: a change in the physics that moves one box can change a recorded game, and
 /// then the games are recorded again (the aims are in the files; the shots are listed there).
-const RECORDED: [(&str, &str); 3] = [
+const RECORDED: [(&str, &str); 4] = [
     (
         include_str!("../../replays/level1-win.txt"),
         include_str!("../../replays/level1-lose.txt"),
@@ -23,6 +23,10 @@ const RECORDED: [(&str, &str); 3] = [
     (
         include_str!("../../replays/level3-win.txt"),
         include_str!("../../replays/level3-lose.txt"),
+    ),
+    (
+        include_str!("../../replays/level4-win.txt"),
+        include_str!("../../replays/level4-lose.txt"),
     ),
 ];
 
@@ -53,8 +57,8 @@ fn each_level_has_a_recorded_win_that_plays_back_to_a_win() -> Result<(), Failur
             game.down()
         );
         assert!(
-            replay.shots.len() >= 2,
-            "{}: a win takes more than one shot",
+            replay.shots.len() >= 2 || level.weapon == Weapon::Pendulum,
+            "{}: a win with the cannon takes more than one shot",
             level.name
         );
         assert!(
@@ -140,9 +144,9 @@ fn each_level_has_its_own_tower_shots_and_camera() -> Result<(), Failure> {
     let mut draw = Recorder::default();
     for (number, level) in LEVELS.iter().enumerate() {
         game.select_level(number)?;
-        step(&mut game, Requests::default(), &mut draw)?;
+        let report = step(&mut game, Requests::default(), &mut draw)?;
         assert_eq!(
-            draw.instances.len() - crate::common::guide_len(&game),
+            report.extracted as usize,
             1 + level.boxes(),
             "{}",
             level.name
@@ -183,7 +187,7 @@ fn next_goes_on_to_the_next_level_after_a_win_and_only_then() -> Result<(), Fail
 
 #[test]
 fn the_last_level_has_no_next() -> Result<(), Failure> {
-    let (mut game, mut draw) = play(RECORDED[2].0).map(|(g, _)| (g, Recorder::default()))?;
+    let (mut game, mut draw) = play(RECORDED[3].0).map(|(g, _)| (g, Recorder::default()))?;
     assert_eq!(game.outcome(), Outcome::Won);
     step(
         &mut game,
@@ -193,7 +197,7 @@ fn the_last_level_has_no_next() -> Result<(), Failure> {
         },
         &mut draw,
     )?;
-    assert_eq!(game.level_number(), 2);
+    assert_eq!(game.level_number(), 3);
     assert_eq!(game.outcome(), Outcome::Won, "it stays won");
     Ok(())
 }
@@ -278,7 +282,7 @@ fn the_text_says_what_to_do_when_the_game_is_decided() -> Result<(), Failure> {
     };
     let texts = [
         (RECORDED[0].0, "LEVEL1WONNNEXTLEVELDOWN270/270"),
-        (RECORDED[2].0, "LEVEL3WONALLLEVELSDONEDOWN260/260"),
+        (RECORDED[3].0, "LEVEL4WONALLLEVELSDONEDOWN120/120"),
         (RECORDED[1].1, "LEVEL2LOSTRTRYAGAINDOWN0/210"),
     ];
     for (text, expected) in texts {

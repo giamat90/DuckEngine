@@ -8,8 +8,9 @@ use crate::guide::{self, Guide};
 use crate::hud::{Glyphs, Hud, Line};
 use crate::impact::{Impact, Impacts};
 use crate::level::{
-    BOX_DENSITY, HALF, LEVELS, Level, MAX_BOXES, Outcome, floor_centre, floor_half,
+    BOX_DENSITY, HALF, LEVELS, Level, MAX_BOXES, Outcome, Weapon, floor_centre, floor_half,
 };
+use crate::pendulum;
 use crate::replay::{Replay, Shot};
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
@@ -20,9 +21,9 @@ use core::fmt::Write;
 use ecs::World;
 use frame::{FixedStep, FramePlan, Phase};
 use physics::d3::{
-    BodyDesc, BodyHandle, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
-    STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig, SolverExecution, World as PhysicsWorld,
-    WorldConfig,
+    Body, BodyDesc, BodyHandle, BodyKind, DEFAULT_BROADPHASE_MARGIN, DEFAULT_SPECULATIVE_MARGIN,
+    DistanceJoint3, Joint3, JointDesc, STANDARD_GRAVITY, Shape3, SleepConfig, SolverConfig,
+    SolverExecution, World as PhysicsWorld, WorldConfig,
 };
 use render::camera::PerspectiveCamera;
 use render::ids::TextureId;
@@ -37,10 +38,11 @@ pub const MAX_SHOTS: u32 = 8;
 /// Instances the scene holds at most: the floor, the biggest tower and the most balls.
 pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
 /// Instances the scene holds at most: those of the world and those of the aim guide.
-pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES;
+pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES + pendulum::EXTRAS;
 /// Radius of a dot of the aim guide, metres, and its colour.
 const DOT_RADIUS: f32 = 0.09;
 const DOT_COLOUR: [f32; 4] = [1.0, 0.95, 0.4, 1.0];
+const ROD_COLOUR: [f32; 4] = [0.75, 0.75, 0.8, 1.0];
 /// Radius of a ball, metres, and its density (five times a box).
 pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
@@ -117,7 +119,7 @@ fn build_physics() -> Result<PhysicsWorld, Error> {
         max_pairs: CONTACTS,
         broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
         max_manifolds: CONTACTS,
-        max_joints: 0,
+        max_joints: MAX_SHOTS,
         speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
         solver: SolverConfig::DEFAULT,
         sleep: SleepConfig::DEFAULT,
@@ -157,6 +159,8 @@ pub struct Game {
     hud: Hud,
     /// Where the next shot would go, as of the last frame; empty when there is no next shot.
     guide: Guide,
+    /// The post the wrecking ball hangs from, on a level that has one.
+    post: Option<BodyHandle>,
     /// Whether the room of a full level has been reserved in this world.
     room_made: bool,
 }
@@ -194,6 +198,7 @@ impl Game {
             down: 0,
             hud: Hud::new(view)?,
             guide: Guide::empty(),
+            post: None,
             room_made: false,
         };
         game.populate()?;
@@ -223,6 +228,15 @@ impl Game {
         self.world.insert(floor, renderer)?;
         for (index, at) in self.level().tower().enumerate() {
             self.add_box(index, at)?;
+        }
+        if self.level().weapon == Weapon::Pendulum {
+            self.post = Some(self.physics.create_body(&BodyDesc::new(
+                BodyKind::Static,
+                pendulum::ANCHOR,
+                Shape3::Sphere {
+                    radius: pendulum::POST_RADIUS,
+                },
+            ))?);
         }
         Ok(())
     }
@@ -268,6 +282,7 @@ impl Game {
         self.fired = 0;
         self.shots.clear();
         self.tracked.clear();
+        self.post = None;
         self.starts.clear();
         self.down = 0;
         self.impacts.clear();
@@ -288,6 +303,31 @@ impl Game {
         Ok(())
     }
 
+    /// The ball of the level's weapon for the current aim: leaving the muzzle, or let go from the
+    /// rod's let-go point at rest.
+    fn ball_desc(&self) -> BodyDesc {
+        let (at, velocity, density) = match self.level().weapon {
+            Weapon::Cannon => (MUZZLE, self.aim.velocity(), BALL_DENSITY),
+            Weapon::Pendulum => (
+                pendulum::release_at(&self.aim),
+                Vec3::ZERO,
+                pendulum::BALL_DENSITY,
+            ),
+        };
+        BodyDesc {
+            linear_velocity: velocity,
+            density,
+            angular_damping: BALL_SPIN_DAMPING,
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                at,
+                Shape3::Sphere {
+                    radius: BALL_RADIUS,
+                },
+            )
+        }
+    }
+
     /// Fires one ball with the current aim; false when the shots are used up.
     fn fire(&mut self) -> Result<bool, Error> {
         if self.fired >= self.level().shots || self.outcome != Outcome::Playing {
@@ -301,19 +341,19 @@ impl Game {
                 ..Transform3D::IDENTITY
             },
         )?;
-        let desc = BodyDesc {
-            linear_velocity: self.aim.velocity(),
-            density: BALL_DENSITY,
-            angular_damping: BALL_SPIN_DAMPING,
-            ..BodyDesc::new(
-                BodyKind::Dynamic,
-                MUZZLE,
-                Shape3::Sphere {
-                    radius: BALL_RADIUS,
-                },
-            )
-        };
+        let desc = self.ball_desc();
         let handle = attach_body(&mut self.world, &mut self.physics, entity, &desc)?;
+        if let Some(post) = self.post {
+            self.physics.create_joint(&JointDesc::new(
+                post,
+                handle,
+                Joint3::Distance(DistanceJoint3::new(
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    pendulum::rod_length(&self.aim),
+                )),
+            ))?;
+        }
         self.tracked.push((handle, desc.linear_velocity));
         let mut renderer = MeshRenderer::new(MeshRef(SPHERE), self.texture);
         renderer.material = Material {
@@ -360,20 +400,74 @@ impl Game {
     /// no entity, so the physics does not know them.
     fn add_guide(&mut self) {
         self.guide = if self.outcome == Outcome::Playing && self.shots_left() > 0 {
-            guide::predict(self.aim, self.level())
+            self.predict()
         } else {
             Guide::empty()
         };
         let landing = self.guide.hit();
-        for at in self.guide.dots().iter().copied().chain(landing) {
-            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(DOT_RADIUS));
-            // The scene has room for every dot and the last one; one that does not fit is not drawn.
-            let _ = self.scene.push(MeshInstance {
-                mesh: MeshRef(SPHERE),
-                model,
-                material: Material { colour: DOT_COLOUR },
-                texture: self.texture,
-            });
+        let guide = self.guide;
+        for at in guide.dots().iter().copied().chain(landing) {
+            self.push_drawn(SPHERE, at, Vec3::splat(DOT_RADIUS), DOT_COLOUR);
+        }
+        if self.level().weapon == Weapon::Pendulum {
+            self.add_gantry();
+        }
+    }
+
+    /// Puts one drawn thing in the scene; the scene has room for all of them, one that does not fit
+    /// is not drawn.
+    fn push_drawn(&mut self, mesh: u32, at: Vec3, scale: Vec3, colour: [f32; 4]) {
+        let _ = self.scene.push(MeshInstance {
+            mesh: MeshRef(mesh),
+            model: Mat4::from_translation(at) * Mat4::from_scale(scale),
+            material: Material { colour },
+            texture: self.texture,
+        });
+    }
+
+    /// The post of the wrecking ball, its rod (dots from the top of the post to the ball) and, until
+    /// it is let go, the ball held at the let-go point.
+    fn add_gantry(&mut self) {
+        let top = pendulum::ANCHOR;
+        let back = pendulum::POST_BEHIND;
+        let post = Vec3::new(top.x, top.y / 2.0, top.z + back);
+        let half = Vec3::new(pendulum::POST_HALF, top.y / 2.0, pendulum::POST_HALF);
+        self.push_drawn(BOX, post, half, SLATE);
+        let arm = Vec3::new(top.x, top.y, top.z + back / 2.0);
+        let arm_half = Vec3::new(
+            pendulum::POST_HALF / 2.0,
+            pendulum::POST_HALF / 2.0,
+            back / 2.0,
+        );
+        self.push_drawn(BOX, arm, arm_half, SLATE);
+        let held = self.outcome == Outcome::Playing && self.shots_left() > 0;
+        let end = match self.tracked.last() {
+            Some((ball, _)) if !held => self.physics.body(*ball).map_or(top, Body::position),
+            _ => pendulum::release_at(&self.aim),
+        };
+        if held {
+            self.push_drawn(SPHERE, end, Vec3::splat(BALL_RADIUS), BALL_COLOUR);
+        }
+        let rod = end - top;
+        let toward = rod * (1.0 / rod.length().max(f32::EPSILON));
+        let along = (1..=pendulum::MAX_ROD_DOTS)
+            .map(|n| f32::from(n) * pendulum::ROD_DOT_SPACING)
+            .take_while(|reach| *reach < rod.length());
+        for reach in along {
+            self.push_drawn(
+                SPHERE,
+                top + toward * reach,
+                Vec3::splat(DOT_RADIUS),
+                ROD_COLOUR,
+            );
+        }
+    }
+
+    /// The path of the next shot: the flight of a cannon ball or the swing of the wrecking ball.
+    fn predict(&self) -> Guide {
+        match self.level().weapon {
+            Weapon::Cannon => guide::predict(self.aim, self.level()),
+            Weapon::Pendulum => pendulum::swing(self.aim, self.level()),
         }
     }
 

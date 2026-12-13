@@ -118,5 +118,8 @@ fn the_same_aim_gives_the_same_guide() {
 #[test]
 fn the_scene_has_room_for_every_dot_and_the_marker() {
     assert_eq!(INSTANCES, DOTS + 1);
-    assert_eq!(crate::game::SCENE_OBJECTS, crate::game::OBJECTS + INSTANCES);
+    assert_eq!(
+        crate::game::SCENE_OBJECTS,
+        crate::game::OBJECTS + INSTANCES + crate::pendulum::EXTRAS
+    );
 }

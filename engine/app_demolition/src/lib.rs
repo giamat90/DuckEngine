@@ -14,6 +14,7 @@ pub mod guide;
 pub mod hud;
 pub mod impact;
 pub mod level;
+pub mod pendulum;
 pub mod replay;
 pub mod script;
 pub mod session;

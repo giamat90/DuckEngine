@@ -135,3 +135,22 @@ fn every_frame_of_the_script_with_the_renderer_and_the_sound_makes_no_allocator_
     assert!(loud > 20, "frames with a sound in them: {loud}");
     Ok(())
 }
+
+#[test]
+fn the_wrecking_ball_is_let_go_and_swings_without_an_allocator_call() -> Result<(), Failure> {
+    let mut game = game()?;
+    game.select_level(3)?;
+    let mut draw = Recorder::default();
+    game.frame(Requests::default(), STEP_TICKS, &mut draw)?;
+    let aim = Aim::new(0.0, 0.0, 40.0);
+    let (frame, counts) = count_allocations(|| game.frame(fire(aim), STEP_TICKS, &mut NoDraw));
+    frame?;
+    assert_eq!(counts.calls(), 0, "the frame that lets it go");
+    for n in 0..120 {
+        let (frame, counts) =
+            count_allocations(|| game.frame(Requests::default(), STEP_TICKS, &mut NoDraw));
+        frame?;
+        assert_eq!(counts.calls(), 0, "frame {n} of the swing");
+    }
+    Ok(())
+}
