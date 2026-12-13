@@ -186,8 +186,8 @@ jobs:
     name: metrics (${{ matrix.os }})
     if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'   # report only and costly: skip on main and tags
     runs-on: ${{ matrix.os }}
-    # 70 minutes since card 9-160 (40 since 8-141): the Coverage step now takes longer than 40 minutes on the full develop batch.
-    timeout-minutes: 70
+    # 100 minutes since card 9-161 (70 since 9-160, 40 since 8-141): under coverage the 72 glue tests of app_demolition need more than an hour on the Ubuntu runner (68 had passed at 70 minutes).
+    timeout-minutes: 100
     env:
       # cargo-mutants must not see -D warnings: a mutant that trips a warning
       # would be counted as unviable instead of caught.
