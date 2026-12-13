@@ -802,16 +802,17 @@ fn joined_pair_gaps(speed: f32, solver: SolverConfig) -> Result<Vec<f32>, Physic
 }
 
 #[test]
-fn a_ball_joint_landing_below_the_follow_limit_opens_at_the_impact_and_shuts_within_five_steps()
+fn a_ball_joint_landing_below_60_m_s_opens_at_the_impact_and_shuts_within_five_steps()
 -> Result<(), PhysicsError> {
-    // Card 9-76 (owner, 2026-12-03: document and pin). Below the follow limit the time of impact
-    // does not hold the pair, so the solver alone stops it: in each pass the joint is solved before
-    // the contact, which has the last word, and the anchors sit 0.5 m off the centres of the small
-    // balls, so much of the joint's impulse turns them; with one pass per sub-step and four
-    // sub-steps the joint gives way within the impact sub-step. It opens 0.14 m at 30 m/s and 0.52
-    // m at 59 m/s and is shut to within a centimetre five steps after the hit. When the pair touches
-    // the floor again it can open again by up to 4 cm (59 m/s) before it settles.
-    for (speed, least, most) in [(30.0, 0.1, 0.2), (59.0, 0.4, 0.65)] {
+    // Card 9-76 (owner, 2026-12-03: document and pin). At 30 m/s the time of impact does not hold
+    // the pair, so the solver alone stops it: in each pass the joint is solved before the contact,
+    // which has the last word, and the anchors sit 0.5 m off the centres of the small balls, so
+    // much of the joint's impulse turns them; with one pass per sub-step and four sub-steps the
+    // joint gives way within the impact sub-step. It opens 0.14 m at 30 m/s. At 59 m/s the pair is
+    // followed since card 9-128 and opens 0.38 m (0.52 m before it). It is shut to within a
+    // centimetre five steps after the hit, and can open again by about 2 cm (59 m/s) before it
+    // settles.
+    for (speed, least, most) in [(30.0, 0.1, 0.2), (59.0, 0.3, 0.45)] {
         let gaps = joined_pair_gaps(speed, SolverConfig::DEFAULT)?;
         let widest = gaps.iter().copied().fold(0.0, f32::max);
         assert!(
@@ -830,11 +831,11 @@ fn a_ball_joint_landing_below_the_follow_limit_opens_at_the_impact_and_shuts_wit
 #[test]
 fn more_sub_steps_hold_a_ball_joint_tighter_at_a_hard_impact() -> Result<(), PhysicsError> {
     // Card 9-76: the same scene with only the sub-steps changed (the joint stiffness stays 60 Hz).
-    // At 59 m/s the joint opens 0.52 m with four sub-steps, 0.08 m with eight and 0.025 m with 16:
-    // less travel in each sub-step and more passes. The stiff-contact preset (eight sub-steps, two
-    // relax passes) opens it 0.15 m, less than four but more than eight, because of its second
-    // relax pass; relax passes change the opening unevenly (0.80, 0.52, 0.31, 0.51 m for none, one,
-    // two and four at 59 m/s with four sub-steps).
+    // At 59 m/s the joint opens 0.38 m with four sub-steps (0.52 m before card 9-128), 0.08 m with
+    // eight and 0.025 m with 16: less travel in each sub-step and more passes. The stiff-contact
+    // preset (eight sub-steps, two relax passes) opens it 0.14 m, less than four but more than
+    // eight, because of its second relax pass; relax passes change the opening unevenly (0.72,
+    // 0.38, 0.32, 0.45 m for none, one, two and four at 59 m/s with four sub-steps).
     let widest = |speed: f32, solver: SolverConfig| -> Result<f32, PhysicsError> {
         Ok(joined_pair_gaps(speed, solver)?
             .into_iter()
@@ -869,8 +870,8 @@ fn a_joined_pair_landing_faster_than_the_follow_limit_is_held_back_together()
 -> Result<(), PhysicsError> {
     // Card 9-72 (owner, 2026-12-03: hold joined bodies together): the time of impact held back the
     // lower ball alone, so the joint opened by the 0.6 m its partner went on; at 80 to 1000 m/s it
-    // now stays shut. Below the follow limit the joint solver alone gives way at the impact (0.14
-    // m at 30 m/s), which this card does not change (card 9-76 pins it).
+    // now stays shut. Below 60 m/s the joint still gives way at the impact (0.14 m at 30 m/s),
+    // which this card does not change (card 9-76 pins it).
     for speed in [80.0, 100.0, 175.0, 250.0, 1000.0] {
         let widest = joined_pair_landing(speed)?;
         assert!(widest < 0.01, "{speed} m/s: the joint opened {widest} m");

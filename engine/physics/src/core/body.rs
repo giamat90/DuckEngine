@@ -409,6 +409,13 @@ impl<D: Dim> Body<D> {
         self.rotation = D::turned(start, self.rotation, fraction);
     }
 
+    /// Puts the body at `position`, turned to `rotation` (card 9-92: to the pose where a pair held
+    /// back by its time of impact touches, and back). The velocity is not changed.
+    pub(crate) fn place(&mut self, position: D::Vec, rotation: D::Rot) {
+        self.position = position;
+        self.rotation = rotation;
+    }
+
     /// Adds `amount` along `normal` to the linear velocity (card 9-63: the push that parts two
     /// bodies at their time of impact).
     pub(crate) fn push_along(&mut self, normal: D::Vec, amount: f32) {
@@ -592,6 +599,24 @@ impl<D: Dim> Body<D> {
         let linear_changed = shrink::<D::Vec>(&mut self.linear_velocity, linear);
         let angular_changed = shrink::<D::Ang>(&mut self.angular_velocity, angular);
         linear_changed || angular_changed
+    }
+
+    /// The linear and the angular velocity, to put back with [`Self::restore_velocities`].
+    pub(super) fn velocities(&self) -> (D::Vec, D::Ang) {
+        (self.linear_velocity, self.angular_velocity)
+    }
+
+    /// Puts back the velocities taken by [`Self::velocities`], bit for bit.
+    pub(super) fn restore_velocities(&mut self, (linear, angular): (D::Vec, D::Ang)) {
+        self.linear_velocity = linear;
+        self.angular_velocity = angular;
+    }
+
+    /// True when the linear and the angular speed are within [`MAX_GIVEN_SPEED`] and
+    /// [`MAX_GIVEN_SPIN`], the speeds a body may be given; false for a speed above them or one that
+    /// is not a number.
+    pub(super) fn motion_is_given(&self) -> bool {
+        given_speeds_are_allowed::<D>(&self.linear_velocity, &self.angular_velocity)
     }
 
     /// True when the linear and the angular speed are within [`MAX_SPEED`] and [`MAX_SPIN`]; false

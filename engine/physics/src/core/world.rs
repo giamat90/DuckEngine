@@ -20,6 +20,7 @@ use super::manifolds::{ContactManifold, ManifoldList, Overlap};
 use super::pairs::{Pair, PairList};
 use super::sleep::SleepConfig;
 use super::solver::{ContactSolver, SolverConfig, SolverStats, StepFrame};
+use super::sort::heap_sort_by_key;
 use super::speed::SpeedPolicy;
 use super::tree::ProxyId;
 use base::fpenv::FpGuard;
@@ -137,6 +138,9 @@ pub struct World<D: Dim> {
     /// The path of each body in a round of the time of impact ([`path_of`]), `None` for an empty
     /// slot: worked out once a round, not once for every pair a followed body looks at (card 9-78).
     paths: Vec<Option<D::Bounds>>,
+    /// The spans of the paths along the sweep axis, for all the bodies and for the followed ones
+    /// ([`SweepLists`], cards 9-84, 9-98).
+    sweeps: SweepLists,
     /// The joint group of each slot in this step (card 9-72): the smallest slot of the dynamic
     /// bodies joined to it, directly or along a chain; its own slot when it is joined to none.
     group: Vec<usize>,
@@ -144,6 +148,13 @@ pub struct World<D: Dim> {
     group_mass: Vec<(f32, u32)>,
     /// The slots of the bodies the time of impact follows in this step (card 9-62).
     followed: Vec<usize>,
+    /// The slots a body that is not followed looks at in a round of the time of impact: the
+    /// followed ones, and from the second round on those an earlier round held back, so a slow
+    /// neighbour does not run on into a body that was held (card 9-104). Sorted; room for every
+    /// body, so adding one allocates nothing.
+    reach: Vec<usize>,
+    /// The swing of each body followed for its turn alone in this step (card 9-74), by slot.
+    turn_only: Vec<Option<f32>>,
     /// True when bodies were created or destroyed since the pairs and manifolds were made.
     contacts_stale: bool,
     /// The contact tests through a scheduler, when the execution has one (card 8-104).
@@ -190,6 +201,10 @@ fn slot_number(index: usize) -> u32 {
 /// eight covers the rows of eight that are tested. The rounds stop at the first that holds nothing.
 const TRAVEL_ROUNDS: usize = 8;
 
+/// Halvings of the part of the brake that [`World::brake`] looks for when the whole brake takes a body
+/// beyond the bounds of motion (the part is found to a millionth of the whole).
+const PARTIAL_ROUNDS: usize = 20;
+
 /// The most steps of the search for the time of impact of one pair.
 const IMPACT_STEPS: usize = 16;
 
@@ -198,6 +213,13 @@ const IMPACT_REACHED: f32 = 0.9;
 
 /// Each step of the search leaves this part of the speculative margin before the other shape.
 const IMPACT_LEFT: f32 = 0.5;
+
+/// The most steps of the search for where a pair held back touches ([`time_to_touch`]).
+const TOUCH_STEPS: usize = 64;
+
+/// A pair held back touches when the gap is down to this part of the speculative margin (0.2 mm
+/// at the default margin).
+const TOUCH_REACHED: f32 = 0.01;
 
 /// How far along `direction` the body `start` may go before it meets `other`, as a distance from
 /// the start of the step, and the normal there; `None` when it does not within `length` (card
@@ -312,6 +334,58 @@ fn part_to_impact<D: Dim>(
     None
 }
 
+/// The shape of `body` as it will be after `time`, moving and turning on at its speeds.
+fn ahead<D: Dim>(body: &Body<D>, time: f32) -> Placed<D> {
+    Placed::new(
+        body.shape(),
+        body.position() + body.linear_velocity() * time,
+        D::advance_rotation(body.rotation(), body.angular_velocity(), time),
+    )
+}
+
+/// How long after now the bodies `first` and `second`, held back by their time of impact within
+/// `margin` of each other, first touch as they move and turn on, searched up to `horizon` (card
+/// 9-92); none when they do not touch by then. The search held them up to 90% of the margin
+/// apart, and a turning body closes at another speed, or passes by, when it gets there: a tumbling
+/// plate parted where it was held left a thin slab at 1.43 m/s, where a rigid hit where it touches
+/// gives 0.67. Each step moves them as far as the gap allows at the most they close (their speed
+/// apart and the turn of each times its reach), so the first touch is not passed. Gives the time
+/// and the gap left then; none as well if the steps run out first.
+fn time_to_touch<D: Dim>(
+    first: &Body<D>,
+    second: &Body<D>,
+    (horizon, margin): (f32, f32),
+) -> Option<(f32, f32, D::Vec)> {
+    let swing =
+        |body: &Body<D>| body.angular_velocity().length_squared().sqrt() * D::reach(&body.shape());
+    let apart = first.linear_velocity() + second.linear_velocity() * -1.0;
+    let most = apart.length_squared().sqrt() + swing(first) + swing(second);
+    let limit = most * horizon + margin;
+    let mut time = 0.0_f32;
+    for _ in 0..TOUCH_STEPS {
+        let (gap, normal) = D::gap_between(&ahead(first, time), &ahead(second, time), limit)?;
+        if gap <= margin * TOUCH_REACHED {
+            return Some((time, gap, normal));
+        }
+        let next = time + gap / most;
+        if next > horizon {
+            return None;
+        }
+        time = next;
+    }
+    None
+}
+
+/// Puts the copy in `slot` at `position`, turned to `rotation` (card 9-92).
+fn place_copy<D: Dim>(
+    scratch: &mut [Option<Body<D>>],
+    (slot, position, rotation): (usize, D::Vec, D::Rot),
+) {
+    if let Some(Some(body)) = scratch.get_mut(slot) {
+        body.place(position, rotation);
+    }
+}
+
 /// A body's first meeting in a step with a followed body (or a followed body's with any other): the
 /// fraction of the step, the normal (from it to what it met) and the slot of what it met (cards
 /// 9-61, 9-63).
@@ -324,14 +398,47 @@ fn way_length<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> f32 {
         .sqrt()
 }
 
-/// True when the body that went from `begun` to `ended` is followed by its time of impact: dynamic,
-/// its way and its [`swing`] together farther than [`Dim::follow_limit`] (card 9-71: a body whose
-/// corners move fast by turning is followed too), and its way not farther than [`Dim::follow_cap`]
-/// (card 9-59).
-fn is_followed<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> bool {
+/// How the body that went from `begun` to `ended` is followed by its time of impact.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Follow {
+    /// Not followed.
+    No,
+    /// Dynamic, [`is_far`] (card 9-71: a body whose corners move fast by turning is followed too;
+    /// card 9-128: a straight way counts from a shorter distance), and its way not farther than
+    /// [`Dim::follow_cap`] (card 9-59).
+    Fast,
+    /// Dynamic and below the limit, but its [`swing`] farther than its own thinnest size (card
+    /// 9-74): a thin body that turns this fast can sweep through a thin shape, and its contacts do
+    /// not reach ahead of a turn. Searched only against shapes thinner than the swing
+    /// ([`is_searched`]; the review: a tumbling plate that landed on a thick floor and was parted by
+    /// the push hopped up, where its contact lets it roll on). Holds the swing in metres.
+    Turning(f32),
+}
+
+/// True when a way of `length`, with `swung` more by turning, is far enough for the time of impact:
+/// the two together past [`Dim::follow_limit`], or the way alone past [`Dim::follow_way_limit`].
+fn is_far<D: Dim>(length: f32, swung: f32) -> bool {
+    length + swung > D::follow_limit() || length > D::follow_way_limit()
+}
+
+fn follow_of<D: Dim>(begun: &Body<D>, ended: &Body<D>) -> Follow {
+    if ended.kind() != BodyKind::Dynamic {
+        return Follow::No;
+    }
     let length = way_length(begun, ended);
-    let moved = length + swing(begun, ended);
-    ended.kind() == BodyKind::Dynamic && moved > D::follow_limit() && length <= D::follow_cap()
+    let swung = swing(begun, ended);
+    if is_far::<D>(length, swung) {
+        return if length <= D::follow_cap() {
+            Follow::Fast
+        } else {
+            Follow::No
+        };
+    }
+    if swung > D::thickness(&ended.shape()) {
+        Follow::Turning(swung)
+    } else {
+        Follow::No
+    }
 }
 
 /// The levers of the two bodies at the point where they meet (card 9-70): `None` where the
@@ -352,12 +459,11 @@ fn parting_push<D: Dim>(
     normal: D::Vec,
     threshold: f32,
 ) -> Option<f32> {
-    let lever = |side: &Side<'_, D>| side.lever.map_or((0.0, 0.0), |l| (l.spin_speed, l.reach));
-    let ((spin1, reach1), (spin2, reach2)) = (lever(first), lever(second));
+    let spin = |side: &Side<'_, D>| side.lever.map_or(0.0, |lever| lever.spin_speed);
     let closing = D::along(first.body.linear_velocity(), normal)
         - D::along(second.body.linear_velocity(), normal)
-        + (spin1 - spin2);
-    let moving = first.inverse_mass + second.inverse_mass;
+        + (spin(first) - spin(second));
+    let (moving, reach) = give(first, second);
     if !(closing > 0.0 && moving > 0.0) {
         return None;
     }
@@ -366,7 +472,40 @@ fn parting_push<D: Dim>(
     } else {
         0.0
     };
-    Some((1.0 + bounce) * closing / (moving + (reach1 + reach2)))
+    Some((1.0 + bounce) * closing / (moving + reach))
+}
+
+/// How much a push moves the bodies of a pair at the point where they meet (card 9-90, shared by
+/// [`parting_push`] and the friction of its push): the sum of their inverse masses, and the sum of
+/// the reaches of their levers there (zero for a side without one).
+fn give<D: Dim>(first: &Side<'_, D>, second: &Side<'_, D>) -> (f32, f32) {
+    let reach = |side: &Side<'_, D>| side.lever.map_or(0.0, |lever| lever.reach);
+    (
+        first.inverse_mass + second.inverse_mass,
+        reach(first) + reach(second),
+    )
+}
+
+/// Puts `saved` back into the copy in `slot` of the step, if there is both.
+fn restore<D: Dim>(slot: Option<&mut Option<Body<D>>>, saved: Option<(D::Vec, D::Ang)>) {
+    if let (Some(Some(body)), Some(velocities)) = (slot, saved) {
+        body.restore_velocities(velocities);
+    }
+}
+
+/// `yes` when `condition` holds, else `no`.
+fn choose(condition: bool, yes: f32, no: f32) -> f32 {
+    if condition { yes } else { no }
+}
+
+/// What [`World::brake`] needs to brake a pair by any part of its push, and to put it back: the
+/// slots and groups of its two ends, the direction of the push, the turn each end takes from it
+/// and the velocities the two copies had before the brake (card 9-120).
+struct BrakeRun<D: Dim> {
+    ends: [(usize, Option<usize>); 2],
+    along: D::Vec,
+    turns: [Option<Lever<D>>; 2],
+    saved: [Option<(D::Vec, D::Ang)>; 2],
 }
 
 /// One body of a pair that [`parting_push`] parts (card 9-72): the body, the inverse mass the
@@ -391,10 +530,17 @@ fn shove<D: Dim>(body: &mut Body<D>, normal: D::Vec, amount: f32, lever: Option<
     }
 }
 
+/// The part of the speculative margin that the boxes around the shapes of a pair may need to be
+/// parted by along an axis ([`Dim::shallower_than`]) for [`impact_with`] to skip the depth at the
+/// start of the step (card 9-96): the depth of such a pair is no more than twice that move (the
+/// margin), the rest being the tolerance of the manifold. The test of the bounds costs less than
+/// the depth, and most pairs a followed swarm in touch looks at are ruled out by it.
+const RULED_OUT_SHARE: f32 = 0.5;
+
 /// Where in the step the body that went from `begun` to `ended` first meets the one that went
 /// from `other_begun` to `other_ended` (card 9-61): the two are searched by their motion together,
 /// from where both began, so two bodies that cross meet; in the first round of the step only when
-/// they close more than [`Dim::follow_limit`] (bodies that move together are left to their
+/// they close far enough ([`is_far`]; bodies that move together are left to their
 /// contacts), in a later round only when the rounds before left them inside each other deeper than
 /// the speculative margin and they were not where their search begins (card 9-67). The caller has
 /// found that their paths overlap ([`travel_fraction`], card 9-78).
@@ -410,7 +556,9 @@ fn impact_with<D: Dim>(
     let swings = swing(begun, ended) + swing(other_begun, other_ended);
     let start = pose(begun, ended, begun.position(), 0.0);
     let other = pose(other_begun, other_ended, other_begun.position(), 0.0);
-    if D::depth(&start, &other) > margin {
+    if !D::shallower_than(&start, &other, margin * RULED_OUT_SHARE)
+        && D::depth(&start, &other) > margin
+    {
         return sinking_in::<D>(&start, &other, way, margin)
             .map(|(part, normal)| (part, normal, slot));
     }
@@ -418,7 +566,7 @@ fn impact_with<D: Dim>(
     // fast pair one of which they held back, unless it ends in touch: the shorter path of a body
     // held back can lie across the way of another, which then passes through it and ends beyond
     // it, inside nothing (a row of bodies passed through itself).
-    let fast = length + swings > D::follow_limit();
+    let fast = is_far::<D>(length, swings);
     // A slower pair (card 9-72) is searched too when it begins the step apart, beyond the margin,
     // and its way can close the gap: its contact was made from the speeds at the start of the
     // step, and a hit earlier in the step can make it close faster (a row passed through itself
@@ -431,8 +579,18 @@ fn impact_with<D: Dim>(
         None => fast || (length + swings > 0.0 && closes_a_gap()),
         Some(reshaped) => {
             let (end, other_end) = (ended.placed(), other_ended.placed());
+            // Card 9-116: a pair that ends in touch is left to its contact unless it crossed on
+            // the way (the one behind ended beyond the other): it then passed through it.
+            let apart_before = (other_begun.position() + begun.position() * -1.0).length_squared();
+            let apart_after = (other_ended.position() + ended.position() * -1.0).length_squared();
+            // Twice the way's share of the offset before: it is above zero when the way closes
+            // on the other body and below twice the way's square when the body is now beyond it.
+            let along = apart_before + length * length - apart_after;
+            let crossed = along > 0.0 && along < 2.0 * length * length;
             D::depth(&end, &other_end) > margin
-                || (reshaped && fast && D::gap_between(&end, &other_end, margin).is_none())
+                || (reshaped
+                    && fast
+                    && (crossed || D::gap_between(&end, &other_end, margin).is_none()))
         }
     };
     if !(searched && length + swings > 0.0 && length <= 2.0 * D::follow_cap()) {
@@ -447,6 +605,14 @@ fn impact_with<D: Dim>(
         (at / length, normal)
     };
     (part < 1.0).then_some((part, normal, slot))
+}
+
+/// Puts `slot` in the sorted `slots` unless it is there (card 9-104); allocates nothing while the
+/// vector has room.
+fn insert_sorted(slots: &mut Vec<usize>, slot: usize) {
+    if let Err(at) = slots.binary_search(&slot) {
+        slots.insert(at, slot);
+    }
 }
 
 /// The smallest slot of the group that `index` is in, along the links of `group`.
@@ -528,10 +694,15 @@ fn join_two(
     changed
 }
 
-/// The earlier of two hits; of two at the same time, the one of the lower slot (the fold goes in
-/// slot order, and every body's hit is worked out before any is held back).
+/// The earlier of two hits; of two at the same time, the one of the lower slot, whichever order
+/// they come in (card 9-84: a followed body looks at the paths near its own in the order of the
+/// sweep; every body's hit is worked out before any is held back).
 fn earlier<D: Dim>(first: Hit<D>, second: Hit<D>) -> Hit<D> {
-    if first.0 <= second.0 { first } else { second }
+    if first.0 < second.0 || (first.0 <= second.0 && first.2 <= second.2) {
+        first
+    } else {
+        second
+    }
 }
 
 /// The bodies of a step and the rule it searches by, for [`travel_fraction`].
@@ -541,6 +712,8 @@ struct Travel<'a, D: Dim> {
     joints: &'a JointTable<D>,
     /// The slots of the followed bodies, in order.
     followed: &'a [usize],
+    /// The swing of each body followed for its turn alone ([`Follow::Turning`]).
+    turn_only: &'a [Option<f32>],
     margin: f32,
     /// True after the first round of the step ([`impact_with`]).
     later: bool,
@@ -548,12 +721,21 @@ struct Travel<'a, D: Dim> {
     reshaped: &'a [bool],
     /// The path of each body in this round ([`list_paths`]).
     paths: &'a [Option<D::Bounds>],
+    /// The spans of the paths along the sweep axis ([`list_swept`]).
+    swept: Sweep<'a>,
+    /// The same for the followed bodies alone ([`list_followed_swept`]).
+    followed_swept: Sweep<'a>,
 }
 
 /// The first hit of the body in `index` in this step, against the bodies of a pair in which it or
 /// the other is followed (cards 9-59, 9-61): both bodies of such a pair are held back, so a slower
 /// body that a fast one meets does not go on into it. A followed body looks at every other body,
-/// any other body only at the followed ones (card 9-62: the cost grows with the followed bodies).
+/// any other body only at the followed ones and, from the second round on, at the bodies an earlier
+/// round held back (card 9-62: the cost grows with the followed bodies; card 9-104: a slow body
+/// that began the step inside a held one ran on into it).
+/// Each looks only at the paths whose span along the sweep axis meets its own ([`near_paths`],
+/// card 9-84: a followed body looked at every body, all against all, and every other body at every
+/// followed one).
 fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D>> {
     let begun = &travel.slots.get(index)?.as_ref()?.body;
     let ended = travel.scratch.get(index)?.as_ref()?;
@@ -561,14 +743,13 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
         return None;
     }
     let path = travel.paths.get(index).copied().flatten()?;
-    let mut all = 0..travel.slots.len();
-    let mut few = travel.followed.iter().copied();
-    let others: &mut dyn Iterator<Item = usize> = if travel.followed.binary_search(&index).is_ok() {
-        &mut all
+    let followed = travel.followed.binary_search(&index).is_ok();
+    let sweep = if followed {
+        travel.swept
     } else {
-        &mut few
+        travel.followed_swept
     };
-    others
+    near_paths(sweep, D::span(&path))
         .filter(|&other| {
             other != index
                 && travel
@@ -580,6 +761,7 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
                 && !travel
                     .joints
                     .forbids_contact(slot_number(index), slot_number(other))
+                && is_searched(travel, index, other)
         })
         .filter_map(|other| {
             let begun = &travel.slots.get(other)?.as_ref()?.body;
@@ -593,6 +775,274 @@ fn travel_fraction<D: Dim>(travel: &Travel<'_, D>, index: usize) -> Option<Hit<D
             impact_with::<D>((begun, ended), other, (travel.margin, round))
         })
         .reduce(earlier::<D>)
+}
+
+/// True when the pair of the bodies in `a` and `b` is searched by the time of impact: always when
+/// one of them is followed for its way ([`Follow::Fast`]) or neither is followed for its turn alone;
+/// otherwise only when the swing of one is more than the thinnest size of the other's shape (card
+/// 9-74: a turn carries a point through a shape thinner than the turn only).
+fn is_searched<D: Dim>(travel: &Travel<'_, D>, a: usize, b: usize) -> bool {
+    let swing_of = |slot: usize| travel.turn_only.get(slot).copied().flatten();
+    let fast =
+        |slot: usize| travel.followed.binary_search(&slot).is_ok() && swing_of(slot).is_none();
+    if swing_of(a).is_none() && swing_of(b).is_none() || fast(a) || fast(b) {
+        return true;
+    }
+    let thickness = |slot: usize| {
+        travel
+            .scratch
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map_or(f32::INFINITY, |body| D::thickness(&body.shape()))
+    };
+    let reaches = |turning: usize, other: usize| {
+        swing_of(turning).is_some_and(|swung| swung > thickness(other))
+    };
+    reaches(a, b) || reaches(b, a)
+}
+
+/// The path of a body along the sweep axis ([`Dim::span`]): its low end, its high end and its slot
+/// (card 9-84).
+type Swept = (f32, f32, usize);
+
+/// How many of the widest paths are kept apart from the sweep ([`Sweep::wide`], card 9-98).
+const WIDE_PATHS: usize = 8;
+
+/// How many times as wide as the others a path must be to be kept apart ([`close_widest`], card
+/// 9-98): the sweep then reaches back by at most this many times the widest it could.
+const WIDE_RATIO: f32 = 2.0;
+
+/// The paths of a round along the sweep axis, for [`near_paths`] (cards 9-84, 9-98).
+#[derive(Clone, Copy)]
+struct Sweep<'a> {
+    /// The paths, sorted by low end and then by slot, the wide ones among them.
+    sorted: &'a [Swept],
+    /// The width of the widest path that is not in [`Self::wide`]; no other is wider.
+    widest: f32,
+    /// The paths wider than [`Self::widest`], at most [`WIDE_PATHS`], the widest first: they are
+    /// looked at one by one instead of widening the search of all the others (a ground slab 40 km
+    /// wide). No other path is wider, and none of these is found in `sorted`.
+    wide: &'a [Swept],
+}
+
+/// The width of a path along the sweep axis.
+fn width(entry: &Swept) -> f32 {
+    entry.1 - entry.0
+}
+
+/// Notes `entry` among the widest paths of `wide`, which holds at most one more than
+/// [`WIDE_PATHS`] of them, the widest first and, among equals, the first noted first (card 9-98).
+/// A path whose width is not a number (both ends infinite) is not noted. `wide` needs the capacity
+/// for that many, so that noting a path allocates nothing.
+fn note_widest(wide: &mut Vec<Swept>, entry: Swept) {
+    let size = width(&entry);
+    if size.is_nan() {
+        return;
+    }
+    if wide.len() > WIDE_PATHS {
+        if wide.last().is_some_and(|last| width(last) >= size) {
+            return;
+        }
+        wide.pop();
+    }
+    let at = wide
+        .iter()
+        .position(|held| width(held) < size)
+        .unwrap_or(wide.len());
+    wide.insert(at, entry);
+}
+
+/// Ends the noting of [`note_widest`]: keeps in `wide` only the paths worth keeping apart, those
+/// more than [`WIDE_RATIO`] times as wide as the narrowest path it holds beyond the [`WIDE_PATHS`],
+/// and gives the width of the widest path that is left to the sweep. When the widest paths are
+/// about as wide as the rest none is kept apart (a swarm of one size), and when there are no more
+/// than [`WIDE_PATHS`] paths it is those wider than nothing. What is left in `wide` is exactly the
+/// paths wider than the width given back, so no path is both kept apart and in the sweep, and none
+/// in the sweep is wider than it (card 9-98).
+fn close_widest(wide: &mut Vec<Swept>) -> f32 {
+    let narrowest = wide.get(WIDE_PATHS).map_or(0.0, width);
+    let apart = wide.partition_point(|held| width(held) > narrowest * WIDE_RATIO);
+    let rest = wide.get(apart).map_or(0.0, width);
+    wide.truncate(apart);
+    rest
+}
+
+/// Leaves the paths of `wide` out of `sorted` (sorted by [`sweep_key`], every entry of `wide` in
+/// it) by giving each there an end that is not a number, which no span meets: it is looked at in
+/// the short list only, so [`near_paths`] needs no test of the width of every path it passes
+/// (card 9-98). The list is made again from the paths every round.
+fn leave_out(sorted: &mut [Swept], wide: &[Swept]) {
+    for kept in wide {
+        let at = sorted.partition_point(|entry| sweep_key(entry) < sweep_key(kept));
+        if let Some(entry) = sorted.get_mut(at).filter(|entry| entry.2 == kept.2) {
+            entry.1 = f32::NAN;
+        }
+    }
+}
+
+/// The slot of every path of `sweep` whose span along the axis meets `low..=high` (card 9-84): the
+/// short list of the widest paths ([`Sweep::wide`]) one by one, and of the others (sorted by low
+/// end, no wider than [`Sweep::widest`]) those from the first that can meet it on, in the order of
+/// the sort. A path that meets the span ends at or above `low`, so it starts no lower than `low -
+/// widest`; the search starts at `low - 2 widest`, below that whatever the rounding, and the ends
+/// are then compared exactly. A path kept apart has no end in the sorted list ([`leave_out`]), so
+/// it is found there by no span and once in the short list (card 9-98; the order does not matter
+/// to the caller, [`earlier`]).
+fn near_paths(sweep: Sweep<'_>, (low, high): (f32, f32)) -> impl Iterator<Item = usize> + '_ {
+    let widest = sweep.widest;
+    let floor = low - widest - widest;
+    let first = sweep.sorted.partition_point(|&(start, _, _)| start < floor);
+    sweep
+        .sorted
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |&&(start, _, _)| start <= high)
+        .chain(sweep.wide)
+        .filter(move |&&(start, end, _)| start <= high && end >= low)
+        .map(|&(_, _, slot)| slot)
+}
+
+/// Gives every entry of `swept` (one for each slot, in the order of the last round) the span along
+/// the sweep axis of its path in `paths` ([`span_of`]), an empty slot one at the far end, sorts
+/// them ([`resort`]) and gives how many have a span and the width of the widest of those that are
+/// not among the widest paths put in `wide` (cards 9-84, 9-98: [`note_widest`], [`close_widest`]).
+/// The paths move little from one round to the next, so the order of the last round is nearly
+/// sorted.
+fn list_swept<D: Dim>(
+    paths: &[Option<D::Bounds>],
+    swept: &mut [Swept],
+    wide: &mut Vec<Swept>,
+) -> (usize, f32) {
+    let mut live = 0;
+    wide.clear();
+    for entry in swept.iter_mut() {
+        let slot = entry.2;
+        let (low, high) = match span_of::<D>(paths, slot) {
+            Some(span) => {
+                live += 1;
+                span
+            }
+            None => (f32::INFINITY, f32::INFINITY),
+        };
+        *entry = (low, high, slot);
+        note_widest(wide, *entry);
+    }
+    resort(swept, swept.len());
+    let rest = close_widest(wide);
+    leave_out(swept, wide);
+    (live, rest)
+}
+
+/// The span along the sweep axis ([`Dim::span`]) of the path of `slot` in `paths`, none for an
+/// empty slot, a span with an end that is not a number (card 9-84) or a span that starts at +inf
+/// (card 9-99): the first would sort first and hide every other, the second has the key of an empty
+/// slot and, with one of a lower number, could fall past the live part of the sorted list and be
+/// replaced there by it. Both come only from a step the world refuses.
+fn span_of<D: Dim>(paths: &[Option<D::Bounds>], slot: usize) -> Option<(f32, f32)> {
+    let (low, high) = D::span(&paths.get(slot).copied().flatten()?);
+    (!low.is_nan() && !high.is_nan() && low != f32::INFINITY).then_some((low, high))
+}
+
+/// Puts in `out` the span along the sweep axis of the path of every followed body of `followed`
+/// ([`span_of`]), sorted by low end and then by slot, puts the widest in `wide` and gives the
+/// width of the widest of the others (cards 9-84, 9-98, as [`list_swept`]).
+fn list_followed_swept<D: Dim>(
+    paths: &[Option<D::Bounds>],
+    followed: &[usize],
+    out: &mut Vec<Swept>,
+    wide: &mut Vec<Swept>,
+) -> f32 {
+    out.clear();
+    out.extend(followed.iter().filter_map(|&slot| {
+        let (low, high) = span_of::<D>(paths, slot)?;
+        Some((low, high, slot))
+    }));
+    heap_sort_by_key(out, sweep_key);
+    wide.clear();
+    for &entry in out.iter() {
+        note_widest(wide, entry);
+    }
+    let rest = close_widest(wide);
+    leave_out(out, wide);
+    rest
+}
+
+/// Sorts `swept` by low end and then by slot ([`sweep_key`]): by insertion, which is quick for a
+/// list that is nearly sorted, unless that moves entries more than `budget` times, then by heap
+/// sort; true when it fell back to the heap sort (card 9-84; only the tests read it). The keys
+/// are unique, so the order found does not depend on the order the list was in.
+fn resort(swept: &mut [Swept], budget: usize) -> bool {
+    let mut moves = 0;
+    for next in 1..swept.len() {
+        let mut at = next;
+        while at > 0 && sweep_key(&swept[at - 1]) > sweep_key(&swept[at]) {
+            swept.swap(at - 1, at);
+            at -= 1;
+            moves += 1;
+        }
+        if moves > budget {
+            heap_sort_by_key(swept, sweep_key);
+            return true;
+        }
+    }
+    false
+}
+
+/// The lists of the sweep that a world keeps from round to round (cards 9-84, 9-98).
+struct SweepLists {
+    /// The span of each path along the sweep axis, one entry for each slot, sorted by low end and
+    /// kept in that order from one round to the next ([`list_swept`]).
+    swept: Vec<Swept>,
+    /// The widest of those paths, kept apart ([`Sweep::wide`]).
+    wide: Vec<Swept>,
+    /// The spans of the paths of the followed bodies alone, sorted ([`list_followed_swept`]).
+    followed_swept: Vec<Swept>,
+    /// The widest of those, kept apart.
+    followed_wide: Vec<Swept>,
+}
+
+impl SweepLists {
+    /// The lists of a world of `count` slots, all empty, with the room they need.
+    fn new(count: usize) -> Self {
+        Self {
+            swept: empty_sweep(count),
+            wide: Vec::with_capacity(WIDE_PATHS + 1),
+            followed_swept: Vec::with_capacity(count),
+            followed_wide: Vec::with_capacity(WIDE_PATHS + 1),
+        }
+    }
+}
+
+/// One entry of the sweep for each of `count` slots, all empty, in slot order (card 9-84).
+fn empty_sweep(count: usize) -> Vec<Swept> {
+    (0..count)
+        .map(|slot| (f32::INFINITY, f32::INFINITY, slot))
+        .collect()
+}
+
+/// The order of the sweep (card 9-84): by low end, then by slot.
+fn sweep_key(entry: &Swept) -> (u32, usize) {
+    (ordered(entry.0), entry.2)
+}
+
+/// A key that orders the floats `value` as numbers (card 9-84): negative below positive, -0 just
+/// below +0, a not-a-number with the sign bit below everything and one without above everything.
+fn ordered(value: f32) -> u32 {
+    const SIGN: u32 = 1 << 31;
+    let bits = value.to_bits();
+    if bits & SIGN == SIGN {
+        !bits
+    } else {
+        bits | SIGN
+    }
+}
+
+/// `count` empty places, for types that are not `Clone`.
+fn nones<T>(count: usize) -> Vec<Option<T>> {
+    let mut all = Vec::with_capacity(count);
+    all.resize_with(count, || None);
+    all
 }
 
 /// Puts in `out` the path of every body of the step as it now is ([`path_of`]), `None` for an empty
@@ -610,22 +1060,33 @@ fn list_paths<D: Dim>(
     }
 }
 
-/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact.
+/// Puts in `out` the slots of the bodies of the step that are followed by their time of impact,
+/// and in `turn_only` the swing of each body followed for its turn alone (card 9-74).
 fn list_followed<D: Dim>(
     slots: &[Option<Slot<D>>],
     scratch: &[Option<Body<D>>],
-    out: &mut Vec<usize>,
+    (out, turn_only): (&mut Vec<usize>, &mut [Option<f32>]),
 ) {
     out.clear();
+    turn_only.fill(None);
     let followed = slots
         .iter()
         .zip(scratch)
         .enumerate()
         .filter_map(|(index, pair)| match pair {
-            (Some(slot), Some(copy)) => is_followed(&slot.body, copy).then_some(index),
+            (Some(slot), Some(copy)) => match follow_of(&slot.body, copy) {
+                Follow::Fast => Some((index, None)),
+                Follow::Turning(swung) => Some((index, Some(swung))),
+                Follow::No => None,
+            },
             _ => None,
         });
-    out.extend(followed);
+    for (index, swung) in followed {
+        out.push(index);
+        if let Some(only) = turn_only.get_mut(index) {
+            *only = swung;
+        }
+    }
 }
 
 /// The manifold of `pair`, or `None` when a body of the pair is gone or the shapes do not touch.
@@ -753,13 +1214,9 @@ impl<D: Dim> World<D> {
             config.max_joints,
         )?;
         config.sleep.validate()?;
-        let mut scratch = Vec::with_capacity(config.max_bodies as usize);
-        scratch.resize_with(config.max_bodies as usize, || None);
-        let mut slots = Vec::with_capacity(config.max_bodies as usize);
-        slots.resize_with(config.max_bodies as usize, || None);
         Ok(Self {
             handles: Pool::with_capacity(config.max_bodies),
-            slots,
+            slots: nones(config.max_bodies as usize),
             capacity: config.max_bodies,
             gravity: config.gravity,
             steps: 0,
@@ -779,14 +1236,17 @@ impl<D: Dim> World<D> {
             clamped: 0,
             diverged: Vec::with_capacity(config.max_bodies as usize),
             islands: Islands::new(config.max_bodies as usize),
-            scratch,
+            scratch: nones(config.max_bodies as usize),
             held: vec![None; config.max_bodies as usize],
             parts: vec![None; config.max_bodies as usize],
             reshaped: vec![false; config.max_bodies as usize],
             paths: vec![None; config.max_bodies as usize],
+            sweeps: SweepLists::new(config.max_bodies as usize),
             group: (0..config.max_bodies as usize).collect(),
             group_mass: vec![(0.0, 0); config.max_bodies as usize],
             followed: Vec::with_capacity(config.max_bodies as usize),
+            reach: Vec::with_capacity(config.max_bodies as usize),
+            turn_only: vec![None; config.max_bodies as usize],
             contacts_stale: false,
             contact_run: None,
         })
@@ -1360,7 +1820,7 @@ impl<D: Dim> World<D> {
             frame,
         );
         let thinnest = thinnest_shape(&self.slots);
-        self.limit_travel();
+        self.limit_travel(dt);
         let broadphase = &self.broadphase;
         let stays_finite = self.solver.is_finite()
             && self.scratch.iter().flatten().all(|body| {
@@ -1476,24 +1936,32 @@ impl<D: Dim> World<D> {
         self.boxes_stale = false;
     }
 
-    /// Holds back every body of the step's copies that moved farther than [`Dim::follow_limit`], and
-    /// every body such a body meets, to where they first meet (cards 9-59, 9-61); each keeps the
-    /// rest of its velocity, and the two are parted along the normal as the contact solver would
-    /// part them: momentum kept, bouncing by their restitution (cards 9-62, 9-63). This goes in
-    /// rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing back (card 9-67).
-    fn limit_travel(&mut self) {
+    /// Holds back every body of the step's copies that moved far enough ([`is_far`]) or
+    /// turned a point farther than its own thinnest size into a shape thinner than that ([`Follow`],
+    /// [`is_searched`], card 9-74), and every body such a body meets, to where they first meet
+    /// (cards 9-59, 9-61); each keeps the rest of its velocity, and the two are parted along the
+    /// normal as the contact solver would part them: momentum kept, bouncing by their restitution
+    /// (cards 9-62, 9-63). This goes in rounds, at most [`TRAVEL_ROUNDS`], until one holds nothing
+    /// back (card 9-67).
+    fn limit_travel(&mut self, dt: f32) {
         self.held.fill(None);
         self.reshaped.fill(false);
         if !D::follow_limit().is_finite() {
             return;
         }
-        list_followed(&self.slots, &self.scratch, &mut self.followed);
+        list_followed(
+            &self.slots,
+            &self.scratch,
+            (&mut self.followed, &mut self.turn_only),
+        );
         if self.followed.is_empty() {
             return;
         }
+        // Card 9-104: the bodies an earlier round holds back are added to it as the rounds go.
+        self.reach.clone_from(&self.followed);
         self.make_groups();
         // Stops at the first round that holds nothing back.
-        (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0));
+        (0..TRAVEL_ROUNDS).all(|round| self.travel_round(round > 0, dt));
     }
 
     /// One round of [`Self::limit_travel`]: every body's first hit on the paths as they now are,
@@ -1501,14 +1969,33 @@ impl<D: Dim> World<D> {
     /// 9-67: a later round searches the pairs the rounds before left inside each other, on the
     /// paths they shortened, so a body that chases one held back by a third is held too, instead of
     /// ending the step inside it).
-    fn travel_round(&mut self, later: bool) -> bool {
+    fn travel_round(&mut self, later: bool, dt: f32) -> bool {
         list_paths(&self.slots, &self.scratch, &mut self.paths);
+        let lists = &mut self.sweeps;
+        let (live, widest) = list_swept::<D>(&self.paths, &mut lists.swept, &mut lists.wide);
+        let followed_widest = list_followed_swept::<D>(
+            &self.paths,
+            &self.reach,
+            &mut lists.followed_swept,
+            &mut lists.followed_wide,
+        );
         let travel = Travel {
+            swept: Sweep {
+                sorted: lists.swept.get(..live).unwrap_or_default(),
+                widest,
+                wide: &lists.wide,
+            },
+            followed_swept: Sweep {
+                sorted: &lists.followed_swept,
+                widest: followed_widest,
+                wide: &lists.followed_wide,
+            },
             paths: &self.paths,
             slots: &self.slots,
             scratch: &self.scratch,
             joints: &self.joints,
             followed: &self.followed,
+            turn_only: &self.turn_only,
             margin: self.speculative_margin,
             later,
             reshaped: &self.reshaped,
@@ -1526,13 +2013,27 @@ impl<D: Dim> World<D> {
         for (reshaped, part) in self.reshaped.iter_mut().zip(&self.parts) {
             *reshaped |= part.is_some();
         }
+        self.reach_the_held();
         for index in 0..self.scratch.len() {
             self.hold_back(index);
         }
         for index in 0..self.scratch.len() {
-            self.part(index);
+            self.part(index, dt);
         }
         true
+    }
+
+    /// Adds the bodies this round held back to [`Self::reach`], which keeps them for the rest of
+    /// the step (card 9-104).
+    fn reach_the_held(&mut self) {
+        let held = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.is_some());
+        for (index, _) in held {
+            insert_sorted(&mut self.reach, index);
+        }
     }
 
     /// Puts the copy in `index` at the fraction of its way that `limit_travel` worked out for it
@@ -1551,36 +2052,249 @@ impl<D: Dim> World<D> {
     }
 
     /// Parts the copy in `index` from what it met at its time of impact, if the two still close
-    /// (card 9-63: one push on both, in slot order, from the speeds they have by then).
-    fn part(&mut self, index: usize) {
+    /// (card 9-63: one push on both, in slot order, from the speeds they have by then), at the pose
+    /// where they touch, at most a step of `dt` on (card 9-92, [`time_to_touch`]): the two are moved
+    /// there for the push and put back where they were held, and the push acts at the middle of the
+    /// points of their contact within [`TOUCH_REACHED`] of the nearest (a rigid hit acts where they
+    /// touch: a thin plate that lands near upright touches with one edge of its narrow face, and the
+    /// middle of that face, the other edge 2.4 mm above the slab, gave it 0.07 m of arm for 0.04). A
+    /// pair that does not touch by then is not pushed and is left to its contact. This is done only
+    /// for a pair one body of which is followed for its turn alone ([`Follow::Turning`]); any other
+    /// pair is parted where it was held, as before: parting every pair where it touches moved 14
+    /// recorded tests, and a row of eight boxes hit at 450 m/s passed through itself. A pair that
+    /// touches at once is moved by no time, but its rotations are normalised again for the push
+    /// (the last bits only); where they were held is put back exactly.
+    fn part(&mut self, index: usize, dt: f32) {
         let Some(&Some((_, normal, other))) = self.held.get(index) else {
             return;
         };
+        let margin = self.speculative_margin;
+        let turning = |slot: usize| self.turn_only.get(slot).copied().flatten().is_some();
+        if !(turning(index) || turning(other)) {
+            self.push_apart((index, other), normal, margin);
+            return;
+        }
         let (Some(Some(first)), Some(Some(second))) =
             (self.scratch.get(index), self.scratch.get(other))
         else {
             return;
         };
-        let levers: Levers<D> =
-            D::meeting_point(&first.placed(), &second.placed(), self.speculative_margin).and_then(
-                |point| {
-                    Some((
-                        D::lever(first, point, normal)?,
-                        D::lever(second, point, normal)?,
-                    ))
-                },
-            );
+        let Some((time, gap, normal)) = time_to_touch(first, second, (dt, margin)) else {
+            return;
+        };
+        let held = [
+            (index, first.position(), first.rotation()),
+            (other, second.position(), second.rotation()),
+        ];
+        let (near, far) = (ahead(first, time), ahead(second, time));
+        let touching = [
+            (index, near.position, near.rotation),
+            (other, far.position, far.rotation),
+        ];
+        self.place_copies(touching);
+        self.push_apart(
+            (index, other),
+            normal,
+            gap.max(0.0) + margin * TOUCH_REACHED,
+        );
+        self.place_copies(held);
+    }
+
+    /// Puts each copy of `poses` (slot, position, orientation) there (card 9-92).
+    fn place_copies(&mut self, poses: [(usize, D::Vec, D::Rot); 2]) {
+        for pose in poses {
+            place_copy(&mut self.scratch, pose);
+        }
+    }
+
+    /// The push of [`Self::part`] on the copy in `index` and what it met, where they now are, at the
+    /// middle of the points of their contact within `reach`. A pair that began the step in touch,
+    /// whose contact point does not close (the two turn) but whose centres do, is pushed apart by the
+    /// closing of the centres (card 9-133).
+    fn push_apart(&mut self, (index, other): (usize, usize), normal: D::Vec, reach: f32) {
+        let (Some(Some(first)), Some(Some(second))) =
+            (self.scratch.get(index), self.scratch.get(other))
+        else {
+            return;
+        };
+        let point = D::meeting_point(&first.placed(), &second.placed(), reach);
+        let levers: Levers<D> = point.and_then(|point| {
+            Some((
+                D::lever(first, point, normal)?,
+                D::lever(second, point, normal)?,
+            ))
+        });
+        let friction = (first.friction() * second.friction()).sqrt();
         // Two bodies of one group that meet are parted as single bodies.
         let apart = self.group.get(index) != self.group.get(other);
         let (group1, group2) = (self.grouped(index, apart), self.grouped(other, apart));
-        let first = self.side(first, group1, levers.map(|(lever, _)| lever));
-        let second = self.side(second, group2, levers.map(|(_, lever)| lever));
-        let Some(push) = parting_push(&first, &second, normal, self.restitution_threshold) else {
+        let Some((push, [first, second])) = self.parting_of(
+            (index, other),
+            [first, second],
+            [group1, group2],
+            (levers, normal),
+        ) else {
             return;
         };
         let (turn_first, turn_second) = (first.lever, second.lever);
         self.shove_group((index, group1), normal, -push, turn_first);
         self.shove_group((other, group2), normal, push, turn_second);
+        if let (Some(point), None, None) = (point, group1, group2) {
+            let most = friction * push;
+            self.brake((index, group1), (other, group2), (point, normal, most));
+        }
+    }
+
+    /// The push that parts the copies in `index` and `other` (`bodies`, in `groups`) along `normal`,
+    /// and the two sides it acts on. Card 9-133: where the contact point of a pair that began the
+    /// step in touch parts (the two turn) but their centres close, the pair is parted by the closing
+    /// of the centres, without a turn; else it would stay held every step with its speeds unchanged.
+    fn parting_of<'a>(
+        &self,
+        (index, other): (usize, usize),
+        bodies: [&'a Body<D>; 2],
+        groups: [Option<usize>; 2],
+        (levers, normal): (Levers<D>, D::Vec),
+    ) -> Option<(f32, [Side<'a, D>; 2])> {
+        let threshold = self.restitution_threshold;
+        let sides = [
+            self.side(bodies[0], groups[0], levers.map(|(lever, _)| lever)),
+            self.side(bodies[1], groups[1], levers.map(|(_, lever)| lever)),
+        ];
+        if let Some(push) = parting_push(&sides[0], &sides[1], normal, threshold) {
+            return Some((push, sides));
+        }
+        if levers.is_none() || !self.began_in_touch(index, other) {
+            return None;
+        }
+        let plain = [
+            self.side(bodies[0], groups[0], None),
+            self.side(bodies[1], groups[1], None),
+        ];
+        let push = parting_push(&plain[0], &plain[1], normal, threshold)?;
+        Some((push, plain))
+    }
+
+    /// Whether the bodies in slots `index` and `other` began the step in touch: inside each other
+    /// or within the speculative margin (card 9-133). Such a pair is a contact, not a hit: its
+    /// contact is as the step began.
+    fn began_in_touch(&self, index: usize, other: usize) -> bool {
+        let placed = |slot: usize| {
+            self.slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .map(|slot| slot.body.placed())
+        };
+        let margin = self.speculative_margin;
+        match (placed(index), placed(other)) {
+            (Some(first), Some(second)) => D::gap_between(&first, &second, margin).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Brakes the slide of the copies in `index` and `other` past each other at `point`, across
+    /// `normal`, by one push along the slide of at most `most` (card 9-90: the friction of the pair
+    /// times the parting push, as the contact solver brakes a slide), so a fast body that hits a
+    /// floor leaves it rolling, as its contact would have made it; the push stops the slide at
+    /// most, so it adds no energy. Card 9-90 called it only for a pair one body of which cannot
+    /// move; card 9-105 calls it for every pair that is not in a joint group, and undoes it when
+    /// either body is beyond the bounds of motion afterwards (the brake stops the whole slide in
+    /// one push, which gave a light ball hit off its centre by a heavy one more spin than the
+    /// bound); card 9-120 keeps the largest part of the brake that leaves both bodies within the
+    /// speeds a body may be given ([`MAX_GIVEN_SPEED`](crate::core::MAX_GIVEN_SPEED), the room the
+    /// solver needs), found by halving, and puts the velocities back bit for bit when no part
+    /// fits, instead of undoing the whole brake with a push the other way. A group is pushed
+    /// without a turn, so a slide from its spin cannot be stopped and the push would only shove
+    /// the group along (the independent review). It runs only after
+    /// [`parting_push`] gave a push, so the pair moves under a push; a slide of zero has no
+    /// direction and is left alone.
+    fn brake(
+        &mut self,
+        (index, group1): (usize, Option<usize>),
+        (other, group2): (usize, Option<usize>),
+        (point, normal, most): (D::Vec, D::Vec, f32),
+    ) {
+        let (Some(Some(first)), Some(Some(second))) =
+            (self.scratch.get(index), self.scratch.get(other))
+        else {
+            return;
+        };
+        let Some(slide) = D::slide(first, second, point, normal) else {
+            return;
+        };
+        let speed = slide.length_squared().sqrt();
+        if speed <= 0.0 {
+            return;
+        }
+        let along = slide * (1.0 / speed);
+        let first = self.side(first, group1, D::lever(first, point, along));
+        let second = self.side(second, group2, D::lever(second, point, along));
+        let (moving, reach) = give(&first, &second);
+        let amount = (speed / (moving + reach)).min(most);
+        let run = BrakeRun {
+            ends: [(index, group1), (other, group2)],
+            along,
+            turns: [first.lever, second.lever],
+            saved: self.velocities_of(index, other),
+        };
+        self.braked_by(&run, amount);
+        if self.pair_is_bounded(index, other) {
+            return;
+        }
+        // The brake stops the whole slide in one push; a fast slide gives a light body more spin
+        // than the bound (card 9-105). The largest part of that push that leaves the pair within
+        // the given speeds (half the bounds, the room the solver needs) is found by halving.
+        let (kept, _) = (0..PARTIAL_ROUNDS).fold((0.0_f32, amount), |(kept, over), _| {
+            let middle = 0.5 * (kept + over);
+            self.braked_by(&run, middle);
+            let fits = self.pair_is_given(index, other);
+            (choose(fits, middle, kept), choose(fits, over, middle))
+        });
+        if kept > 0.0 {
+            self.braked_by(&run, kept);
+        } else {
+            self.put_back(&run);
+        }
+    }
+
+    /// Puts the pair of `run` where it was before the brake and brakes it by `share` (an amount of
+    /// push along the slide, at most the whole of it).
+    fn braked_by(&mut self, run: &BrakeRun<D>, share: f32) {
+        self.put_back(run);
+        let [(index, group1), (other, group2)] = run.ends;
+        self.shove_group((index, group1), run.along, -share, run.turns[0]);
+        self.shove_group((other, group2), run.along, share, run.turns[1]);
+    }
+
+    /// The velocities of the copies in `index` and `other` (an empty slot has none).
+    fn velocities_of(&self, index: usize, other: usize) -> [Option<(D::Vec, D::Ang)>; 2] {
+        [index, other].map(|slot| self.scratch.get(slot)?.as_ref().map(Body::velocities))
+    }
+
+    /// Puts back the velocities of the pair of `run` taken by [`Self::velocities_of`].
+    fn put_back(&mut self, run: &BrakeRun<D>) {
+        let copies = &mut self.scratch;
+        for (&(slot, _), saved) in run.ends.iter().zip(run.saved) {
+            restore(copies.get_mut(slot), saved);
+        }
+    }
+
+    /// True when the copies in `index` and `other` are within the speeds a body may be given (a
+    /// slot that is empty counts as within).
+    fn pair_is_given(&self, index: usize, other: usize) -> bool {
+        [index, other]
+            .into_iter()
+            .filter_map(|slot| self.scratch.get(slot)?.as_ref())
+            .all(Body::motion_is_given)
+    }
+
+    /// True when the copies in `index` and `other` are within the bounds of motion (a slot that
+    /// is empty counts as within).
+    fn pair_is_bounded(&self, index: usize, other: usize) -> bool {
+        [index, other]
+            .into_iter()
+            .filter_map(|slot| self.scratch.get(slot)?.as_ref())
+            .all(Body::motion_is_bounded)
     }
 
     /// The group of the body in `index` when it has more than one body and `apart` (card 9-72).
@@ -1756,7 +2470,7 @@ impl<D: Dim> World<D> {
 mod tests {
     use super::*;
     use crate::core::{BodyKind, Dim};
-    use crate::core::{MAX_GIVEN_SPEED, MAX_PAIRS};
+    use crate::core::{MAX_GIVEN_SPEED, MAX_GIVEN_SPIN, MAX_PAIRS};
     use crate::d2::{Aabb2, D2, Rot2, Shape2};
     use base::math::Vec2;
     use base::pool::Handle;
@@ -1766,6 +2480,23 @@ mod tests {
 
     const DT: f32 = 1.0 / 60.0;
     const G: f32 = -9.8;
+
+    #[test]
+    fn a_dimension_without_limits_never_counts_a_way_as_far() {
+        assert!(!is_far::<D2>(1.0e6, 1.0e6));
+    }
+
+    #[test]
+    fn a_way_is_far_past_half_a_metre_alone_or_past_a_metre_with_its_turn() {
+        use crate::d3::D3;
+        assert!(!is_far::<D3>(0.5, 0.0), "half a metre is not far");
+        assert!(is_far::<D3>(0.5001, 0.0), "past half a metre is far");
+        assert!(!is_far::<D3>(0.5, 0.5), "a metre with the turn is not far");
+        assert!(
+            is_far::<D3>(0.3, 0.7001),
+            "past a metre with the turn is far"
+        );
+    }
 
     fn world(max_bodies: u32, gravity: Vec2) -> World2 {
         match World::new(WorldConfig {
@@ -1821,6 +2552,129 @@ mod tests {
         a.to_bits() == b.to_bits()
     }
 
+    /// A static floor (slot 0) and a light ball (slot 1) that slides over it at 2400 m/s, the
+    /// copies of the step in `scratch` and the groups made, ready for [`World::brake`] (card 9-120).
+    fn sliding_ball() -> Result<World<crate::d3::D3>, PhysicsError> {
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let mut world = World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        })?;
+        world.create_body(&BodyDesc::<D3>::new(
+            BodyKind::Static,
+            Vec3::new(0.0, -1.0, 0.0),
+            Shape3::Box {
+                half_extents: Vec3::new(50.0, 1.0, 50.0),
+            },
+        ))?;
+        world.create_body(&BodyDesc::<D3> {
+            linear_velocity: Vec3::new(2400.37, -100.7, 0.31),
+            density: 0.001,
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                Vec3::new(0.0, 0.5, 0.0),
+                Shape3::Sphere { radius: 0.5 },
+            )
+        })?;
+        for (copy, slot) in world.scratch.iter_mut().zip(&world.slots) {
+            *copy = slot.as_ref().map(|slot| slot.body);
+        }
+        world.make_groups();
+        Ok(world)
+    }
+
+    /// The brake of the ball of [`sliding_ball`] at the point under it, with no limit of friction.
+    fn brake_the_ball(world: &mut World<crate::d3::D3>) {
+        use base::math::Vec3;
+        world.brake(
+            (0, None),
+            (1, None),
+            (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), f32::MAX),
+        );
+    }
+
+    #[test]
+    fn a_brake_that_would_give_the_ball_more_spin_than_the_bound_stops_as_much_of_the_slide_as_the_given_spin_allows()
+    -> Result<(), PhysicsError> {
+        // Card 9-120: the whole brake gives this light ball far more than 2000 rad/s; what it keeps
+        // is the largest part that leaves it within the spin a body may be given (1000 rad/s).
+        let mut world = sliding_ball()?;
+        brake_the_ball(&mut world);
+        let ball = world.scratch[1].as_ref().ok_or(PhysicsError::StaleHandle)?;
+        let spin = ball.angular_velocity().length();
+        assert!(
+            spin > 0.99 * MAX_GIVEN_SPIN && spin <= MAX_GIVEN_SPIN,
+            "spin {spin}"
+        );
+        assert!(
+            ball.linear_velocity().x < 2400.0 - 100.0,
+            "slide not braked"
+        );
+        assert!(ball.motion_is_bounded());
+        Ok(())
+    }
+
+    #[test]
+    fn a_brake_with_no_room_for_any_spin_puts_the_velocities_back_bit_for_bit()
+    -> Result<(), PhysicsError> {
+        // Card 9-120: the ball already turns beyond the given spin the way the brake turns it, so
+        // no part of the brake fits; the velocities are the ones it had, not the ones a push and
+        // its opposite leave (which differ in the last bits).
+        use base::math::Vec3;
+        let mut world = sliding_ball()?;
+        if let Some(Some(ball)) = world.scratch.get_mut(1) {
+            ball.push_turn(Vec3::new(0.3, 0.0, -1900.1237));
+        }
+        let before = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        brake_the_ball(&mut world);
+        let after = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        assert_eq!(
+            bits(after.linear_velocity()),
+            bits(before.linear_velocity())
+        );
+        assert_eq!(
+            bits(after.angular_velocity()),
+            bits(before.angular_velocity())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_brake_with_no_room_leaves_a_minus_zero_as_it_was() -> Result<(), PhysicsError> {
+        // Card 9-120 (review): a push of nothing still adds a zero to every component, which turns
+        // a minus zero into a plus zero; the bits of the velocities are put back and left alone.
+        use base::math::Vec3;
+        let mut world = sliding_ball()?;
+        if let Some(Some(ball)) = world.scratch.get_mut(1) {
+            ball.restore_velocities((
+                Vec3::new(2400.37, -100.7, -0.0),
+                Vec3::new(-0.0, -0.0, -1900.1237),
+            ));
+        }
+        let before = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        brake_the_ball(&mut world);
+        let after = world.scratch[1].ok_or(PhysicsError::StaleHandle)?;
+        let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        assert_eq!(
+            bits(after.linear_velocity()),
+            bits(before.linear_velocity())
+        );
+        assert_eq!(
+            bits(after.angular_velocity()),
+            bits(before.angular_velocity())
+        );
+        Ok(())
+    }
+
     #[test]
     fn the_time_of_impact_keeps_the_path_of_every_body_and_none_for_an_empty_slot()
     -> Result<(), PhysicsError> {
@@ -1869,6 +2723,560 @@ mod tests {
         }
         assert_eq!(world.paths.get(gone.index() as usize), Some(&None));
         Ok(())
+    }
+
+    #[test]
+    fn a_body_made_in_a_freed_slot_between_steps_stops_a_fast_body() -> Result<(), PhysicsError> {
+        // Card 9-84: the sweep keeps its order from one step to the next; a wall made in the slot
+        // of a body destroyed far away must be found where it now is.
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let mut world = World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        })?;
+        let fixed = |x: f32, half_extents: Vec3| {
+            BodyDesc::new(
+                BodyKind::Static,
+                Vec3::new(x, 0.0, 0.0),
+                Shape3::Box { half_extents },
+            )
+        };
+        let fast = world.create_body(&BodyDesc::<D3> {
+            linear_velocity: Vec3::new(120.0, 0.0, 0.0),
+            ..BodyDesc::new(
+                BodyKind::Dynamic,
+                Vec3::ZERO,
+                Shape3::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+            )
+        })?;
+        let far = world.create_body(&fixed(-50.0, Vec3::splat(0.5)))?;
+        world.step(DT)?;
+        let start = world.body(fast)?.position().x;
+        world.destroy_body(far)?;
+        // Two metres a step: without the time of impact the body would end past the wall.
+        let wall_at = start + 1.2;
+        let wall = world.create_body(&fixed(wall_at, Vec3::new(0.05, 3.0, 3.0)))?;
+        assert_eq!(wall.index(), far.index());
+        world.step(DT)?;
+        let end = world.body(fast)?.position().x;
+        assert!(
+            end < wall_at,
+            "the body went from {start} to {end}, past the wall at {wall_at}"
+        );
+        Ok(())
+    }
+
+    /// A 3D body of `shape` at `position`, moving at `velocity` and turning at `spin`.
+    fn moving_3d(
+        shape: &crate::d3::Shape3,
+        position: base::math::Vec3,
+        (velocity, spin): (base::math::Vec3, base::math::Vec3),
+    ) -> Body<crate::d3::D3> {
+        let desc = BodyDesc::<crate::d3::D3> {
+            linear_velocity: velocity,
+            angular_velocity: spin,
+            ..BodyDesc::new(BodyKind::Dynamic, position, *shape)
+        };
+        match Body::from_desc(&desc) {
+            Ok(body) => body,
+            Err(error) => panic!("body must build: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_touch_of_two_balls_counts_the_speed_of_both_and_is_found_up_to_the_horizon() {
+        // Card 9-92: balls of radius 0.5 whose centres are `gap + 1` apart and close at 2 m/s.
+        use crate::d3::Shape3;
+        use base::math::Vec3;
+        let ball = Shape3::Sphere { radius: 0.5 };
+        let pair = |gap: f32| {
+            let first = moving_3d(&ball, Vec3::ZERO, (Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO));
+            let at = Vec3::new(gap + 1.0, 0.0, 0.0);
+            let second = moving_3d(&ball, at, (Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO));
+            (first, second)
+        };
+        let margin = DEFAULT_SPECULATIVE_MARGIN;
+        // A touch exactly at the horizon is found; one just past it is not.
+        let (first, second) = pair(2.0);
+        let touch = time_to_touch(&first, &second, (1.0, margin));
+        assert_eq!(touch.map(|(time, gap, _)| (time, gap)), Some((1.0, 0.0)));
+        assert_eq!(time_to_touch(&first, &second, (0.999, margin)), None);
+        // A touch far off: the search looks as far as the bodies can close by the horizon (at least
+        // 2 m/s for 4 s, not less).
+        let (first, second) = pair(7.99);
+        let touch = time_to_touch(&first, &second, (4.0, margin));
+        let time = touch.map_or(0.0, |(time, _, _)| time);
+        assert!((time - 3.995).abs() <= 1e-3, "touch at {time}");
+    }
+
+    #[test]
+    fn the_touch_of_a_turning_bar_counts_its_turn_times_its_reach_and_is_not_passed() {
+        // Card 9-92: a bar 4 m long and 0.2 m thick turning at 10 rad/s about its middle lifts its
+        // top face into a still ball 0.3 m above its axis and 1.5 m out, closing at about 15 m/s
+        // there: more than its angular speed plus its reach (12), less than angular speed times reach (20).
+        use crate::d3::{D3, Shape3};
+        use base::math::Vec3;
+        let bar = Shape3::Box {
+            half_extents: Vec3::new(2.0, 0.1, 0.1),
+        };
+        let turning = moving_3d(&bar, Vec3::ZERO, (Vec3::ZERO, Vec3::new(0.0, 0.0, 10.0)));
+        let ball = Shape3::Sphere { radius: 0.05 };
+        let still = moving_3d(&ball, Vec3::new(1.5, 0.3, 0.0), (Vec3::ZERO, Vec3::ZERO));
+        let margin = DEFAULT_SPECULATIVE_MARGIN;
+        let touch = time_to_touch(&still, &turning, (0.02, margin));
+        let Some((time, gap, _)) = touch else {
+            panic!("the bar must reach the ball");
+        };
+        assert!(gap <= margin * TOUCH_REACHED && gap >= 0.0, "gap {gap}");
+        // No earlier time on a fine grid has them touching: the first touch was not passed.
+        let gap_at = |at: f32| {
+            D3::gap_between(&ahead(&still, at), &ahead(&turning, at), 10.0).map(|(gap, _)| gap)
+        };
+        for sample in 0..1000_u16 {
+            let at = time * f32::from(sample) / 1000.0;
+            assert!(gap_at(at).is_some_and(|gap| gap > 0.0), "touching at {at}");
+        }
+        // The bar meets the ball when it has turned by 0.0992 rad (0.3 cos - 1.5 sin = 0.15); it
+        // turns as one step of the engine does (the pair of its rotation moved on and normalised,
+        // 2 atan(10 t / 2)), and gets there at 0.00993 s.
+        assert!((0.0095..0.0105).contains(&time), "touch at {time}");
+    }
+
+    /// The calls of the depth that one step of a world of a fast box (along x, 120 m/s, at the
+    /// origin) and a still box at `other` makes (card 9-96).
+    fn depth_calls_of_a_fast_box_and_a_still_one(other: base::math::Vec3) -> u32 {
+        use crate::d3::{D3, Shape3, depth_calls};
+        use base::math::Vec3;
+        let mut world = match World::<D3>::new(WorldConfig {
+            max_bodies: 4,
+            gravity: Vec3::ZERO,
+            max_pairs: 16,
+            broadphase_margin: DEFAULT_BROADPHASE_MARGIN,
+            max_manifolds: 16,
+            max_joints: 0,
+            speculative_margin: DEFAULT_SPECULATIVE_MARGIN,
+            solver: SolverConfig::DEFAULT,
+            sleep: SleepConfig::DISABLED,
+        }) {
+            Ok(world) => world,
+            Err(error) => panic!("world must build: {error}"),
+        };
+        let shape = Shape3::Box {
+            half_extents: Vec3::splat(0.5),
+        };
+        let fast = BodyDesc::<D3> {
+            linear_velocity: Vec3::new(120.0, 0.0, 0.0),
+            ..BodyDesc::new(BodyKind::Dynamic, Vec3::ZERO, shape)
+        };
+        let still = BodyDesc::<D3>::new(BodyKind::Static, other, shape);
+        assert!(world.create_body(&fast).is_ok() && world.create_body(&still).is_ok());
+        let before = depth_calls();
+        assert_eq!(world.step(DT), Ok(()));
+        depth_calls() - before
+    }
+
+    #[test]
+    fn a_pair_in_touch_at_the_start_of_the_step_is_not_measured_for_its_depth() {
+        // Card 9-96: the still box lies against the side of the way of the fast one, in touch: the
+        // bounds say the pair is not inside each other, so the depth is not asked for.
+        let calls = depth_calls_of_a_fast_box_and_a_still_one(base::math::Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn the_depth_is_skipped_up_to_half_the_margin_of_overlap_and_asked_for_beyond_it() {
+        // Card 9-96: the fast box slides along the face of a still one that it overlaps by 5 mm
+        // (under half the margin of 2 cm) or by 2 cm on y: the first is ruled out, the second not.
+        use base::math::Vec3;
+        assert_eq!(
+            depth_calls_of_a_fast_box_and_a_still_one(Vec3::new(0.0, 0.995, 0.0)),
+            0
+        );
+        assert!(depth_calls_of_a_fast_box_and_a_still_one(Vec3::new(0.0, 0.98, 0.0)) > 0);
+    }
+
+    #[test]
+    fn a_pair_inside_each_other_at_the_start_of_the_step_is_measured_for_its_depth() {
+        // Card 9-96: a pair 0.5 m inside each other on every axis is no shallower than the limit.
+        let calls = depth_calls_of_a_fast_box_and_a_still_one(base::math::Vec3::new(0.5, 0.5, 0.5));
+        assert!(calls > 0, "calls: {calls}");
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_those_that_meet_it_along_the_axis() {
+        // Card 9-84: random spans, each checked against every other by brute force; spans that only
+        // touch at an end meet.
+        use base::rng::Pcg32;
+        let mut rng = Pcg32::new(84, 1);
+        let mut unit = || rng.next_f32();
+        let mut spans: Vec<Swept> = (0..200)
+            .map(|slot| {
+                let low = unit() * 100.0 - 50.0;
+                (low, low + unit() * 4.0, slot)
+            })
+            .collect();
+        spans.push((10.0, 12.0, 200));
+        spans.push((12.0, 13.0, 201));
+        spans.push((8.0, 10.0, 202));
+        assert_near_paths_meet(&spans);
+    }
+
+    /// Checks [`near_paths`] for every span of `spans` against every other, by brute force (card
+    /// 9-84): spans meet when they share a point, ends included.
+    fn assert_near_paths_meet(spans: &[Swept]) {
+        let mut sorted = spans.to_vec();
+        heap_sort_by_key(&mut sorted, sweep_key);
+        let mut wide = Vec::new();
+        for &entry in &sorted {
+            note_widest(&mut wide, entry);
+        }
+        let widest = close_widest(&mut wide);
+        leave_out(&mut sorted, &wide);
+        let sweep = Sweep {
+            sorted: &sorted,
+            widest,
+            wide: &wide,
+        };
+        for &(low, high, _) in spans {
+            let mut near: Vec<usize> = near_paths(sweep, (low, high)).collect();
+            heap_sort_by_key(&mut near, |&slot| slot);
+            let meeting: Vec<usize> = spans
+                .iter()
+                .filter(|&&(start, end, _)| start <= high && end >= low)
+                .map(|&(_, _, slot)| slot)
+                .collect();
+            assert_eq!(near, meeting, "span {low} to {high} of {spans:?}");
+        }
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_with_wide_paths_among_them() {
+        // Card 9-98: a few very wide paths (a ground slab), more of them than are kept apart, among
+        // narrow ones; each span is checked against every other by brute force, none found twice.
+        use base::rng::Pcg32;
+        let mut rng = Pcg32::new(98, 1);
+        let mut unit = || rng.next_f32();
+        let mut spans: Vec<Swept> = (0..300)
+            .map(|slot| {
+                let low = unit() * 100.0 - 50.0;
+                let size = unit() * 3.0;
+                // Every 25th path is 500 m wider than the others.
+                let reach = size + 500.0 * f32::from(u8::from(slot % 25 == 0));
+                (low, low + reach, slot)
+            })
+            .collect();
+        spans.push((-40_000.0, 40_000.0, 300));
+        assert_near_paths_meet(&spans);
+        // Fewer paths than are kept apart: all of them are in the short list.
+        assert_near_paths_meet(&spans[..WIDE_PATHS]);
+    }
+
+    #[test]
+    fn a_wide_path_is_kept_apart_and_does_not_widen_the_sweep_of_the_others() {
+        // Card 9-98: one slab 80 km wide among paths 1 m wide: the sweep reaches back by the width
+        // of the narrow ones, the slab is in the short list. Fewer paths than the short list holds
+        // all go in it (the widest first, the lower slot first among equals).
+        use crate::d3::D3;
+        let mut paths: Vec<Option<crate::d3::Aabb3>> = (0..40_u16)
+            .map(|slot| Some(path_along_x(f32::from(slot), f32::from(slot) + 1.0)))
+            .collect();
+        paths.push(Some(path_along_x(-40_000.0, 40_000.0)));
+        let mut swept = empty_sweep(paths.len());
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let (live, widest) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        assert_eq!(live, 41);
+        assert!(same(widest, 1.0), "widest {widest}");
+        // The paths as wide as the widest of the rest stay in the sweep: only the slab is apart.
+        assert_eq!(wide, [(-40_000.0, 40_000.0, 40)]);
+        // Another round gives the same; paths of about one width keep none apart, and a few paths
+        // go all in the short list.
+        let alike: Vec<Option<crate::d3::Aabb3>> = (0..40_u16)
+            .map(|slot| {
+                Some(path_along_x(
+                    f32::from(slot),
+                    f32::from(slot) + 1.0 + f32::from(slot % 3) * 0.4,
+                ))
+            })
+            .collect();
+        let mut alike_swept = empty_sweep(alike.len());
+        let mut none_apart = Vec::with_capacity(WIDE_PATHS + 1);
+        let (_, reach) = list_swept::<D3>(&alike, &mut alike_swept, &mut none_apart);
+        assert!(
+            none_apart.is_empty() && (reach - 1.8).abs() < 1e-3,
+            "{none_apart:?} {reach}"
+        );
+        let (_, again) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        assert!(same(again, 1.0));
+        let mut few = empty_sweep(3);
+        let mut kept = Vec::with_capacity(WIDE_PATHS + 1);
+        let few_paths = [
+            Some(path_along_x(0.0, 2.0)),
+            Some(path_along_x(5.0, 6.0)),
+            None,
+        ];
+        assert_eq!(list_swept::<D3>(&few_paths, &mut few, &mut kept), (2, 0.0));
+        assert_eq!(kept, [(0.0, 2.0, 0), (5.0, 6.0, 1)]);
+    }
+
+    #[test]
+    fn more_wide_paths_than_are_kept_apart_and_paths_of_infinite_width_are_found() {
+        // Card 9-98: widths that grow by a factor of 3 over 15 paths (the 8 widest, each more than
+        // twice the next, go apart), and 12 paths with both ends infinite as in 2D; each span is
+        // checked against every other by brute force.
+        let mut growing: Vec<Swept> = (0..15_u16)
+            .scan(1.0_f32, |size, slot| {
+                let low = f32::from(slot);
+                let entry = (low, low + *size, usize::from(slot));
+                *size *= 3.0;
+                Some(entry)
+            })
+            .collect();
+        growing.push((7.5, 7.75, 15));
+        assert_near_paths_meet(&growing);
+        let mut line: Vec<Swept> = (0..12)
+            .map(|slot| (f32::NEG_INFINITY, f32::INFINITY, slot))
+            .collect();
+        line.push((1.0, 2.0, 12));
+        assert_near_paths_meet(&line);
+        assert_near_paths_meet(&line[..5]);
+    }
+
+    #[test]
+    fn paths_as_wide_are_kept_in_the_order_noted_and_a_path_twice_the_rest_is_not_kept_apart() {
+        // Card 9-98: of equal widths the first noted comes first; a path exactly twice as wide as
+        // the narrowest held beyond the short list stays in the sweep, one wider goes apart.
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        note_widest(&mut wide, (0.0, 2.0, 0));
+        note_widest(&mut wide, (5.0, 7.0, 1));
+        assert_eq!(wide, [(0.0, 2.0, 0), (5.0, 7.0, 1)]);
+        let narrow = |slot: usize| (0.0, 1.0, slot);
+        let mut twice: Vec<Swept> = (0..10).map(narrow).collect();
+        twice.push((0.0, 2.0, 10));
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        for &entry in &twice {
+            note_widest(&mut wide, entry);
+        }
+        assert!(same(close_widest(&mut wide), 2.0));
+        assert!(wide.is_empty(), "{wide:?}");
+        let mut wider = twice.clone();
+        wider.push((0.0, 2.5, 11));
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        for &entry in &wider {
+            note_widest(&mut wide, entry);
+        }
+        assert!(same(close_widest(&mut wide), 2.0));
+        assert_eq!(wide, [(0.0, 2.5, 11)]);
+    }
+
+    #[test]
+    fn of_two_hits_at_the_same_time_the_one_of_the_lower_slot_is_earlier_in_either_order() {
+        // Card 9-84: the hits of a followed body are no longer looked at in slot order.
+        let normal = Vec2::new(1.0, 0.0);
+        let (low, high): (Hit<D2>, Hit<D2>) = ((0.5, normal, 1), (0.5, normal, 3));
+        assert_eq!(earlier::<D2>(low, high).2, 1);
+        assert_eq!(earlier::<D2>(high, low).2, 1);
+        assert_eq!(earlier::<D2>((0.25, normal, 3), low).2, 3);
+        assert_eq!(earlier::<D2>(low, (0.25, normal, 3)).2, 3);
+    }
+
+    #[test]
+    fn the_sweep_is_sorted_by_insertion_when_nearly_sorted_and_by_heap_past_the_budget() {
+        // Card 9-84: one entry out of place takes one move; a list in reverse takes more than its
+        // length and falls back to the heap sort; both end sorted by low end and then by slot.
+        let sorted: Vec<Swept> = (0..20_u16)
+            .map(|slot| (f32::from(slot / 2) - 5.0, 0.0, usize::from(slot)))
+            .collect();
+        let mut nearly = sorted.clone();
+        nearly.swap(7, 8);
+        assert!(!resort(&mut nearly, 1));
+        assert_eq!(nearly, sorted);
+        let mut reversed: Vec<Swept> = sorted.iter().rev().copied().collect();
+        assert!(resort(&mut reversed, 20));
+        assert_eq!(reversed, sorted);
+        let mut reversed: Vec<Swept> = sorted.iter().rev().copied().collect();
+        assert!(!resort(&mut reversed, 190));
+        assert_eq!(reversed, sorted);
+        // An entry already in place is not moved, even next to an equal one.
+        let mut equal: Vec<Swept> = vec![(1.0, 2.0, 5), (1.0, 2.0, 5)];
+        assert!(!resort(&mut equal, 0));
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_at_the_edge_values() {
+        // Card 9-84: points (no path is wider than nothing), the two zeros, ends far from the origin
+        // and infinite ends, each checked against every other by brute force.
+        let cases: [&[Swept]; 4] = [
+            &[(5.0, 5.0, 0), (5.0, 5.0, 1), (6.0, 6.0, 2), (4.0, 4.0, 3)],
+            &[
+                (-0.0, 0.0, 0),
+                (0.0, 0.0, 1),
+                (-1.0, -0.0, 2),
+                (0.0, 1.0, 3),
+            ],
+            &[
+                (1.0e6, 1.0e6 + 0.125, 0),
+                (1.0e6 + 0.125, 1.0e6 + 1.0, 1),
+                (-1.0e6, 1.0e6, 2),
+            ],
+            &[
+                (f32::NEG_INFINITY, 0.0, 0),
+                (0.0, f32::INFINITY, 1),
+                (f32::NEG_INFINITY, f32::INFINITY, 2),
+                (3.0, 4.0, 3),
+            ],
+        ];
+        for spans in cases {
+            assert_near_paths_meet(spans);
+        }
+    }
+
+    #[test]
+    fn the_span_of_a_3d_path_is_along_x_and_of_a_2d_path_the_whole_line() {
+        // Card 9-84: 3D sorts the paths along x; 2D keeps the default and so meets every path.
+        use crate::d3::{Aabb3, D3};
+        use base::math::Vec3;
+        let path = Aabb3 {
+            min: Vec3::new(1.0, 2.0, 3.0),
+            max: Vec3::new(4.0, 5.0, 6.0),
+        };
+        assert_eq!(D3::span(&path), (1.0, 4.0));
+        let flat = Aabb2 {
+            min: Vec2::new(1.0, 2.0),
+            max: Vec2::new(4.0, 5.0),
+        };
+        assert_eq!(D2::span(&flat), (f32::NEG_INFINITY, f32::INFINITY));
+    }
+
+    /// A 3D path from `low` to `high` along x (and from 0 to 1 across).
+    fn path_along_x(low: f32, high: f32) -> crate::d3::Aabb3 {
+        use base::math::Vec3;
+        crate::d3::Aabb3 {
+            min: Vec3::new(low, 0.0, 0.0),
+            max: Vec3::new(high, 1.0, 1.0),
+        }
+    }
+
+    #[test]
+    fn a_path_starting_at_infinity_is_left_out_like_an_empty_slot() {
+        // Card 9-99: a path whose low end is +inf (a body at infinite x, a step the world refuses)
+        // has the key of an empty slot; with an empty slot of a lower number it fell past the live
+        // part of the sorted list and an empty slot took its place. It is left out like a path
+        // whose end is not a number, in both sweeps.
+        use crate::d3::D3;
+        let paths = [
+            None,
+            Some(path_along_x(f32::INFINITY, f32::INFINITY)),
+            Some(path_along_x(0.0, 1.0)),
+            Some(path_along_x(5.0, f32::INFINITY)),
+        ];
+        let mut swept = empty_sweep(paths.len());
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let (live, _) = list_swept::<D3>(&paths, &mut swept, &mut wide);
+        let slots: Vec<usize> = swept.iter().take(live).map(|entry| entry.2).collect();
+        assert_eq!((live, slots), (2, vec![2, 3]));
+        let mut followed = Vec::new();
+        let mut followed_wide = Vec::with_capacity(WIDE_PATHS + 1);
+        list_followed_swept::<D3>(&paths, &[1, 2, 3], &mut followed, &mut followed_wide);
+        let followed_slots: Vec<usize> = followed.iter().map(|entry| entry.2).collect();
+        assert_eq!(followed_slots, [2, 3]);
+    }
+
+    /// The numbers within three steps of `anchor` and of its negative (the bit patterns below zero
+    /// are not numbers and are left out).
+    fn near(anchor: f32) -> Vec<f32> {
+        (-3..=3)
+            .map(|step| f32::from_bits(anchor.to_bits().wrapping_add_signed(step)))
+            .flat_map(|value| [value, -value])
+            .filter(|value| !value.is_nan())
+            .collect()
+    }
+
+    #[test]
+    fn the_paths_near_a_span_are_found_with_ends_a_step_apart_across_binades_and_subnormals() {
+        // Card 9-99: the search starts twice the widest path below the span "whatever the
+        // rounding"; checked by brute force with ends one to three steps apart around a power of
+        // two (two binades), around the smallest normal number, among the subnormals, around zero
+        // and where one step is a metre, for paths of every width and for paths no wider than a few
+        // steps (the short list then holds none).
+        let anchors = [
+            1.0,
+            0.5,
+            f32::MIN_POSITIVE,
+            f32::from_bits(3),
+            f32::from_bits(0),
+            16_777_216.0,
+        ];
+        let ends: Vec<f32> = anchors.iter().flat_map(|&anchor| near(anchor)).collect();
+        let pairs: Vec<(f32, f32)> = ends
+            .iter()
+            .flat_map(|&low| ends.iter().map(move |&high| (low, high)))
+            .filter(|&(low, high)| high >= low)
+            .collect();
+        let every: Vec<Swept> = pairs
+            .iter()
+            .enumerate()
+            .map(|(slot, &(low, high))| (low, high, slot))
+            .collect();
+        let narrow: Vec<Swept> = pairs
+            .iter()
+            .filter(|&&(low, high)| {
+                high - low <= 4.0 * f32::EPSILON * low.abs().max(f32::MIN_POSITIVE)
+            })
+            .enumerate()
+            .map(|(slot, &(low, high))| (low, high, slot))
+            .collect();
+        assert!(narrow.len() > 300, "{}", narrow.len());
+        assert_near_paths_meet(&narrow);
+        assert_near_paths_meet(&every);
+        // Paths a subnormal below zero that end at 1: their width rounds to 1, so a search that
+        // reached back only by the widest from a span at 1 would start at 0 and miss them.
+        let mut crossing: Vec<Swept> = (0..12_u16)
+            .map(|slot| (-f32::from_bits(1 + u32::from(slot)), 1.0, usize::from(slot)))
+            .collect();
+        crossing.push((1.0, 1.0, 12));
+        assert_near_paths_meet(&crossing);
+    }
+
+    #[test]
+    fn a_path_without_a_span_counts_as_an_empty_slot_in_both_sweeps() {
+        // Card 9-84: a path whose end along the axis is not a number (a step the world then
+        // refuses) would sort first and hide every other; it is left out like an empty slot, and
+        // the widest counts only the paths kept.
+        use crate::d3::D3;
+        let paths = [
+            Some(path_along_x(10.0, 13.0)),
+            Some(path_along_x(f32::NAN, 1.0)),
+            None,
+            Some(path_along_x(0.0, 1.0)),
+            Some(path_along_x(-2.0, f32::NAN)),
+        ];
+        let mut swept = empty_sweep(paths.len());
+        let mut wide = Vec::with_capacity(WIDE_PATHS + 1);
+        // Both paths kept are among the widest, so none is left for the sweep (card 9-98).
+        assert_eq!(list_swept::<D3>(&paths, &mut swept, &mut wide), (2, 0.0));
+        // Both are kept apart, so neither has an end in the sweep.
+        let starts: Vec<(f32, usize)> = swept.iter().take(2).map(|e| (e.0, e.2)).collect();
+        assert_eq!(starts, [(0.0, 3), (10.0, 0)]);
+        assert!(swept.iter().take(2).all(|entry| entry.1.is_nan()));
+        assert_eq!(wide, [(10.0, 13.0, 0), (0.0, 1.0, 3)]);
+        let mut followed = Vec::new();
+        let mut followed_wide = Vec::with_capacity(WIDE_PATHS + 1);
+        let widest =
+            list_followed_swept::<D3>(&paths, &[4, 3, 1, 0, 2], &mut followed, &mut followed_wide);
+        assert!(same(widest, 0.0));
+        let followed_starts: Vec<(f32, usize)> = followed.iter().map(|e| (e.0, e.2)).collect();
+        assert_eq!(followed_starts, [(0.0, 3), (10.0, 0)]);
+        assert_eq!(followed_wide, [(10.0, 13.0, 0), (0.0, 1.0, 3)]);
     }
 
     // ---- creation and capacity -------------------------------------------------------------

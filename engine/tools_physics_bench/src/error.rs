@@ -16,6 +16,8 @@ pub enum BenchError {
     Scheduler,
     /// Zero iterations, steps or calls were asked for, so there is nothing to summarize.
     NothingToMeasure,
+    /// Two runs of one row ended in different state hashes: the row is not a replay.
+    NotAReplay,
 }
 
 impl fmt::Display for BenchError {
@@ -25,6 +27,7 @@ impl fmt::Display for BenchError {
             Self::Pool(error) => write!(f, "could not build the pool: {error:?}"),
             Self::Scheduler => write!(f, "the scheduler refused a call"),
             Self::NothingToMeasure => write!(f, "nothing to measure (a count was zero)"),
+            Self::NotAReplay => write!(f, "two runs of one row ended in different hashes"),
         }
     }
 }
@@ -59,5 +62,6 @@ mod tests {
         );
         assert!(BenchError::Scheduler.to_string().contains("scheduler"));
         assert!(BenchError::NothingToMeasure.to_string().contains("nothing"));
+        assert!(BenchError::NotAReplay.to_string().contains("hashes"));
     }
 }

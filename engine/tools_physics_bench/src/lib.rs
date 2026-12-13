@@ -12,10 +12,12 @@ mod icount;
 mod measure;
 mod measure3d;
 mod overhead;
+pub mod pile3d;
 mod report;
 mod scaling;
 mod scene;
 pub mod scene3d;
+pub mod spread3d;
 mod stats;
 pub mod swarm3d;
 
@@ -32,9 +34,9 @@ pub use overhead::{
     OverheadKind, OverheadRow, TINY_COUNT, TINY_GRAIN, run_overhead, tiny_job_checksum,
 };
 pub use report::{
-    W1_BUDGET_MS, counters_header, counters_row, overhead_table, scaling_table, scene3_header,
-    scene3_row, scene3_timed_header, scene3_timed_row, stability_table, swarm_header, swarm_row,
-    w1_header, w1_row,
+    W1_BUDGET_MS, counters_header, counters_row, overhead_table, pile_header, pile_row,
+    scaling_table, scene3_header, scene3_row, scene3_timed_header, scene3_timed_row, spread_header,
+    spread_row, stability_table, swarm_header, swarm_row, w1_header, w1_row,
 };
 pub use scaling::{ScalingRow, WORKER_COUNTS, make_pool, parallel_efficiency, run_scaling};
 pub use scene::{

@@ -661,9 +661,17 @@ fn gap_of(a: &Placed<D3>, b: &Placed<D3>, manifold: &Manifold3) -> Option<(f32, 
     gap.is_finite().then_some((gap.max(0.0), manifold.normal))
 }
 
+// The calls of `depth` on this thread (tests only: they show whether a caller asked for it).
+#[cfg(test)]
+thread_local! {
+    pub(super) static DEPTH_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// See [`crate::core::Dim::depth`]: the largest overlap of the points of the manifold of the two
 /// shapes, zero when they have none.
 pub(super) fn depth(a: &Placed<D3>, b: &Placed<D3>) -> f32 {
+    #[cfg(test)]
+    DEPTH_CALLS.with(|calls| calls.set(calls.get() + 1));
     collide(a, b, 0.0).map_or(0.0, |manifold| {
         manifold
             .active()

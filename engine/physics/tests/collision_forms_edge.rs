@@ -518,13 +518,23 @@ fn a_taller_stack_hit_at_4900_ends_tens_of_metres_below_the_floor_at_most_and_th
     // ended 19666 m below before; under the clamp every body stays above it (2061 m below before).
     // A body below the floor now has been knocked beyond its edge and falls past it (card 9-75:
     // none goes through it, `no_body_of_a_taller_stack_hit_at_any_speed_is_ever_wholly_in_the_floor`).
+    // Card 9-90: with friction in the push that parts the hitting body from the floor, under the
+    // clamp a body of the prism of 16 and one of the irregular hull are knocked beyond the edge
+    // too and end 23.3 and 23.6 m below it (at z = 39.0 and 45.9, the floor reaches 20), so under
+    // the clamp every body over the floor stays above it at every step (lowest centres 0.058 and
+    // 0.396 m, 0.085 and 0.500 m before the card).
     for form in [Form::Box, Form::Prism16, Form::Irregular] {
         let free = stack_hit(12, form, 4900.0, false)?;
         let clamped = stack_hit(12, form, 4900.0, true)?;
+        let over = deepest_in_the_floor(12, form, 4900.0, true)?;
         assert!(free.is_some_and(|y| y > -200.0), "{form:?} free {free:?}");
         assert!(
-            clamped.is_some_and(|y| y > 0.0),
+            clamped.is_some_and(|y| y > -200.0),
             "{form:?} clamped {clamped:?}"
+        );
+        assert!(
+            over.is_some_and(|y| y > 0.0),
+            "{form:?} clamped, over the floor {over:?}"
         );
     }
     Ok(())

@@ -227,12 +227,29 @@ pub trait Dim: Sized {
         f32::INFINITY
     }
 
+    /// The low and the high end of `bounds` along the axis the time of impact sorts the paths by
+    /// (card 9-84: a followed body looks only at the paths whose span meets its own). The default
+    /// is the whole line: every path meets every other, as before the card.
+    fn span(_bounds: &Self::Bounds) -> (f32, f32) {
+        (f32::NEG_INFINITY, f32::INFINITY)
+    }
+
     /// The distance, in metres, a body may move in one step before the world looks for the time of
     /// impact of its path (card 9-59): a body that moves farther is held back to where it would
     /// first meet a shape on its way. The default is infinite: a dimension that has not taken the
     /// card never does.
     #[must_use]
     fn follow_limit() -> f32 {
+        f32::INFINITY
+    }
+
+    /// The distance, in metres, a body may move in a straight line in one step, without its turn,
+    /// before it is followed (card 9-128): a body that moves farther is followed even when its way
+    /// and its turn together are within [`Dim::follow_limit`]. The default is infinite. It counts
+    /// only for a dimension whose [`Dim::follow_limit`] is finite: with an infinite one nothing is
+    /// followed.
+    #[must_use]
+    fn follow_way_limit() -> f32 {
         f32::INFINITY
     }
 
@@ -263,6 +280,15 @@ pub trait Dim: Sized {
     #[must_use]
     fn depth(_a: &Placed<Self>, _b: &Placed<Self>) -> f32 {
         0.0
+    }
+
+    /// True only when the two placed shapes surely overlap by less than `limit`, or not at all
+    /// (card 9-96): a test cheaper than [`Dim::depth`] that rules a pair out before it. A pair it
+    /// rules out is no deeper than twice `limit` (for shapes of ordinary size; an implementation may rule out nothing for a very large one); false says nothing about the pair. The default is
+    /// false, so a dimension that does not take the card runs the depth as before.
+    #[must_use]
+    fn shallower_than(_a: &Placed<Self>, _b: &Placed<Self>, _limit: f32) -> bool {
+        false
     }
 
     /// How far, in radians, a body turned from `from` to `to`, along the shorter arc (card 9-71: a
@@ -308,6 +334,20 @@ pub trait Dim: Sized {
     /// 9-70). The default is none: a dimension without it pushes linear velocity only.
     #[must_use]
     fn lever(_body: &Body<Self>, _point: Self::Vec, _normal: Self::Vec) -> Option<Lever<Self>> {
+        None
+    }
+
+    /// How fast the point `point` of `first` slides past the same point of `second`, across the
+    /// unit vector `normal`: their speeds there, with each body's turn, less the part along
+    /// `normal` (card 9-90: what the friction of a parting push brakes). The default is none: a
+    /// dimension without it parts bodies without friction.
+    #[must_use]
+    fn slide(
+        _first: &Body<Self>,
+        _second: &Body<Self>,
+        _point: Self::Vec,
+        _normal: Self::Vec,
+    ) -> Option<Self::Vec> {
         None
     }
 

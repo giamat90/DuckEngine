@@ -348,16 +348,23 @@ fn a_clamping_world_steps_the_off_centre_throws_that_are_refused_by_default()
 }
 
 /// Rows that are refused by default (the observed cases; not monotone in speed or length).
-const REFUSED_ROWS: [(Form, u32, f32, f32); 4] = [
+const REFUSED_ROWS: [(Form, u32, f32, f32); 3] = [
     (Form::Box, 6, 10.0, 2500.0),
     (Form::Box, 5, 10.0, 5000.0),
     // Ratio 3 was refused here until card 8-89 (a capsule keeps its far end beside another one
     // that lies a little off parallel, so the row tumbles differently); ratio 10 is refused before
     // and after.
     (Form::Capsule, 5, 10.0, 2500.0),
-    // 1250 until card 9-72, which steps there and is refused at 1000.
-    (Form::Hull, 5, 10.0, 1000.0),
+    // (The row of five hulls, ratio 10, was refused at 1000 from card 9-72 to card 9-105, which
+    // steps it: see `the_row_of_five_hulls_at_ratio_10_steps_at_1000_since_card_9_105`.)
 ];
+
+#[test]
+fn the_row_of_five_hulls_at_ratio_10_steps_at_1000_since_card_9_105() -> Result<(), PhysicsError> {
+    let (steps, _) = row(Form::Hull, 5, 10.0, 1000.0, false)?;
+    assert!(steps);
+    Ok(())
+}
 
 #[test]
 fn some_rows_of_boxes_capsules_and_hulls_are_refused_by_default() -> Result<(), PhysicsError> {

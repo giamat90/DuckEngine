@@ -10,14 +10,17 @@
 
 use physics::d2::SolverExecution;
 use std::process::ExitCode;
+use tools_physics_bench::pile3d::{BALL_SPEED, PILE_ROWS, PILE_STEPS, measure_pile};
 use tools_physics_bench::scene3d::{Scene3, run_scene3};
+use tools_physics_bench::spread3d::{FAST_SPEED, SPREAD_CUBES, SPREAD_ROWS, measure_spread};
 use tools_physics_bench::swarm3d::{SWARM_BODIES, SWARMS, measure_swarm};
 use tools_physics_bench::{
     BenchError, Command, GateFeasibility, Measured, Options, USAGE, WorkCounters, counters_header,
     counters_row, gate_feasibility, icount_workload, measure_scene3, measure_w1, overhead_table,
-    parse, parse_instructions, relative_spread, run_overhead, run_scaling, run_scaling3, run_scene,
-    scaling_table, scene3_header, scene3_row, scene3_timed_header, scene3_timed_row,
-    stability_table, swarm_header, swarm_row, w1_header, w1_row,
+    parse, parse_instructions, pile_header, pile_row, relative_spread, run_overhead, run_scaling,
+    run_scaling3, run_scene, scaling_table, scene3_header, scene3_row, scene3_timed_header,
+    scene3_timed_row, spread_header, spread_row, stability_table, swarm_header, swarm_row,
+    w1_header, w1_row,
 };
 
 fn environment(options: &Options) {
@@ -214,6 +217,68 @@ fn swarm_section(options: &Options) -> Result<(), BenchError> {
     Ok(())
 }
 
+/// The rows of the pile table for runs of `steps` steps.
+fn pile_rows(steps: u32, options: &Options) -> Result<(), BenchError> {
+    for pile in PILE_ROWS {
+        let measured = measure_pile(pile, steps, options.iters)?;
+        println!("{}", pile_row(pile, steps, options.iters, &measured));
+        if !measured.run.complete {
+            println!(
+                "WARNING: the pair or manifold list overflowed, work was dropped.
+"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn pile_section(options: &Options) -> Result<(), BenchError> {
+    println!(
+        "## 3D time of impact: a hit pile (card 9-108)
+"
+    );
+    println!(
+        "A lattice of unit cubes in touch hit on one face by fast balls ({BALL_SPEED} m/s along x), so the time of impact holds back many bodies that are not followed; zero gravity, serial, sleeping off; {} timed iterations per row, one warm-up run discarded. The cost is mostly in the first steps, so each pile is timed over a whole run and over its first {} steps alone (card 9-111); the mean column sees a cost in a few steps, the median does not.
+",
+        options.iters,
+        PILE_STEPS[1]
+    );
+    println!("{}", pile_header());
+    for steps in PILE_STEPS {
+        pile_rows(steps, options)?;
+    }
+    println!();
+    Ok(())
+}
+
+fn spread_section(options: &Options) -> Result<(), BenchError> {
+    println!(
+        "## 3D time of impact: a spread swarm (card 9-97)
+"
+    );
+    println!(
+        "{SPREAD_CUBES} unit cubes at rest, 3 m apart in a lattice, and fast balls ({FAST_SPEED} m/s along x, in the lanes between the cubes, so nothing meets); zero gravity, serial, sleeping off; {SWARM_STEPS} steps per iteration, {} timed iterations, one warm-up run discarded. The row with no fast ball is the floor of the cubes alone; the rows below it show what following the balls adds.
+",
+        options.iters
+    );
+    println!("{}", spread_header());
+    for spread in SPREAD_ROWS {
+        let measured = measure_spread(spread, SWARM_STEPS, options.iters)?;
+        println!(
+            "{}",
+            spread_row(spread, SWARM_STEPS, options.iters, &measured)
+        );
+        if !measured.run.complete {
+            println!(
+                "WARNING: the pair or manifold list overflowed, work was dropped.
+"
+            );
+        }
+    }
+    println!();
+    Ok(())
+}
+
 /// The scenes with enough contacts per colour for a pool to matter.
 const SCALED: [Scene3; 2] = [Scene3::LargePyramid, Scene3::MixedPile];
 
@@ -245,6 +310,8 @@ fn report(options: &Options) -> Result<(), BenchError> {
     scenes3d_section(options)?;
     timed3d_section(options)?;
     swarm_section(options)?;
+    spread_section(options)?;
+    pile_section(options)?;
     scaling_section(options)?;
     scaling3d_section(options)?;
     overhead_section(options)

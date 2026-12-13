@@ -1,0 +1,35 @@
+[package]
+name = "app_demolition"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+license-file.workspace = true
+description = "Layer 4 game (cards 9-144 to 9-19, W2 to W4 of the demolition game): a tower of 300 boxes, a cannon you aim and fire, reset and an orbit camera, drawn lit on OpenGL or Vulkan, recorded and replayed, with the sound of the hits. Built on the parts of app_sandbox3d (renderer, orbit camera, mesh numbers). No unsafe code."
+
+[dependencies]
+base = { path = "../base", version = "0.1.0" }
+audio = { path = "../audio", version = "0.1.0" }
+adapter_audio_miniaudio = { path = "../adapter_audio_miniaudio", version = "0.1.0" }
+platform = { path = "../platform", version = "0.1.0" }
+ecs = { path = "../ecs", version = "0.1.0" }
+scene = { path = "../scene", version = "0.1.0" }
+physics = { path = "../physics", version = "0.1.0" }
+render = { path = "../render", version = "0.1.0" }
+assets = { path = "../assets", version = "0.1.0" }
+input = { path = "../input", version = "0.1.0" }
+frame = { path = "../frame", version = "0.1.0" }
+sync_physics = { path = "../sync_physics", version = "0.1.0" }
+sync_render = { path = "../sync_render", version = "0.1.0" }
+app_sprite_sample = { path = "../app_sprite_sample", version = "0.1.0" }
+app_sandbox3d = { path = "../app_sandbox3d", version = "0.1.0" }
+adapter_window_glfw = { path = "../adapter_window_glfw", version = "0.1.0" }
+adapter_render_gl = { path = "../adapter_render_gl", version = "0.1.0" }
+adapter_render_vk = { path = "../adapter_render_vk", version = "0.1.0" }
+
+[dev-dependencies]
+jobs = { path = "../jobs", version = "0.1.0" }
+
+[lints]
+workspace = true
