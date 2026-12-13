@@ -88,3 +88,8 @@ pub(crate) fn fire(aim: Aim) -> Requests {
         ..Requests::default()
     }
 }
+
+/// Instances the aim guide put in the scene of the last frame: its dots and its marker.
+pub(crate) fn guide_len(game: &Game) -> usize {
+    game.guide().dots().len() + usize::from(game.guide().hit().is_some())
+}

@@ -4,6 +4,7 @@
 
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
 use crate::controls::Requests;
+use crate::guide::{self, Guide};
 use crate::hud::{Glyphs, Hud, Line};
 use crate::impact::{Impact, Impacts};
 use crate::level::{
@@ -14,7 +15,7 @@ use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
 use app_sandbox3d::orbit::OrbitCamera;
 use app_sandbox3d::sandbox::{DT, Draw, MAX_STEPS, STEP_TICKS};
-use base::math::{Quat, Vec3};
+use base::math::{Mat4, Quat, Vec3};
 use core::fmt::Write;
 use ecs::World;
 use frame::{FixedStep, FramePlan, Phase};
@@ -26,7 +27,7 @@ use physics::d3::{
 use render::camera::PerspectiveCamera;
 use render::ids::TextureId;
 use render::lit::{DirectionalLight, Material};
-use render::mesh_scene::{MeshRef, MeshScene};
+use render::mesh_scene::{MeshInstance, MeshRef, MeshScene};
 use scene::{Transform3D, TransformUpdater3D};
 use sync_physics::d3::{attach_body, pull_transforms, push_forces};
 use sync_render::d3::{MeshRenderer, extract_meshes};
@@ -35,6 +36,11 @@ use sync_render::d3::{MeshRenderer, extract_meshes};
 pub const MAX_SHOTS: u32 = 8;
 /// Instances the scene holds at most: the floor, the biggest tower and the most balls.
 pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
+/// Instances the scene holds at most: those of the world and those of the aim guide.
+pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES;
+/// Radius of a dot of the aim guide, metres, and its colour.
+const DOT_RADIUS: f32 = 0.09;
+const DOT_COLOUR: [f32; 4] = [1.0, 0.95, 0.4, 1.0];
 /// Radius of a ball, metres, and its density (five times a box).
 pub const BALL_RADIUS: f32 = 0.4;
 pub const BALL_DENSITY: f32 = 5.0;
@@ -149,6 +155,8 @@ pub struct Game {
     down: u32,
     /// The text over the picture.
     hud: Hud,
+    /// Where the next shot would go, as of the last frame; empty when there is no next shot.
+    guide: Guide,
     /// Whether the room of a full level has been reserved in this world.
     room_made: bool,
 }
@@ -160,7 +168,7 @@ impl Game {
     /// [`Error::NoView`] for a view with a zero side, or the error of whatever cannot be built.
     pub fn new(texture: TextureId, view: (u32, u32)) -> Result<Self, Error> {
         let orbit = level_camera(&LEVELS[0]);
-        let scene = MeshScene::new(OBJECTS, orbit.camera(aspect_of(view)?), sun())
+        let scene = MeshScene::new(SCENE_OBJECTS, orbit.camera(aspect_of(view)?), sun())
             .map_err(|e| Error::Render(format!("{e:?}")))?;
         let mut game = Self {
             texture,
@@ -185,6 +193,7 @@ impl Game {
             starts: Vec::with_capacity(MAX_BOXES),
             down: 0,
             hud: Hud::new(view)?,
+            guide: Guide::empty(),
             room_made: false,
         };
         game.populate()?;
@@ -346,9 +355,30 @@ impl Game {
         Ok(())
     }
 
+    /// Puts the aim guide in the scene while a shot can be fired: a dot every two physics steps of
+    /// flight, the last where the ball first touches. They are drawn, nothing more: no body,
+    /// no entity, so the physics does not know them.
+    fn add_guide(&mut self) {
+        self.guide = if self.outcome == Outcome::Playing && self.shots_left() > 0 {
+            guide::predict(self.aim, self.level())
+        } else {
+            Guide::empty()
+        };
+        let landing = self.guide.hit();
+        for at in self.guide.dots().iter().copied().chain(landing) {
+            let model = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(DOT_RADIUS));
+            // The scene has room for every dot and the last one; one that does not fit is not drawn.
+            let _ = self.scene.push(MeshInstance {
+                mesh: MeshRef(SPHERE),
+                model,
+                material: Material { colour: DOT_COLOUR },
+                texture: self.texture,
+            });
+        }
+    }
+
     /// The overlay, then the scene.
     fn render(&mut self, draw: &mut dyn Draw) -> Result<(), Error> {
-        self.judge();
         self.update_hud();
         if self.hud.is_ready() {
             draw.overlay(self.hud.scene())?;
@@ -446,6 +476,8 @@ impl Game {
             }
             Phase::SyncRender => {
                 report.extracted = extract_meshes(&mut self.world, &mut self.scene)?.extracted;
+                self.judge();
+                self.add_guide();
             }
             Phase::Render => self.render(draw)?,
         }
@@ -523,6 +555,12 @@ impl Game {
         self.level = number;
         self.orbit = level_camera(level);
         self.restart()
+    }
+
+    /// Where the next shot would go, as of the last frame.
+    #[must_use]
+    pub fn guide(&self) -> &Guide {
+        &self.guide
     }
 
     /// Where the cannon points.
