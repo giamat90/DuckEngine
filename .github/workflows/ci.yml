@@ -26,7 +26,8 @@ jobs:
   g1:
     name: build, test, fmt, clippy (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 30 minutes since card 9-160 (15 before): the Windows tests of the full develop batch need more than 15.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -185,8 +186,8 @@ jobs:
     name: metrics (${{ matrix.os }})
     if: github.ref_type == 'branch' && github.ref != 'refs/heads/main'   # report only and costly: skip on main and tags
     runs-on: ${{ matrix.os }}
-    # 40 minutes since card 8-141: the Coverage step alone takes 23 to 25 minutes on Windows now.
-    timeout-minutes: 40
+    # 70 minutes since card 9-160 (40 since 8-141): the Coverage step now takes longer than 40 minutes on the full develop batch.
+    timeout-minutes: 70
     env:
       # cargo-mutants must not see -D warnings: a mutant that trips a warning
       # would be counted as unviable instead of caught.
