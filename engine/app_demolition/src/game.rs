@@ -347,7 +347,11 @@ impl Game {
             self.physics.create_joint(&JointDesc::new(
                 post,
                 handle,
-                Joint3::Distance(DistanceJoint3::new(Vec3::ZERO, Vec3::ZERO, pendulum::ROD)),
+                Joint3::Distance(DistanceJoint3::new(
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                    pendulum::rod_length(&self.aim),
+                )),
             ))?;
         }
         self.tracked.push((handle, desc.linear_velocity));

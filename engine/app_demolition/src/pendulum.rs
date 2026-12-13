@@ -5,15 +5,17 @@
 //! The rod holds its length to a thousandth of a metre (measured, note section 5g), so the ball
 //! runs on a circle of the rod's length about the post, and the path of the swing is that circle.
 
-use crate::aim::{Aim, MAX_POWER, MIN_POWER};
+use crate::aim::{Aim, MAX_PITCH, MAX_POWER, MIN_PITCH, MIN_POWER};
 use crate::guide::{DOTS, Guide};
 use crate::level::Level;
 use base::math::Vec3;
 
 /// Where the rod is hung: the top of the post, metres.
 pub const ANCHOR: Vec3 = Vec3::new(-6.0, 9.5, 0.0);
-/// The length of the rod, metres.
-pub const ROD: f32 = 7.5;
+/// The shortest and the longest rod, metres: the lift of the aim (the up and down keys) picks the
+/// length. A short rod meets the tower high, a long one low.
+pub const MIN_ROD: f32 = 4.5;
+pub const MAX_ROD: f32 = 8.5;
 /// The density of the ball (a cannon ball is 5): about 21 kg.
 pub const BALL_DENSITY: f32 = 20.0;
 /// The lowest and the highest angle of the rod at the let-go, from the vertical, radians.
@@ -35,6 +37,14 @@ pub const POST_RADIUS: f32 = 0.1;
 /// through it.
 pub const POST_BEHIND: f32 = 1.5;
 
+/// The length of the rod for `aim`: from the shortest at the lowest lift to the longest at the
+/// highest.
+#[must_use]
+pub fn rod_length(aim: &Aim) -> f32 {
+    let along = (aim.pitch() - MIN_PITCH) / (MAX_PITCH - MIN_PITCH);
+    MIN_ROD + along.clamp(0.0, 1.0) * (MAX_ROD - MIN_ROD)
+}
+
 /// The angle of the rod from the vertical at the let-go for `aim`: the power, from its lowest to
 /// its highest, picks the angle from its lowest to its highest.
 #[must_use]
@@ -47,12 +57,13 @@ pub fn release_angle(aim: &Aim) -> f32 {
 /// picks: negative angles are on the cannon's side of the post.
 #[must_use]
 pub fn on_circle(aim: &Aim, angle: f32) -> Vec3 {
+    let rod = rod_length(aim);
     let (sin, cos) = base::dmath::sin_cos(angle);
     let (sin_yaw, cos_yaw) = base::dmath::sin_cos(aim.yaw());
     Vec3::new(
-        ANCHOR.x + ROD * sin * cos_yaw,
-        ANCHOR.y - ROD * cos,
-        ANCHOR.z - ROD * sin * sin_yaw,
+        ANCHOR.x + rod * sin * cos_yaw,
+        ANCHOR.y - rod * cos,
+        ANCHOR.z - rod * sin * sin_yaw,
     )
 }
 
@@ -68,7 +79,7 @@ pub fn release_at(aim: &Aim) -> Vec3 {
 pub fn swing(aim: Aim, level: &Level) -> Guide {
     let mut guide = Guide::empty();
     let start = -release_angle(&aim);
-    let step = DOT_SPACING / ROD;
+    let step = DOT_SPACING / rod_length(&aim);
     let mut angle = start;
     let mut before = on_circle(&aim, angle);
     while angle < -start && guide.dots().len() < DOTS {

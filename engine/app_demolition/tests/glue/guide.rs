@@ -168,7 +168,7 @@ const WRECKING_BALL: usize = 241;
 #[test]
 fn the_dots_of_the_swing_lie_on_the_path_of_the_real_ball_and_the_rod_holds_its_length()
 -> Result<(), Failure> {
-    let aim = Aim::new(0.0, 0.0, 40.0);
+    let aim = Aim::new(0.0, 0.45, 40.0);
     let mut game = game()?;
     game.select_level(3)?;
     let mut draw = Recorder::default();
@@ -200,7 +200,7 @@ fn the_dots_of_the_swing_lie_on_the_path_of_the_real_ball_and_the_rod_holds_its_
     }
     let anchor = app_demolition::pendulum::ANCHOR.to_array();
     for (n, at) in path.iter().enumerate() {
-        let stretch = (distance(*at, anchor) - app_demolition::pendulum::ROD).abs();
+        let stretch = (distance(*at, anchor) - app_demolition::pendulum::rod_length(&aim)).abs();
         assert!(
             stretch < 0.005,
             "step {n}: the rod is {stretch} m off its length"
