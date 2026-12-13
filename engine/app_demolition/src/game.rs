@@ -54,7 +54,12 @@ pub const BALL_SPIN_DAMPING: f32 = 2.0;
 const BOX_EDGE: f32 = 2.0 * HALF;
 /// Pairs and manifolds the physics world holds (a collapsing tower needs thousands).
 const CONTACTS: u32 = 8192;
+/// The colour of the floor.
+const GROUND: [f32; 4] = [0.5, 0.58, 0.46, 1.0];
+/// The colour of the post and the rod arm of the wrecking ball.
 const SLATE: [f32; 4] = [0.28, 0.35, 0.5, 1.0];
+/// The colour of the sky, which the frame is cleared to.
+pub const SKY: [f32; 4] = [0.5, 0.68, 0.88, 1.0];
 /// The colour of a box: two tones, level by level, so the levels of the tower can be told apart.
 const BOX_COLOURS: [[f32; 4]; 2] = [[0.9, 0.62, 0.35, 1.0], [0.8, 0.5, 0.3, 1.0]];
 const BALL_COLOUR: [f32; 4] = [0.25, 0.25, 0.3, 1.0];
@@ -83,7 +88,7 @@ fn sun() -> DirectionalLight {
     DirectionalLight {
         direction: Vec3::new(-0.4, -1.0, -0.3),
         colour: [1.0, 0.96, 0.9],
-        ambient: [0.22, 0.24, 0.28],
+        ambient: [0.34, 0.37, 0.42],
     }
 }
 
@@ -226,7 +231,7 @@ impl Game {
             },
         )?;
         let mut renderer = MeshRenderer::new(MeshRef(BOX), self.texture);
-        renderer.material = Material { colour: SLATE };
+        renderer.material = Material { colour: GROUND };
         self.world.insert(floor, renderer)?;
         for (index, at) in self.level().tower().enumerate() {
             self.add_box(index, at)?;

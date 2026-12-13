@@ -253,6 +253,23 @@ flowchart LR
 
 Tests: the arguments (a level from 1 to the number of levels, the bad ones refused, not with a replay), a run that starts on level 4 and one that asks for a level there is not, the barrel's length lies along the direction of the aim and ends at the muzzle for three aims, the base stands on the floor under the barrel, and the instance counts of the glue tests include the two pieces. **Seen** on OpenGL screenshots (level 1 with the cannon level and turned, level 4 started with `--level 4`); Vulkan by hash only. **Limits:** the barrel turns about its muzzle end, so at the highest lift its rear end sinks into the base (the base is a plain box); the cannon is two plain boxes, with no wheels or muzzle; the ball is not drawn leaving the barrel's mouth any differently from before.
 
+### 5i. What card 9-158 built: floor and visuals
+
+On screenshots the game looked dark: the yellow and brown checker texture of the sandbox, multiplied by the colours of the objects, made the floor olive and black and the tower and the cannon look checkered, on a night-blue background. Three changes, all in colour and no change to the physics:
+
+- **Plain colours.** The things of the scene are drawn with the one white texel the overlay already has, so a colour is the colour: a light grey-green floor, the wood-brown boxes, a dark ball and a dark metal cannon, lit by the sun with a little more ambient light.
+- **A sky.** `Renderer::set_clear_colour` (new, in `app_sandbox3d`; the default stays the dark blue the other apps use) lets the demolition game clear to a light blue.
+- **Nothing else moves:** no new object is drawn, so instance counts are unchanged, and the scripted game still ends on `a2fa5e12f3fcb51d` on Null, OpenGL and Vulkan.
+
+```mermaid
+flowchart LR
+    S["Session"] -->|"white texel"| G["Game: plain colours"]
+    S -->|"set_clear_colour(sky)"| R["Renderer"]
+    G --> R
+```
+
+Tests: the renderer clears to the colour set and to the old dark blue before one is set (new test in `app_sandbox3d`); the game tests are unchanged and pass. **Seen** on OpenGL (level 1, a collapse, level 4) and Vulkan (level 1) screenshots. **Limits:** the floor is one flat colour, so there is no grid to read distance or speed from; the horizon shows the edge of the 60 m floor against the sky; the colours were chosen by eye on one screen.
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.

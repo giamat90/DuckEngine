@@ -2,7 +2,7 @@
 
 use crate::controls::{Controls, Requests};
 use crate::font;
-use crate::game::{FrameReport, Game, SCENE_OBJECTS};
+use crate::game::{FrameReport, Game, SCENE_OBJECTS, SKY};
 use crate::hud::{Glyphs, INSTANCES};
 use crate::replay::{Player, Replay, Verdict};
 use crate::script;
@@ -53,7 +53,13 @@ impl Session {
         let mut renderer =
             Renderer::with_capacity(device, program, (surface, size), None, SCENE_OBJECTS)?;
         let first_mesh = renderer.enable_overlay(device, program, &font::meshes(), INSTANCES)?;
-        let mut game = Game::new(renderer.texture(), size)?;
+        renderer.set_clear_colour(SKY);
+        // The things of the scene are plain colours: they are drawn with the white texel of the
+        // overlay, not with the checker the sandbox puts on everything.
+        let plain = renderer
+            .overlay_texture()
+            .unwrap_or_else(|| renderer.texture());
+        let mut game = Game::new(plain, size)?;
         if let Some(texture) = renderer.overlay_texture() {
             game.set_glyphs(Glyphs {
                 first_mesh,

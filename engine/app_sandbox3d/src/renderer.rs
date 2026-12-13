@@ -238,6 +238,8 @@ pub struct Renderer {
     stream: CommandStream,
     stats: SubmitStats,
     overlay: Option<Overlay>,
+    /// The colour the frame is cleared to (the sky).
+    clear: [f32; 4],
 }
 
 /// What is drawn over the scene (card 9-20): flat draws of its own pipeline (no depth test), its
@@ -340,6 +342,7 @@ impl Renderer {
             ),
             stats: SubmitStats::default(),
             overlay: None,
+            clear: CLEAR,
         })
     }
 
@@ -496,6 +499,12 @@ impl Renderer {
         Ok(())
     }
 
+    /// Clears the frame to `colour` (red, green, blue, alpha) from now on; the default is the
+    /// dark blue `CLEAR`.
+    pub fn set_clear_colour(&mut self, colour: [f32; 4]) {
+        self.clear = colour;
+    }
+
     /// The texture the objects are drawn with.
     #[must_use]
     pub fn texture(&self) -> TextureId {
@@ -650,7 +659,7 @@ impl Renderer {
         self.stream.clear();
         self.stream.begin_pass(PassDesc {
             target: self.target,
-            clear_color: Some(CLEAR),
+            clear_color: Some(self.clear),
             clear_depth: Some(CLEAR_DEPTH),
             depth: Some(self.depth),
         });

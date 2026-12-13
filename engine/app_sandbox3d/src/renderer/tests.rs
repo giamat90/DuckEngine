@@ -340,3 +340,28 @@ fn a_smaller_overlay_draws_less_and_a_refused_one_does_not_spoil_the_next() -> R
     );
     Ok(())
 }
+
+/// The colour the first pass of the last frame clears to.
+fn cleared_to(renderer: &Renderer) -> Option<[f32; 4]> {
+    renderer
+        .stream()
+        .commands()
+        .filter_map(Result::ok)
+        .find_map(|command| match command {
+            render::stream::Command::BeginPass(pass) => pass.clear_color,
+            _ => None,
+        })
+}
+
+#[test]
+fn the_frame_is_cleared_to_the_colour_set_and_to_the_dark_blue_before() -> Result<(), Failure> {
+    let (mut device, mut renderer) = renderer(2)?;
+    let scene = scene(&renderer, 1, None, 0.0)?;
+    renderer.draw(&mut device, &scene)?;
+    assert_eq!(cleared_to(&renderer), Some(CLEAR));
+    let sky = [0.5, 0.7, 0.9, 1.0];
+    renderer.set_clear_colour(sky);
+    renderer.draw(&mut device, &scene)?;
+    assert_eq!(cleared_to(&renderer), Some(sky));
+    Ok(())
+}
