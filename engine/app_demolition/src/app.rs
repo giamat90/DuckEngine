@@ -25,8 +25,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const TITLE_GL: &str = "DuckEngine 9-144: demolition (OpenGL)";
-const TITLE_VULKAN: &str = "DuckEngine 9-144: demolition (Vulkan)";
+const TITLE_GL: &str = "DuckEngine demolition (OpenGL)";
+const TITLE_VULKAN: &str = "DuckEngine demolition (Vulkan)";
 
 /// Resources of each kind a Null device holds: one uniform buffer per scene object and the meshes.
 const NULL_POOL: u32 = 1024;
@@ -45,6 +45,8 @@ fn asset_for(vulkan: bool) -> &'static [u8] {
 pub struct Job {
     /// Fire the scripted shots.
     pub script: bool,
+    /// Start on this level, counted from zero.
+    pub level: Option<usize>,
     /// Play this replay instead of taking requests from anywhere else.
     pub replay: Option<Replay>,
     /// Write the game here when the run ends.
@@ -74,6 +76,9 @@ impl Job {
     /// A session of this job: a replay, when there is one, starts playing.
     fn session(&self, session: Result<Session, app_sandbox3d::Error>) -> Result<Session, RunError> {
         let mut session = session.map_err(failed)?;
+        if let Some(level) = self.level {
+            session.select_level(level).map_err(failed)?;
+        }
         if let Some(replay) = &self.replay {
             session.start_replay(replay.clone()).map_err(failed)?;
         }
@@ -111,6 +116,9 @@ fn read_replay(path: &Path) -> Result<Replay, RunError> {
 fn job_of(args: &Args) -> Result<Job, RunError> {
     Ok(Job {
         script: args.script,
+        level: args
+            .level
+            .map(|n| usize::try_from(n).map_or(usize::MAX, |n| n.saturating_sub(1))),
         replay: args.replay.as_deref().map(read_replay).transpose()?,
         record: args.record.clone(),
         no_sound: args.sound == SoundSetting::Off,

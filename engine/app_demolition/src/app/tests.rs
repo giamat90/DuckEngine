@@ -138,3 +138,39 @@ fn a_record_that_cannot_be_written_is_a_failure() {
     };
     assert!(matches!(run_null(Some(3), &job), Err(RunError::Failed(_))));
 }
+
+#[test]
+fn a_run_can_start_on_another_level() -> Result<(), RunError> {
+    let job = Job {
+        level: Some(3),
+        ..Job::of(true)
+    };
+    let report = run_null(Some(5), &job)?;
+    assert!(report.standing.to_string().contains("level 4 WRECKER"));
+    let bad = Job {
+        level: Some(9),
+        ..Job::of(true)
+    };
+    assert!(matches!(run_null(Some(3), &bad), Err(RunError::Failed(_))));
+    Ok(())
+}
+
+#[test]
+fn the_level_of_the_command_line_is_counted_from_one_and_the_game_from_zero() -> Result<(), RunError>
+{
+    let first = Args::parse(["--level".to_owned(), "1".to_owned()])
+        .map_err(|e| RunError::Failed(e.to_string()))?;
+    assert_eq!(job_of(&first)?.level, Some(0));
+    assert_eq!(job_of(&Args::default())?.level, None);
+    let path = temp_file("level-record");
+    let job = Job {
+        level: Some(3),
+        record: Some(path.clone()),
+        ..Job::of(true)
+    };
+    run_null(Some(5), &job)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| RunError::Failed(e.to_string()))?;
+    let _ = std::fs::remove_file(&path);
+    assert!(text.contains("level 3"), "{text}");
+    Ok(())
+}

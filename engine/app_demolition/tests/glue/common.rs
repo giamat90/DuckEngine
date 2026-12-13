@@ -89,7 +89,12 @@ pub(crate) fn fire(aim: Aim) -> Requests {
     }
 }
 
-/// Instances the aim guide put in the scene of the last frame: its dots and its marker.
+/// Instances the aim guide and the cannon put in the scene of the last frame: the dots, the last
+/// dot, and the barrel and base of a level that has a cannon.
 pub(crate) fn guide_len(game: &Game) -> usize {
-    game.guide().dots().len() + usize::from(game.guide().hit().is_some())
+    let cannon = match game.level().weapon {
+        app_demolition::level::Weapon::Cannon => app_demolition::cannon::PIECES,
+        app_demolition::level::Weapon::Pendulum => 0,
+    };
+    game.guide().dots().len() + usize::from(game.guide().hit().is_some()) + cannon
 }

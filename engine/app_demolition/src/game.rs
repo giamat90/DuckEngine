@@ -3,6 +3,7 @@
 //! of boxes; the cannon adds balls, up to [`MAX_SHOTS`] until the level is started again.
 
 use crate::aim::{Aim, MUZZLE, POWER_STEP, TURN_STEP};
+use crate::cannon;
 use crate::controls::Requests;
 use crate::guide::{self, Guide};
 use crate::hud::{Glyphs, Hud, Line};
@@ -39,6 +40,7 @@ pub const MAX_SHOTS: u32 = 8;
 pub const OBJECTS: usize = 1 + MAX_BOXES + MAX_SHOTS as usize;
 /// Instances the scene holds at most: those of the world and those of the aim guide.
 pub const SCENE_OBJECTS: usize = OBJECTS + guide::INSTANCES + pendulum::EXTRAS;
+const _: () = assert!(cannon::PIECES <= pendulum::EXTRAS);
 /// Radius of a dot of the aim guide, metres, and its colour.
 const DOT_RADIUS: f32 = 0.09;
 const DOT_COLOUR: [f32; 4] = [1.0, 0.95, 0.4, 1.0];
@@ -409,17 +411,35 @@ impl Game {
         for at in guide.dots().iter().copied().chain(landing) {
             self.push_drawn(SPHERE, at, Vec3::splat(DOT_RADIUS), DOT_COLOUR);
         }
-        if self.level().weapon == Weapon::Pendulum {
-            self.add_gantry();
+        match self.level().weapon {
+            Weapon::Pendulum => self.add_gantry(),
+            Weapon::Cannon => self.add_cannon(),
         }
+    }
+
+    /// The cannon: the barrel turned as the aim is, and its base.
+    fn add_cannon(&mut self) {
+        let barrel = Mat4::from_translation(cannon::barrel_centre(&self.aim))
+            * Mat4::from_mat3(cannon::barrel_rotation(&self.aim))
+            * Mat4::from_scale(cannon::BARREL_HALF);
+        self.push_model(BOX, barrel, cannon::COLOUR);
+        let base =
+            Mat4::from_translation(cannon::base_centre()) * Mat4::from_scale(cannon::BASE_HALF);
+        self.push_model(BOX, base, cannon::COLOUR);
     }
 
     /// Puts one drawn thing in the scene; the scene has room for all of them, one that does not fit
     /// is not drawn.
     fn push_drawn(&mut self, mesh: u32, at: Vec3, scale: Vec3, colour: [f32; 4]) {
+        let model = Mat4::from_translation(at) * Mat4::from_scale(scale);
+        self.push_model(mesh, model, colour);
+    }
+
+    /// Puts one drawn thing with its own model matrix in the scene.
+    fn push_model(&mut self, mesh: u32, model: Mat4, colour: [f32; 4]) {
         let _ = self.scene.push(MeshInstance {
             mesh: MeshRef(mesh),
-            model: Mat4::from_translation(at) * Mat4::from_scale(scale),
+            model,
             material: Material { colour },
             texture: self.texture,
         });

@@ -6,6 +6,7 @@
 
 pub mod aim;
 pub mod app;
+pub mod cannon;
 pub mod cli;
 pub mod controls;
 pub mod font;

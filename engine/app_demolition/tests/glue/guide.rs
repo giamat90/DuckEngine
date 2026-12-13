@@ -124,8 +124,9 @@ fn the_guide_follows_the_aim_and_goes_when_no_shot_can_be_fired() -> Result<(), 
         "no shot left"
     );
     assert_eq!(
-        draw.instances.len() - guide_len(&game),
-        draw.instances.len()
+        guide_len(&game),
+        app_demolition::cannon::PIECES,
+        "only the cannon is left"
     );
     Ok(())
 }

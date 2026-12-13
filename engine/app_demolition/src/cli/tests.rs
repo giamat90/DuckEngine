@@ -134,3 +134,33 @@ fn a_replay_that_ends_on_another_hash_is_a_failure_and_says_so() {
     assert_eq!(bad.code, EXIT_FAILED);
     assert!(bad.message.contains("replay differs"), "{}", bad.message);
 }
+
+#[test]
+fn a_level_is_one_of_the_levels_there_are_counted_from_one() {
+    assert_eq!(Args::parse(words(&[])).map(|a| a.level), Ok(None));
+    assert_eq!(
+        Args::parse(words(&["--level", "4"])).map(|a| a.level),
+        Ok(Some(4))
+    );
+    let last = crate::level::LEVELS.len().to_string();
+    assert!(Args::parse(words(&["--level", &last])).is_ok());
+    for bad in ["0", "5", "-1", "two", ""] {
+        assert_eq!(
+            Args::parse(words(&["--level", bad])),
+            Err(ArgsError::BadLevel(bad.to_owned())),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        Args::parse(words(&["--level"])),
+        Err(ArgsError::MissingValue)
+    );
+}
+
+#[test]
+fn a_replay_brings_its_own_level() {
+    assert_eq!(
+        Args::parse(words(&["--replay", "a.txt", "--level", "2"])),
+        Err(ArgsError::ReplayAlone)
+    );
+}
