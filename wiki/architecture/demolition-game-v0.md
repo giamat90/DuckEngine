@@ -235,6 +235,24 @@ flowchart LR
 
 **Not measured:** a rod longer than 7.5 m, a chain, the sleep time of the pile after this hit, a level of more than one go, play by hand, and Vulkan on screen (the hash of the scripted game was compared on Vulkan). **Tests:** the dots of the swing are compared with the real ball on the joint in the game (every dot within 0.15 m of the ball's path, the rod within 5 mm of its length over 240 steps), and the let-go and the swing make no allocator call. **Limits:** the post and its place are fixed for the one level (a second wrecking-ball level would need fields in `Level`); the post is drawn 1.5 m behind the swing and joined to the top by an arm, and the physics knows only a static sphere of 0.1 m at the top, so a ball turned far to one side can pass through the drawn post.
 
+### 5h. What card 9-157 built: `--level`, a visible cannon, a clean title
+
+Three small changes the owner asked for after playing the game.
+
+- **`--level N`** starts the game on level N (1 to 4; the number is counted from 1 as on the screen). Not with `--replay` (a replay brings its own level) and a number that is not a level is refused with the range. It was tested with `--null --frames` and `--record` (the file says `level 3` for `--level 4`); the window takes the same path. The shots of `--script` are those written for level 1, so on another level they are not a meaningful game. It selects the level through the same call a replay and the N key use.
+- **A visible cannon.** On a level that is shot with the cannon the game draws a dark barrel that turns and lifts with the aim keys, its far end at the muzzle where the ball leaves, on a base that stands on the floor. Two drawn boxes in the scene, no body and no entity: the physics does not know them and the scripted game still ends on `a2fa5e12f3fcb51d`. The wrecking-ball level draws its post instead.
+- **The window title** is "DuckEngine demolition (OpenGL)" or "(Vulkan)", without the card number the first version carried.
+
+```mermaid
+flowchart LR
+    CLI["--level N"] --> JOB["Job.level"] --> SEL["Session::select_level"]
+    AIM["aim: yaw, pitch"] --> BAR["barrel: turned box ending at the muzzle"]
+    BAR --> SC["scene (drawn only)"]
+    BASE["base: box on the floor"] --> SC
+```
+
+Tests: the arguments (a level from 1 to the number of levels, the bad ones refused, not with a replay), a run that starts on level 4 and one that asks for a level there is not, the barrel's length lies along the direction of the aim and ends at the muzzle for three aims, the base stands on the floor under the barrel, and the instance counts of the glue tests include the two pieces. **Seen** on OpenGL screenshots (level 1 with the cannon level and turned, level 4 started with `--level 4`); Vulkan by hash only. **Limits:** the barrel turns about its muzzle end, so at the highest lift its rear end sinks into the base (the base is a plain box); the cannon is two plain boxes, with no wheels or muzzle; the ball is not drawn leaving the barrel's mouth any differently from before.
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.

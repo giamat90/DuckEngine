@@ -1,4 +1,4 @@
-//! The command line: `app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]`.
+//! The command line: `app_demolition [--frames N] [--level N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]`.
 
 use crate::level::Outcome as GameResult;
 use crate::replay::Verdict;
@@ -10,7 +10,7 @@ pub use app_sandbox3d::cli::{
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_demolition [--frames N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]  (--null: no window, needs --frames or --replay; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard; --record: write the game, its shots and its final state hash, to FILE when the run ends; --replay: play a recorded game one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --script, --record or --frames; --no-sound: no sound, which is otherwise played on the default device, or mixed in the program with --null)";
+pub const USAGE: &str = "usage: app_demolition [--frames N] [--level N] [--null] [--vulkan] [--script] [--record FILE] [--replay FILE] [--no-sound]  (--level: start on level N, counted from 1, not with --replay (a replay brings its own); --null: no window, needs --frames or --replay; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --script: fire the scripted shots, one physics step per frame, and ignore the keyboard; --record: write the game, its shots and its final state hash, to FILE when the run ends; --replay: play a recorded game one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --script, --record or --frames; --no-sound: no sound, which is otherwise played on the default device, or mixed in the program with --null)";
 
 /// What the command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -21,6 +21,8 @@ pub struct Args {
     pub null: bool,
     /// Draw with Vulkan instead of OpenGL.
     pub vulkan: bool,
+    /// Start on this level, counted from one.
+    pub level: Option<u32>,
     /// Play the scripted shots.
     pub script: bool,
     /// Write the game to this file when the run ends.
@@ -50,6 +52,8 @@ pub enum ArgsError {
     MissingValue,
     /// `--frames` with something that is not a count.
     BadValue(String),
+    /// `--level` with something that is not a level there is.
+    BadLevel(String),
     /// `--null` without `--frames`.
     NullNeedsFrames,
     /// `--vulkan` with `--null`.
@@ -71,17 +75,35 @@ impl fmt::Display for ArgsError {
                     "`--frames {value}`: a whole number from 1 to {MAX_FRAMES}"
                 )
             }
+            Self::BadLevel(value) => write!(
+                f,
+                "`--level {value}`: a whole number from 1 to {}",
+                crate::level::LEVELS.len()
+            ),
             Self::NullNeedsFrames => f.write_str("`--null` needs `--frames N`"),
             Self::VulkanWithNull => f.write_str("`--vulkan` cannot be combined with `--null`"),
             Self::MissingPath(flag) => write!(f, "`{flag}` needs a file name"),
             Self::ReplayAlone => f.write_str(
-                "`--replay` cannot be combined with `--script`, `--record` or `--frames`",
+                "`--replay` cannot be combined with `--script`, `--record`, `--frames` or `--level`",
             ),
         }
     }
 }
 
 impl std::error::Error for ArgsError {}
+
+/// The level after `--level`, from 1 to the number of levels.
+fn level_value(value: Option<String>) -> Result<u32, ArgsError> {
+    let value = value.ok_or(ArgsError::MissingValue)?;
+    match value.parse::<u32>() {
+        Ok(n)
+            if usize::try_from(n).is_ok_and(|n| (1..=crate::level::LEVELS.len()).contains(&n)) =>
+        {
+            Ok(n)
+        }
+        _ => Err(ArgsError::BadLevel(value)),
+    }
+}
 
 fn frames_value(value: Option<String>) -> Result<u32, ArgsError> {
     let value = value.ok_or(ArgsError::MissingValue)?;
@@ -110,6 +132,7 @@ impl Args {
         while let Some(flag) = args.next() {
             match flag.as_str() {
                 "--frames" => parsed.frames = Some(frames_value(args.next())?),
+                "--level" => parsed.level = Some(level_value(args.next())?),
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
                 "--script" => parsed.script = true,
@@ -120,7 +143,10 @@ impl Args {
             }
         }
         if parsed.replay.is_some()
-            && (parsed.script || parsed.record.is_some() || parsed.frames.is_some())
+            && (parsed.script
+                || parsed.record.is_some()
+                || parsed.frames.is_some()
+                || parsed.level.is_some())
         {
             return Err(ArgsError::ReplayAlone);
         }

@@ -151,6 +151,15 @@ fn each_level_has_its_own_tower_shots_and_camera() -> Result<(), Failure> {
             "{}",
             level.name
         );
+        if level.weapon == Weapon::Cannon {
+            let drawn = 1 + level.boxes() + crate::common::guide_len(&game);
+            assert_eq!(
+                draw.instances.len(),
+                drawn,
+                "{}: cannon and guide",
+                level.name
+            );
+        }
         assert_eq!(game.shots_left(), level.shots);
         assert_eq!(game.down(), 0);
         assert_eq!(game.steps(), 1);

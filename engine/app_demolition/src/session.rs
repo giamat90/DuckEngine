@@ -135,6 +135,14 @@ impl Session {
         self.renderer.size()
     }
 
+    /// Starts the game over on level `number`, counted from zero.
+    ///
+    /// # Errors
+    /// [`Error::Render`] when there is no such level.
+    pub fn select_level(&mut self, number: usize) -> Result<(), Error> {
+        self.game.select_level(number)
+    }
+
     /// The game.
     #[must_use]
     pub fn game(&self) -> &Game {
