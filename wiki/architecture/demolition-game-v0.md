@@ -215,6 +215,26 @@ flowchart LR
 
 Tests: the dots are compared with the real ball, fired in the real game, step by step, and are within 1 cm of it; the last dot is within 0.8 m along the flight, 0.5 m up and 0.3 m across of the place the real ball is when its first hit is heard (that step is the one after the touch); a straight shot hits the front face, a weak one the floor, a turned cannon moves the hit to the matching side. **Limits:** it assumes the tower stands as it began, so with a half fallen tower the last dot says where the ball would meet the tower as it was, not the boxes that are left; the corners of the box are squared, so a graze of an edge is marked a little early; and on a screenshot (OpenGL, level 1) the dots read as the path, ending on the tower face when aimed at it and passing beside it when the cannon is turned; Vulkan was not looked at.
 
+### 5g. What card 9-147 built: the wrecking ball (W7)
+
+Level 4, **WRECKER**, is a tower of 6 by 5 by 8 boxes (240) that is hit with a wrecking ball instead of the cannon. A post 9.5 m high stands 6 m from the middle of the tower; a ball of density 20 (about 21 kg, against 5 for a cannon ball) hangs from its top on a rigid rod of 7.5 m (the distance joint of `physics::d3`, no spring). The player chooses where it is let go from: **Q/E (power) set the angle of the rod, from 0.35 to 1.48 rad from the vertical (20 to 85 degrees)**, the turn keys swing the rod to the side as they turn the cannon on the other levels, Space lets it go, and it swings down into the tower. One go a level; the level is won at 120 boxes down and lost if the ball is let go and fewer than 120 have fallen 300 steps after (the same rule as the other levels).
+
+The aim guide of 9-156 is reused: the dots show the arc the ball will take, on the circle of the rod, from the let-go point to the first touch of the floor or the tower, and the ball is drawn held at the let-go point until it is let go. The rod is drawn as a line of grey dots from the top of the post to the ball and the post as a thin box. All of these are drawn spheres and boxes in the scene (no entity, no body), and a body and a joint exist only after the let-go, so the scripted game on level 1 still ends on `a2fa5e12f3fcb51d`.
+
+```mermaid
+flowchart LR
+    Q["Q/E: angle of the rod"] --> REL["let-go point on the circle"]
+    T["turn keys: side"] --> REL
+    REL --> ARC["swing: dots along the circle to the first touch"]
+    REL -->|"Space"| BALL["ball at rest + distance joint to the post"]
+    BALL --> PH["physics"]
+    ARC --> SC["scene (drawn only)"]
+```
+
+**Measured before building** (a probe on the tower of level 1, rod 7.5 m, 600 steps, 300 boxes): the rod stretched 0.0005 to 0.0007 m, never more; the boxes sank 0.06 to 0.095 m (under the 0.17 m pass value of section 4); the boxes knocked 0.5 m or more were 91 to 222 depending on density and angle, so the ball is heavy (density 20) and let go high. On the level itself, one go each (300 steps): straight at the tower, 66 boxes down at power 20, 133 at 30 and 134 at 40; power 10 does not reach the tower (0 down); turned 0.1 to 0.2 rad to a side, 58 to 133. The target of 120 is therefore reached by a high let-go aimed at the tower and missed by a low or a crooked one. The recorded win lets go at the highest angle straight at the tower and wins at step 183 (120 down, judged as soon as the target is reached); the recorded loss lets go at the lowest angle.
+
+**Not measured:** a rod longer than 7.5 m, a chain, the sleep time of the pile after this hit, a level of more than one go, play by hand, and Vulkan on screen (the hash of the scripted game was compared on Vulkan). **Tests:** the dots of the swing are compared with the real ball on the joint in the game (every dot within 0.15 m of the ball's path, the rod within 5 mm of its length over 240 steps), and the let-go and the swing make no allocator call. **Limits:** the pitch keys do nothing on this level; the post, the rod length and the arc are fixed for the one level (a second wrecking-ball level would need fields in `Level`); the post is drawn 1.5 m behind the swing and joined to the top by an arm, and the physics knows only a static sphere of 0.1 m at the top, so a ball turned far to one side can pass through the drawn post.
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides.
@@ -227,7 +247,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | W4 | Impact sounds on the speakers (card 9-19, built: section 5c) | a hit is heard in the game | 2 |
 | W5 | Text on screen: shots left and score (card 9-20, built: section 5d) | both are readable | 2 |
 | W6 | Three levels, scoring, win and lose (card 9-146, built: section 5e) | each level has a recorded winning and losing replay that a test plays back | 1 |
-| W7 | Wrecking ball on a chain or rod | a level that uses it passes the section 4 measures | 2 |
+| W7 | Wrecking ball on a chain or rod (built, card 9-147, section 5g) | a level that uses it passes the section 4 measures | 2 |
 
 Not in version 0: shadows, dust particles, gamepad, menus, a level editor, a game starter shared with other games (card 9-18).
 

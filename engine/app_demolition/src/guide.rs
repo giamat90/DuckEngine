@@ -46,6 +46,19 @@ impl Guide {
         }
     }
 
+    /// Adds a dot to the path; the dot past the last place is not kept.
+    pub(crate) fn push_dot(&mut self, at: Vec3) {
+        if let Some(place) = self.dots.get_mut(self.count) {
+            *place = at;
+            self.count += 1;
+        }
+    }
+
+    /// Sets where the path first touches.
+    pub(crate) fn set_hit(&mut self, at: Vec3) {
+        self.hit = Some(at);
+    }
+
     /// The dots of the path, the muzzle end first.
     #[must_use]
     pub fn dots(&self) -> &[Vec3] {
@@ -73,7 +86,7 @@ fn touches(at: Vec3, level: &Level) -> bool {
 /// The first point of the straight move from `before` (touching nothing) to `after` that touches,
 /// found by looking at [`LOOKS`] points along it and then halving the last gap; `None` when none
 /// of them touches.
-fn first_touch(before: Vec3, after: Vec3, level: &Level) -> Option<Vec3> {
+pub(crate) fn first_touch(before: Vec3, after: Vec3, level: &Level) -> Option<Vec3> {
     let along = |n: u16| before + (after - before) * (f32::from(n) / f32::from(LOOKS));
     let first = (1..=LOOKS).find(|n| touches(along(*n), level))?;
     let (mut free, mut inside) = (along(first - 1), along(first));

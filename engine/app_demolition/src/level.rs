@@ -57,6 +57,15 @@ impl core::fmt::Display for Outcome {
     }
 }
 
+/// What the player shoots with on a level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weapon {
+    /// The cannon: a ball leaves the muzzle at a speed.
+    Cannon,
+    /// The wrecking ball: a heavy ball let go on a rod from a post (see [`crate::pendulum`]).
+    Pendulum,
+}
+
 /// One level: the size of the tower and what the player must do.
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
@@ -66,7 +75,9 @@ pub struct Level {
     pub wide: u8,
     pub deep: u8,
     pub high: u8,
-    /// Balls the cannon has.
+    /// What is shot with.
+    pub weapon: Weapon,
+    /// Balls the cannon has, or times the wrecking ball can be let go.
     pub shots: u32,
     /// Boxes that must be down to win.
     pub target: u32,
@@ -76,12 +87,13 @@ pub struct Level {
 }
 
 /// The levels, in the order they are played.
-pub const LEVELS: [Level; 3] = [
+pub const LEVELS: [Level; 4] = [
     Level {
         name: "TOWER",
         wide: 6,
         deep: 5,
         high: 10,
+        weapon: Weapon::Cannon,
         shots: 8,
         target: 270,
         look_at: Vec3::new(-1.0, 2.0, 0.0),
@@ -92,6 +104,7 @@ pub const LEVELS: [Level; 3] = [
         wide: 2,
         deep: 14,
         high: 8,
+        weapon: Weapon::Cannon,
         shots: 6,
         target: 210,
         look_at: Vec3::new(-1.0, 2.0, 0.0),
@@ -102,10 +115,22 @@ pub const LEVELS: [Level; 3] = [
         wide: 6,
         deep: 8,
         high: 6,
+        weapon: Weapon::Cannon,
         shots: 7,
         target: 260,
         look_at: Vec3::new(-1.0, 1.5, 0.0),
         distance: 17.0,
+    },
+    Level {
+        name: "WRECKER",
+        wide: 6,
+        deep: 5,
+        high: 8,
+        weapon: Weapon::Pendulum,
+        shots: 1,
+        target: 120,
+        look_at: Vec3::new(-3.0, 3.0, 0.0),
+        distance: 20.0,
     },
 ];
 

@@ -358,7 +358,9 @@ fn the_verdict_compares_the_hash_and_the_steps() {
 #[test]
 fn every_level_there_is_can_be_replayed_and_the_next_one_cannot() {
     for level in 0..u32::try_from(LEVELS.len()).unwrap_or(0) {
-        let one = Replay { level, ..sample() };
+        let most = usize::try_from(LEVELS[level as usize].shots).unwrap_or(0);
+        let mut one = Replay { level, ..sample() };
+        one.shots.truncate(most);
         assert_eq!(Replay::parse(&one.to_text()), Ok(one));
     }
     let none = Replay {

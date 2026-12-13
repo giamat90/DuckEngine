@@ -1,0 +1,5 @@
+duck-demolition-replay 1
+level 3
+steps 183
+shot 0 00000000 00000000 42200000
+hash b30f2a5df98065b2

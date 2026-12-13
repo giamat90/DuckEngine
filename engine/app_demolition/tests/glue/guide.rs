@@ -161,3 +161,50 @@ fn the_guide_changes_nothing_in_the_physics() -> Result<(), Failure> {
     assert_eq!(game.state_hash(), 0xa2fa_5e12_f3fc_b51d);
     Ok(())
 }
+
+/// The index of the wrecking ball among the instances of level 4: after the floor and 240 boxes.
+const WRECKING_BALL: usize = 241;
+
+#[test]
+fn the_dots_of_the_swing_lie_on_the_path_of_the_real_ball_and_the_rod_holds_its_length()
+-> Result<(), Failure> {
+    let aim = Aim::new(0.0, 0.0, 40.0);
+    let mut game = game()?;
+    game.select_level(3)?;
+    let mut draw = Recorder::default();
+    step(
+        &mut game,
+        Requests {
+            aim_to: Some(aim),
+            ..Requests::default()
+        },
+        &mut draw,
+    )?;
+    let dots = game.guide().dots().to_vec();
+    assert!(dots.len() >= 10, "{}", dots.len());
+    step(&mut game, fire(aim), &mut draw)?;
+    let mut path = vec![draw.position(WRECKING_BALL)];
+    for _ in 0..240 {
+        step(&mut game, Requests::default(), &mut draw)?;
+        path.push(draw.position(WRECKING_BALL));
+    }
+    let distance = |a: [f32; 3], b: [f32; 3]| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    for (n, dot) in dots.iter().enumerate() {
+        let near = path
+            .iter()
+            .map(|at| distance(*at, dot.to_array()))
+            .fold(f32::MAX, f32::min);
+        assert!(near < 0.15, "dot {n} is {near} m from the path of the ball");
+    }
+    let anchor = app_demolition::pendulum::ANCHOR.to_array();
+    for (n, at) in path.iter().enumerate() {
+        let stretch = (distance(*at, anchor) - app_demolition::pendulum::ROD).abs();
+        assert!(
+            stretch < 0.005,
+            "step {n}: the rod is {stretch} m off its length"
+        );
+    }
+    Ok(())
+}
