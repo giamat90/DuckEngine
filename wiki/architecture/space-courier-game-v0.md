@@ -234,11 +234,12 @@ flowchart LR
 
 ### 5.5 Planner (card 9-32, S3)
 
-`planner::plan(from, to, depart, drive)` computes a trip of the fictional efficient drive (choice C1): the ship accelerates in a straight line, flips at half the time and brakes to rest at the target. Sun gravity, the starting speed and the size of the bodies are ignored. With acceleration `a` and trip time `T` the ship covers `d = a T^2 / 4`; the target moves, so `d` is the distance from the start to the target **at the arrival time**, and the planner solves `a T^2 / 4 = |target(depart + T) - start|` by doubling from one day and bisection. The result (`Plan`) holds departure, flip, arrival, start, stop point (the target where it will be), distance, peak speed and gas, and answers `position_at(t)` and `speed_at(t)`.
+`planner::plan(from, to, depart, drive)` computes a trip of the fictional efficient drive (choice C1): the ship accelerates in a straight line, flips at half the time and brakes to rest at the target. Sun gravity and the size of the bodies are ignored; the ship keeps the velocity of the start body and the thrust acts in the frame that drifts with it (card 9-176 found that the first version, which ignored the starting velocity, sent a ship from the Earth after a Moon that had moved 5 million km with the Earth). With acceleration `a` and trip time `T` the ship covers `d = a T^2 / 4`; the target moves, so `d` is the distance from the start to the target **at the arrival time**, and the planner solves `a T^2 / 4 = |target(depart + T) - start - v T|` (v: the start body's velocity) by doubling from one day and bisection. The result (`Plan`) holds departure, flip, arrival, start, the drift velocity, stop point (the target where it will be), distance, peak speed and gas, and answers `position_at(t)` and `speed_at(t)`.
 
-- **Drive (value picked in this card):** 0.05 m/s^2 (about 5 milli-g: Earth to Mars takes about 37 days from the 2020 test date (about 24 at the closest approach), the note's range 0.01 to 0.1 gives 54 to 17 days at the closest approach), exhaust speed 1000 km/s (fictional), wet mass 150 kg, 30 kg of gas. Gas follows the rocket equation, `m (1 - exp(-a T / v_exhaust))`; Earth to Mars near opposition needs about 22 kg at that date (about 15 at the closest approach), so the farthest trips are refused for gas.
+- **Drive (value picked in this card):** 0.05 m/s^2 (about 5 milli-g: Earth to Mars takes about 24 days from the 2020 test date, the note\'s first estimate of 54 to 17 days at 0.01 to 0.1 m/s^2 was for planets that stand still), exhaust speed 1000 km/s (fictional), wet mass 150 kg, 30 kg of gas. Gas follows the rocket equation, `m (1 - exp(-a T / v_exhaust))`; Earth to Mars near opposition needs about 15 kg at that date, so the farthest trips are refused for gas.
 - **Error values:** a drive value that is not a finite number above zero (`BadDrive`), a departure that is not finite (`NotANumber`), the same body twice (`SameBody`), a time outside 1800 to 2050 (`Ephemeris`), no arrival within ten years or the target's positions run out (`NoArrival`), too little gas (`InsufficientGas`). The same request gives the same bits.
-- **Tests:** closed forms for a fixed target (`T = 2 sqrt(d / a)`), for a target moving away (the quadratic), for the path (distance at a quarter, at the flip, at the end), for the gas; Earth to Mars near the opposition of 2020 ends within the stated 1 km of Mars at the arrival time (stated before measuring), and aiming at where Mars was at departure would miss by more than 10^9 m.
+- **Straight drift:** the ship keeps its start velocity in a straight line (Sun gravity is ignored), so over a long trip it leaves the curved orbit of the start body: on the Jupiter run (108 days) the ship ends far from where the Earth is. The map of S7b will show that. `peak_speed` and `speed_at` are relative to the drifting frame.
+- **Tests:** a trip from the Earth to the Moon (about 2 days, 4e8 m of thrust path, not the 5e9 m the Earth moves), a co-moving target (`T = 2 sqrt(d / a)`), closed forms for a fixed target (`T = 2 sqrt(d / a)`), for a target moving away (the quadratic), for the path (distance at a quarter, at the flip, at the end), for the gas; Earth to Mars near the opposition of 2020 ends within the stated 1 km of Mars at the arrival time (stated before measuring), and aiming at where Mars was at departure would miss by more than 10^9 m.
 
 ```mermaid
 flowchart LR
@@ -250,6 +251,25 @@ flowchart LR
     S --> G{"gas enough?"}
     G -->|no| E
     G -->|yes| P["Plan: depart, flip, arrive, stop point, gas"]
+```
+
+### 5.6 Deliveries (card 9-176, S7a)
+
+`delivery::Delivery` is the game without a window: three missions (`MISSIONS`: Earth to Moon on 2026-12-14, Moon to Mars on 2027-01-01, Earth to Jupiter on 2027-06-01), each with a gas allowance and a deadline. The player chooses the acceleration (a gentle thrust saves gas and takes longer); the planner gives the trip; `travel()` jumps the transit to the arrival (or loses the delivery as late if the trip is past the deadline); the docking is the astronaut flight of section 4 from rest at the origin to the dock, stepped with `dock_step(keys)`; the verdict is a win with points or a loss (lost in space, timed out after 5 minutes, late).
+
+- **Points** (whole numbers up to 1000): 400 for the delivery, up to 300 for the share of the mission's gas not used by the trip, up to 200 for the share of the deadline left, up to 100 for the share of the docking gas (12 kg) left. The point values are mine, not chosen by the owner.
+- **Measured at the standard acceleration 0.05 m/s^2:** Moon run 2.1 days and 1.4 kg of 5 kg (deadline 3 days), Mars run 31.7 days and 19.2 kg of 30 kg (deadline 60 days), Jupiter run 108.5 days and 56.1 kg of 60 kg (deadline 150 days).
+- **Tests:** `tests/delivery.rs`: the three missions plan; a slower thrust uses less gas and arrives later; a late trip is lost on arrival; the demo flight wins every mission and the points follow the formula; pushing until the gas is gone loses; idling times out; a win, a loss and a timeout of each mission are recorded with the replay recorder and played back to the same verdict and hash. The docking is the same flight for every mission, so the replays of the three missions have the same hash, and a replay does not carry its mission: the caller passes the mission and acceleration (S7b stores them in the file). A docking that runs out of gas is a loss at once, although `Eva` would still count a later slow drift into the dock (a product choice of this card for the owner to see).
+
+```mermaid
+flowchart LR
+    M["mission + acceleration"] --> P["planner::plan"] -->|error| E["DeliveryError"]
+    P --> T["travel: jump to the arrival"]
+    T -->|past the deadline| L["Lost: Late"]
+    T --> D["docking: Eva stepped with keys"]
+    D -->|delivered| W["Won: points"]
+    D -->|gas out or far| X["Lost: Lost"]
+    D -->|5 minutes| Y["Lost: TimedOut"]
 ```
 
 ## 6. Proposed cards
@@ -264,7 +284,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S4 | (split in three, all built: S4a headless core, card 9-166; S4b window, render, camera, HUD, card 9-167; S4c keyboard controls, reset, card 9-168) Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
-| S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each | each delivery has a recorded win and loss that a test plays back | 1 |
+| S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window) | each delivery has a recorded win and loss that a test plays back | 1 |
 | S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.

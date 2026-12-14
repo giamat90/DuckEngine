@@ -18,8 +18,7 @@
 use crate::bodies::{Body, Vec3d};
 use crate::ephemeris::{self, EphemerisError};
 
-/// The acceleration of the standard drive, m/s^2 (about 5 milli-g; the note's range 0.01 to 0.1
-/// gives 54 to 17 days from Earth to Mars at their closest, this gives about 24).
+/// The acceleration of the standard drive, m/s^2 (about 5 milli-g: Earth to Mars takes about 24 days).
 pub const DEFAULT_ACCELERATION: f64 = 0.05;
 /// The longest trip the planner looks for, seconds (ten Julian years).
 pub const MAX_TRIP: f64 = 10.0 * 365.25 * 86_400.0;
@@ -27,6 +26,8 @@ pub const MAX_TRIP: f64 = 10.0 * 365.25 * 86_400.0;
 const FIRST_GUESS: f64 = 86_400.0;
 /// Bisection steps at most (a halving of one `f64` interval ends sooner on its own).
 const BISECTION_STEPS: u32 = 200;
+/// The time step the velocity of a body is taken over, seconds.
+const VELOCITY_STEP: f64 = 3_600.0;
 /// Exhaust speed of the standard drive, m/s (1000 km/s, fictional).
 const STANDARD_EXHAUST_SPEED: f64 = 1.0e6;
 /// Mass of the astronaut with the ship, kg (the mass of the flight model).
@@ -104,11 +105,14 @@ pub struct Plan {
     pub arrive: f64,
     /// Where the ship starts.
     pub from: Vec3d,
+    /// How the ship's frame drifts, m/s: the velocity the ship has from the start (zero for a
+    /// start at rest). The thrust acts in this drifting frame.
+    pub drift: Vec3d,
     /// Where the ship stops: the target's position at the arrival time.
     pub to: Vec3d,
-    /// The length of the straight path, metres.
+    /// The length of the straight path in the drifting frame, metres.
     pub distance: f64,
-    /// The speed at the flip, m/s.
+    /// The speed at the flip, m/s, relative to the drifting frame.
     pub peak_speed: f64,
     /// Gas used, kg.
     pub gas_used: f64,
@@ -145,14 +149,18 @@ impl Plan {
         if seconds >= self.arrive {
             return self.to;
         }
+        let since = (seconds - self.depart).max(0.0);
+        let drifted = self.from.plus(self.drift.scaled(since));
         if self.distance <= 0.0 {
-            return self.from;
+            return drifted;
         }
+        let end = self.from.plus(self.drift.scaled(self.arrive - self.depart));
         let along = self.travelled(seconds) / self.distance;
-        self.from.plus(self.to.minus(self.from).scaled(along))
+        drifted.plus(self.to.minus(end).scaled(along))
     }
 
-    /// The speed of the ship at `seconds` along its path, m/s.
+    /// The speed of the ship at `seconds` along its thrust path, m/s, relative to the drifting
+    /// frame (the start velocity is not included).
     #[must_use]
     pub fn speed_at(&self, seconds: f64) -> f64 {
         let time = self.arrive - self.depart;
@@ -178,13 +186,24 @@ pub fn plan(from: Body, to: Body, depart: f64, drive: &Drive) -> Result<Plan, Pl
     if from == to {
         return Err(PlanError::SameBody);
     }
-    let start = ephemeris::position(from, depart).map_err(PlanError::Ephemeris)?;
-    plan_to_target(
-        start,
-        depart,
-        |time| ephemeris::position(to, time).ok(),
-        drive,
-    )
+    let point = ephemeris::position(from, depart).map_err(PlanError::Ephemeris)?;
+    let velocity = velocity_of(from, depart, point)?;
+    let departure = Departure {
+        point,
+        velocity,
+        time: depart,
+    };
+    plan_from(&departure, |time| ephemeris::position(to, time).ok(), drive)
+}
+
+/// The velocity of `body` at `time` where it is at `point`, m/s: the difference over
+/// [`VELOCITY_STEP`] seconds ahead, or behind when ahead is outside the ephemeris.
+fn velocity_of(body: Body, time: f64, point: Vec3d) -> Result<Vec3d, PlanError> {
+    if let Ok(ahead) = ephemeris::position(body, time + VELOCITY_STEP) {
+        return Ok(ahead.minus(point).scaled(1.0 / VELOCITY_STEP));
+    }
+    let behind = ephemeris::position(body, time - VELOCITY_STEP).map_err(PlanError::Ephemeris)?;
+    Ok(point.minus(behind).scaled(1.0 / VELOCITY_STEP))
 }
 
 /// The plan of a trip to a point that does not move.
@@ -219,17 +238,54 @@ pub fn plan_to_target(
     target: impl Fn(f64) -> Option<Vec3d>,
     drive: &Drive,
 ) -> Result<Plan, PlanError> {
+    let departure = Departure {
+        point: from,
+        velocity: Vec3d::new(0.0, 0.0, 0.0),
+        time: depart,
+    };
+    plan_from(&departure, target, drive)
+}
+
+/// Where, when and how fast a trip starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Departure {
+    /// The start point.
+    pub point: Vec3d,
+    /// The velocity the ship has there (m/s): it keeps it, the thrust is added to it. For a ship
+    /// leaving a planet this is the planet's velocity; a start at rest is zero.
+    pub velocity: Vec3d,
+    /// The time, seconds since J2000.0.
+    pub time: f64,
+}
+
+/// As [`plan_to_target`] for a ship that starts with a velocity: the path is the straight line of
+/// the thrust in the frame that drifts with that velocity, so the trip length solves
+/// `a T^2 / 4 = |target(t + T) - point - velocity T|`.
+///
+/// # Errors
+/// As [`plan_to_target`], and [`PlanError::NotANumber`] for a velocity that is not finite.
+pub fn plan_from(
+    departure: &Departure,
+    target: impl Fn(f64) -> Option<Vec3d>,
+    drive: &Drive,
+) -> Result<Plan, PlanError> {
+    let Departure {
+        point: from,
+        velocity: drift,
+        time: depart,
+    } = *departure;
     if !drive.is_sound() {
         return Err(PlanError::BadDrive);
     }
-    if !depart.is_finite() || ![from.x, from.y, from.z].into_iter().all(f64::is_finite) {
+    let numbers = [from.x, from.y, from.z, drift.x, drift.y, drift.z, depart];
+    if !numbers.into_iter().all(f64::is_finite) {
         return Err(PlanError::NotANumber);
     }
     // The target and how far the ship, flying for `trip` seconds, would be past it (positive:
     // past). `None` when the target has no finite position then.
     let reach = |trip: f64| {
         let at = target(depart + trip)?;
-        let gap = at.minus(from).length();
+        let gap = at.minus(from).minus(drift.scaled(trip)).length();
         let past = 0.25 * drive.acceleration * trip * trip - gap;
         (gap.is_finite() && !past.is_nan()).then_some((past, at))
     };
@@ -242,12 +298,13 @@ pub fn plan_to_target(
             available: drive.gas,
         });
     }
-    let distance = to.minus(from).length();
+    let distance = to.minus(from).minus(drift.scaled(trip)).length();
     Ok(Plan {
         depart,
         flip: depart + trip / 2.0,
         arrive: depart + trip,
         from,
+        drift,
         to,
         distance,
         peak_speed: if trip > 0.0 {

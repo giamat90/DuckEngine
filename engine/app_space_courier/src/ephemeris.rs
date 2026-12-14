@@ -27,7 +27,7 @@ pub const FIRST_SECONDS: f64 = (2_378_496.5 - JD_J2000) * DAY;
 /// The last date there are positions for: 2050-01-01 00:00, seconds since J2000.0.
 pub const LAST_SECONDS: f64 = (2_469_807.5 - JD_J2000) * DAY;
 /// The Julian date of J2000.0.
-const JD_J2000: f64 = 2_451_545.0;
+pub(crate) const JD_J2000: f64 = 2_451_545.0;
 /// Days in a Julian century.
 const CENTURY_DAYS: f64 = 36_525.0;
 /// Earth masses in the Moon's share of the Earth-Moon pair: the Earth is the barycentre minus the

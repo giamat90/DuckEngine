@@ -8,7 +8,8 @@
 use app_space_courier::bodies::{Body, Vec3d};
 use app_space_courier::ephemeris::{EphemerisError, FIRST_SECONDS, LAST_SECONDS, position};
 use app_space_courier::planner::{
-    DEFAULT_ACCELERATION, Drive, PlanError, plan, plan_to_point, plan_to_target,
+    DEFAULT_ACCELERATION, Departure, Drive, PlanError, plan, plan_from, plan_to_point,
+    plan_to_target,
 };
 
 const DAY: f64 = 86_400.0;
@@ -124,12 +125,12 @@ fn earth_to_mars_arrives_at_mars_not_where_mars_was() -> Result<(), String> {
     // The trip is the one the ship can fly: a T^2 / 4 is the distance to Mars at the arrival.
     let trip = p.arrive - p.depart;
     let covered = 0.25 * Drive::standard().acceleration * trip * trip;
-    assert!((covered - p.to.minus(p.from).length()).abs() < KM);
+    assert!((covered - p.distance).abs() < KM);
     // Aiming at where Mars was would miss by millions of km: the lead is the point of the planner.
     assert!(mars_then.minus(mars_at_start).length() > 1.0e9);
     // Weeks, as the note says (0.05 m/s^2 over about 0.5 AU).
     let days = (p.arrive - p.depart) / DAY;
-    assert!((30.0..45.0).contains(&days), "{days} days");
+    assert!((20.0..30.0).contains(&days), "{days} days");
     // The start is the Earth where it is at departure.
     let earth = position(Body::Earth, depart).map_err(|e| format!("{e:?}"))?;
     assert!(p.position_at(p.depart).minus(earth).length() < KM);
@@ -256,7 +257,7 @@ fn the_standard_drive_flies_earth_to_mars_in_weeks_with_gas_to_spare() -> Result
     let depart = (2_459_100.0 - 2_451_545.0) * DAY;
     let p = plan(Body::Earth, Body::Mars, depart, &d)?;
     let days = (p.arrive - p.depart) / DAY;
-    assert!((30.0..45.0).contains(&days), "{days} days");
+    assert!((20.0..30.0).contains(&days), "{days} days");
     assert!(
         p.gas_used > 10.0 && p.gas_used <= d.gas,
         "{} kg",
@@ -331,4 +332,73 @@ fn values_that_are_not_numbers_and_unusable_drives_are_error_values() {
         plan_to_point(zero, far, 0.0, &drive(1.0e-12)),
         Err(PlanError::NoArrival)
     );
+}
+
+#[test]
+fn a_ship_leaving_the_earth_for_the_moon_keeps_the_earths_speed() -> Result<(), PlanError> {
+    let depart = (2_461_389.0 - 2_451_545.0) * DAY;
+    let p = plan(Body::Earth, Body::Moon, depart, &Drive::standard())?;
+    // The thrust crosses the Earth-Moon distance (about 3.8e8 m), not the 5e9 m the Earth itself
+    // moves in the two days; 2 sqrt(3.8e8 / 0.05) s is about 2 days.
+    assert!((3.3e8..4.3e8).contains(&p.distance), "{}", p.distance);
+    let days = (p.arrive - p.depart) / DAY;
+    assert!((1.5..2.5).contains(&days), "{days} days");
+    assert!(
+        p.drift.length() > 2.5e4 && p.drift.length() < 3.5e4,
+        "{}",
+        p.drift.length()
+    );
+    // The ship meets the Moon and is with the Earth at the start.
+    let moon = position(Body::Moon, p.arrive).map_err(PlanError::Ephemeris)?;
+    assert!(p.position_at(p.arrive).minus(moon).length() < KM);
+    let earth = position(Body::Earth, depart).map_err(PlanError::Ephemeris)?;
+    assert!(p.position_at(p.depart).minus(earth).length() < KM);
+    // Half way through, the ship is still within a few Moon distances of the Earth's own place.
+    let earth_mid = position(Body::Earth, p.flip).map_err(PlanError::Ephemeris)?;
+    assert!(p.position_at(p.flip).minus(earth_mid).length() < 1.0e9);
+    Ok(())
+}
+
+#[test]
+fn a_target_that_drifts_with_the_ship_is_reached_in_the_closed_form_time() -> Result<(), PlanError>
+{
+    // The ship starts with 3e4 m/s along y; the target keeps that speed and is 1e9 m ahead on x:
+    // in the drifting frame it is a fixed target, so T = 2 sqrt(d / a) = 2e5 s.
+    let v = Vec3d::new(0.0, 3.0e4, 0.0);
+    let from = Vec3d::new(1.0e10, 0.0, 0.0);
+    let target = |t: f64| Some(Vec3d::new(1.1e10, 3.0e4 * t, 0.0));
+    let departure = Departure {
+        point: from,
+        velocity: v,
+        time: 500.0,
+    };
+    let p = plan_from(&departure, |t| target(t - 500.0), &drive(0.1))?;
+    assert!(near(p.arrive - p.depart, 2.0e5, 1.0e-12));
+    assert!(near(p.distance, 1.0e9, 1.0e-12));
+    // Half way: drifted by v T / 2 and 1e9 / 2 along x.
+    let half = p.position_at(p.flip);
+    let expected = Vec3d::new(1.0e10 + 5.0e8, 3.0e4 * 1.0e5, 0.0);
+    assert!(half.minus(expected).length() < 1.0);
+    // The speed figures are relative to the drifting frame.
+    assert!(near(p.peak_speed, 0.1 * 1.0e5, 1.0e-12));
+    Ok(())
+}
+
+#[test]
+fn a_velocity_that_is_not_a_number_is_an_error_value_and_the_range_end_still_plans() {
+    let zero = Vec3d::new(0.0, 0.0, 0.0);
+    let bad = Departure {
+        point: zero,
+        velocity: Vec3d::new(f64::NAN, 0.0, 0.0),
+        time: 0.0,
+    };
+    assert_eq!(
+        plan_from(&bad, |_| Some(Vec3d::new(1.0e9, 0.0, 0.0)), &drive(0.1)),
+        Err(PlanError::NotANumber)
+    );
+    // Two days before the end of the ephemeris the velocity is taken backwards; the Moon run
+    // still fits (the trip is two days and the target needs positions until its end).
+    let near_end = LAST_SECONDS - 10.0 * DAY;
+    assert!(plan(Body::Earth, Body::Moon, near_end, &Drive::standard()).is_ok());
+    assert!(plan(Body::Earth, Body::Moon, LAST_SECONDS, &Drive::standard()).is_err());
 }
