@@ -1,5 +1,6 @@
-//! The command line: `app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--record FILE] [--replay FILE]`.
+//! The command line: `app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--practice] [--record FILE] [--replay FILE]`.
 
+use crate::delivery::{Loss, Verdict as Delivery};
 use crate::eva::Outcome as Flight;
 use crate::replay::Verdict;
 use core::fmt;
@@ -10,7 +11,17 @@ pub use app_sandbox3d::cli::{
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--record FILE] [--replay FILE]  (--null: no window, needs --frames or --replay, and flies the scripted demo; --record: write the flight since the last reset (its key changes and its final state hash) to FILE when the run ends; --replay: play a recorded flight one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --demo, --record or --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
+pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--practice] [--record FILE] [--replay FILE]  (the window plays the deliveries: choose a mission and a thrust, watch the transit, dock; --practice: fly the astronaut alone with the map, no deliveries (the window only: ignored with --null and --demo); --null: no window, needs --frames or --replay, and flies the scripted demo; --record: write the flight since the last reset, or the delivery since its arrival with its mission and thrust (the key changes and the final state hash), to FILE when the run ends; --replay: play a recorded flight one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --demo, --record or --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
+
+/// What the window plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Play {
+    /// The deliveries: choose a mission, transit, docking, verdict.
+    #[default]
+    Deliveries,
+    /// The astronaut alone with the map, no deliveries.
+    Practice,
+}
 
 /// What the command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -23,6 +34,8 @@ pub struct Args {
     pub vulkan: bool,
     /// Fly the scripted demo, not the keyboard.
     pub demo: bool,
+    /// What the window plays.
+    pub play: Play,
     /// Write the flight to this file when the run ends.
     pub record: Option<PathBuf>,
     /// Play the flight recorded in this file and check its final hash.
@@ -96,6 +109,7 @@ impl Args {
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
                 "--demo" => parsed.demo = true,
+                "--practice" => parsed.play = Play::Practice,
                 "--record" => parsed.record = Some(path_value(args.next(), "--record")?),
                 "--replay" => parsed.replay = Some(path_value(args.next(), "--replay")?),
                 _ => return Err(ArgsError::Unknown(flag)),
@@ -131,6 +145,8 @@ pub struct Report {
     pub gas: f32,
     /// What a replay found at its end; `None` when the run was not a replay.
     pub verdict: Option<Verdict>,
+    /// How the delivery ended, when the run played one and it has a verdict.
+    pub delivery: Option<Delivery>,
 }
 
 /// What the program says and the exit code.
@@ -176,6 +192,9 @@ fn finished(report: &Report) -> Outcome {
         "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {:?}, gas left {:.2} kg",
         report.frames, report.state_hash, report.mean_cpu_ms, report.flight, report.gas
     );
+    if let Some(delivery) = report.delivery {
+        message = format!("{}\n{message}", delivery_words(delivery));
+    }
     let mut code = EXIT_OK;
     if let Some(verdict) = report.verdict {
         message = format!("{verdict}\n{message}");
@@ -184,4 +203,14 @@ fn finished(report: &Report) -> Outcome {
         }
     }
     Outcome { code, message }
+}
+
+/// How a delivery ended, in a line.
+fn delivery_words(delivery: Delivery) -> String {
+    match delivery {
+        Delivery::Won { points } => format!("delivered, {points:.0} points"),
+        Delivery::Lost(Loss::Late) => "not delivered: the trip was too late".to_owned(),
+        Delivery::Lost(Loss::Lost) => "not delivered: lost in space".to_owned(),
+        Delivery::Lost(Loss::TimedOut) => "not delivered: the docking took too long".to_owned(),
+    }
 }

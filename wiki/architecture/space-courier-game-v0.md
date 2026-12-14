@@ -272,6 +272,31 @@ flowchart LR
     D -->|5 minutes| Y["Lost: TimedOut"]
 ```
 
+### 5.7 Playing the deliveries (card 9-177, S7b)
+
+The window plays the deliveries by default (`--practice` keeps the astronaut alone with the map). `game::Game` is the state machine, run one frame at a time from what the pilot asked for, so the tests play it with no device; `Session` (source `Delivery`) draws it and `view::update_game` and `game_text` write its words.
+
+- **Choice:** the keys 1 to 3 pick the mission, 4 and 5 a smaller and a bigger thrust (0.02, 0.05, 0.1 or 0.2 m/s^2; the standard 0.05 first), Enter starts. The screen shows the map at the departure date looking at the destination, and the words: the trip in days, the gas it needs of the mission's allowance, the deadline (with LATE when the trip would be past it), the thrust. A trip the planner refuses (too much gas: the Mars run at 0.2, the Jupiter run from 0.1; measured) says so and Enter does nothing. This is a minimal text choice, not the menus the note leaves out of version 0.
+- **Transit:** the map follows the planned path (`Map::on_route`: the clock starts at the departure, a day a second; the ship is where `Plan::position_at` says, in the axes of the scene; the Jupiter run adds Jupiter to the bodies shown). The keys 1 to 5 set the time compression, Tab looks at the next body (the destination first), R goes back to the choice. The straight drift of section 5.5 shows: on the Jupiter run the Earth drifts away from the ship's path. At the arrival the docking starts, or the delivery is over as late.
+- **Docking and verdict:** the docking is the astronaut flight (keys as in the practice, H the hold), `Delivery::dock_step` once per physics step; the verdict screen says DELIVERED with the points, TOO LATE with the trip and the limit, LOST IN SPACE, or TIMED OUT. R goes back to the choice from every stage and keeps the mission and the thrust.
+- **File:** `--record FILE` writes a delivery as `duck-courier-delivery 1`, `mission N`, `thrust N` and then the replay of the docking since the arrival (a late trip has no steps and hash zero); the practice still writes a bare replay, and `--replay FILE` reads either and says how a delivery ended (`delivered, 913 points`, `not delivered: ...`) besides the replay check (exit 1 on a different hash). A run left with R is still written when the program ends (the last finished one). The file holds numbers of the choice tables, not the values, and is checked like a replay (limits, canonical numbers, a mission and a thrust that exist, nothing left over).
+- **Tests:** `tests/game.rs` (26 headless tests: the choice and its limits, the refused trip, the clock and the ship on the plan, the keys of the transit, every mission arriving, a late trip, the docking against the bare delivery, a frame's steps, loss and timeout, R, nothing recorded before the docking, a win of three missions through the file text, a hold switched in the docking, late, lost and timed-out playbacks, a playback the pilot cannot change, a recording longer than its delivery, a refused trip in a file, the exact words of the choice, the transit and the late verdict, the file format and its refusals); `tests/game_session.rs` (the words of every stage and verdict are in the font and not cut, the overlay draws exactly the characters of the words, no heap allocation in a frame of the choice, the transit and the docking, a delivery played by key events written and played back through the command line, `--practice`, Enter).
+- **Not done:** not played in a window (the Null device draws every stage, nobody has looked at it by eye in this card), the Over screen shows no picture of its own for a late trip (the map stays), and the picture of the choice is the map of the departure only.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Choose
+    Choose --> Choose: 1-3 mission, 4-5 thrust
+    Choose --> Transit: Enter (trip planned)
+    Transit --> Docking: arrival in time
+    Transit --> Over: arrival past the deadline
+    Docking --> Over: delivered, lost, 5 minutes
+    Choose --> Choose: R
+    Transit --> Choose: R
+    Docking --> Choose: R
+    Over --> Choose: R
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -284,7 +309,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S4 | (split in three, all built: S4a headless core, card 9-166; S4b window, render, camera, HUD, card 9-167; S4c keyboard controls, reset, card 9-168) Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
-| S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window) | each delivery has a recorded win and loss that a test plays back | 1 |
+| S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window, section 5.7) | each delivery has a recorded win and loss that a test plays back | 1 |
 | S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.

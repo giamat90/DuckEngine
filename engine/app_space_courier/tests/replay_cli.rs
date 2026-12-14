@@ -73,6 +73,7 @@ fn report(verdict: Option<Verdict>) -> Report {
         flight: Outcome::Flying,
         gas: 5.0,
         verdict,
+        delivery: None,
     }
 }
 

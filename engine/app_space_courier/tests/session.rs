@@ -311,6 +311,7 @@ fn execute_turns_a_report_into_a_message_and_a_bad_line_into_a_usage_error() {
             flight: Outcome::Flying,
             gas: 11.0,
             verdict: None,
+            delivery: None,
         })
     });
     assert_eq!(done.code, EXIT_OK);

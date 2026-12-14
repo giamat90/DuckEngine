@@ -2,8 +2,11 @@
 //! Vulkan. Everything that decides what happens is in [`crate::session`]; this file only owns the
 //! window, the clock and the device.
 
-use crate::cli::{Args, Report, RunError};
-use crate::replay::{MAX_FILE_BYTES, ParseError, Replay};
+use crate::cli::{Args, Play, Report, RunError};
+use crate::eva::Outcome;
+use crate::game::Game;
+use crate::recording::Recording;
+use crate::replay::{MAX_FILE_BYTES, ParseError};
 use crate::session::{Session, Source};
 use adapter_render_gl::GlDevice;
 use adapter_render_vk::VulkanDevice;
@@ -64,8 +67,10 @@ impl Timing {
 pub struct Job {
     /// Fly the scripted demo, not the keyboard.
     pub demo: bool,
-    /// Play this replay instead of taking keys from anywhere else.
-    pub replay: Option<Replay>,
+    /// What the window plays.
+    pub play: Play,
+    /// Play this recording instead of taking keys from anywhere else.
+    pub replay: Option<Recording>,
     /// Write the flight here when the run ends.
     pub record: Option<PathBuf>,
 }
@@ -74,15 +79,23 @@ impl Job {
     fn source(&self) -> Source {
         if self.demo {
             Source::Demo
-        } else {
+        } else if self.play == Play::Practice || matches!(self.replay, Some(Recording::Flight(_))) {
             Source::Player
+        } else {
+            Source::Delivery
         }
     }
 
     /// Starts the replay of this job, when there is one, on `session`.
     fn start(&self, mut session: Session) -> Result<Session, RunError> {
-        if let Some(replay) = &self.replay {
-            session.start_replay(replay.clone()).map_err(failed)?;
+        match &self.replay {
+            Some(Recording::Flight(replay)) => {
+                session.start_replay(replay.clone()).map_err(failed)?;
+            }
+            Some(Recording::Delivery(delivery)) => {
+                session.start_delivery_replay(delivery).map_err(failed)?;
+            }
+            None => {}
         }
         Ok(session)
     }
@@ -108,9 +121,9 @@ fn read_text(path: &Path) -> Result<String, RunError> {
     String::from_utf8(bytes).map_err(|e| named("not text:", &e))
 }
 
-/// The replay in the file at `path`.
-fn read_replay(path: &Path) -> Result<Replay, RunError> {
-    Replay::parse(&read_text(path)?)
+/// The recording in the file at `path`.
+fn read_replay(path: &Path) -> Result<Recording, RunError> {
+    Recording::parse(&read_text(path)?)
         .map_err(|e| RunError::Failed(format!("{}: {e}", path.display())))
 }
 
@@ -118,6 +131,7 @@ fn read_replay(path: &Path) -> Result<Replay, RunError> {
 fn job_of(args: &Args) -> Result<Job, RunError> {
     Ok(Job {
         demo: args.demo,
+        play: args.play,
         replay: args.replay.as_deref().map(read_replay).transpose()?,
         record: args.record.clone(),
     })
@@ -128,22 +142,34 @@ fn write_record(job: &Job, session: &Session) -> Result<(), RunError> {
     let Some(path) = &job.record else {
         return Ok(());
     };
-    let replay = session
-        .recorded()
-        .ok_or_else(|| RunError::Failed("the flight is too long to record".to_owned()))?;
-    std::fs::write(path, replay.to_text())
+    let recording = session.recording().ok_or_else(|| {
+        RunError::Failed("nothing to record yet, or the flight is too long to record".to_owned())
+    })?;
+    std::fs::write(path, recording.to_text())
         .map_err(|e| RunError::Failed(format!("cannot write {}: {e}", path.display())))
 }
 
 /// The report of a run that ended.
 fn report(frames: u32, session: &Session, timing: &Timing) -> Report {
+    // The flight is the practice's, or the docking of the game (before it starts: no flight yet).
+    let docking = session.game().and_then(|game| game.delivery()?.eva());
+    let eva = docking.unwrap_or_else(|| session.eva());
+    // A game with no docking flight yet (or a late trip) has no flight to report.
+    let no_flight = session.game().is_some() && docking.is_none();
     Report {
         frames,
-        state_hash: session.eva().state_hash(),
+        state_hash: session
+            .game()
+            .map_or_else(|| eva.state_hash(), Game::state_hash),
         mean_cpu_ms: timing.mean_ms(),
-        flight: session.eva().outcome(),
-        gas: session.eva().gas(),
+        flight: if no_flight {
+            Outcome::Flying
+        } else {
+            eva.outcome()
+        },
+        gas: if no_flight { 0.0 } else { eva.gas() },
         verdict: session.verdict(),
+        delivery: session.game().and_then(Game::verdict),
     }
 }
 
@@ -280,6 +306,9 @@ pub fn run(args: &Args) -> Result<Report, RunError> {
         ));
     }
     // With no window nobody holds a key: the run flies the demo, unless a replay decides.
-    let job = Job { demo: true, ..job };
+    let job = Job {
+        demo: job.replay.is_none(),
+        ..job
+    };
     run_null_job(args.frames, &job)
 }

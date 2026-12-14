@@ -163,7 +163,7 @@ impl Body {
 }
 
 /// The scene axes (y up) of a point given in the ecliptic axes (z north).
-fn to_scene(ecliptic: Vec3d) -> Vec3d {
+pub(crate) fn to_scene(ecliptic: Vec3d) -> Vec3d {
     Vec3d::new(ecliptic.x, ecliptic.z, -ecliptic.y)
 }
 
