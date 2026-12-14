@@ -232,6 +232,26 @@ flowchart LR
     B --> M["map, stand-ins"]
 ```
 
+### 5.5 Planner (card 9-32, S3)
+
+`planner::plan(from, to, depart, drive)` computes a trip of the fictional efficient drive (choice C1): the ship accelerates in a straight line, flips at half the time and brakes to rest at the target. Sun gravity, the starting speed and the size of the bodies are ignored. With acceleration `a` and trip time `T` the ship covers `d = a T^2 / 4`; the target moves, so `d` is the distance from the start to the target **at the arrival time**, and the planner solves `a T^2 / 4 = |target(depart + T) - start|` by doubling from one day and bisection. The result (`Plan`) holds departure, flip, arrival, start, stop point (the target where it will be), distance, peak speed and gas, and answers `position_at(t)` and `speed_at(t)`.
+
+- **Drive (value picked in this card):** 0.05 m/s^2 (about 5 milli-g: Earth to Mars takes about 37 days from the 2020 test date (about 24 at the closest approach), the note's range 0.01 to 0.1 gives 54 to 17 days at the closest approach), exhaust speed 1000 km/s (fictional), wet mass 150 kg, 30 kg of gas. Gas follows the rocket equation, `m (1 - exp(-a T / v_exhaust))`; Earth to Mars near opposition needs about 22 kg at that date (about 15 at the closest approach), so the farthest trips are refused for gas.
+- **Error values:** a drive value that is not a finite number above zero (`BadDrive`), a departure that is not finite (`NotANumber`), the same body twice (`SameBody`), a time outside 1800 to 2050 (`Ephemeris`), no arrival within ten years or the target's positions run out (`NoArrival`), too little gas (`InsufficientGas`). The same request gives the same bits.
+- **Tests:** closed forms for a fixed target (`T = 2 sqrt(d / a)`), for a target moving away (the quadratic), for the path (distance at a quarter, at the flip, at the end), for the gas; Earth to Mars near the opposition of 2020 ends within the stated 1 km of Mars at the arrival time (stated before measuring), and aiming at where Mars was at departure would miss by more than 10^9 m.
+
+```mermaid
+flowchart LR
+    R["plan(from, to, depart, drive)"] --> V{"drive and time sound? bodies differ?"}
+    V -->|no| E["PlanError"]
+    V -->|yes| B["double T from 1 day until a T^2/4 passes the target distance"]
+    B -->|none in 10 years| E
+    B --> S["bisect T"]
+    S --> G{"gas enough?"}
+    G -->|no| E
+    G -->|yes| P["Plan: depart, flip, arrive, stop point, gas"]
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -240,7 +260,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 |---|---|---|---|
 | S1 | Feasibility of the EVA flight (section 4, card 9-164) | the table is filled (done, section 4.1) and the owner has said go or no-go | 1 |
 | S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (built, card 9-31, section 5.4) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
-| S3 | Planner: accelerate, flip, brake, with travel time and gas (card 9-32); needs the owner's choice C1 | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
+| S3 | Planner: accelerate, flip, brake, with travel time and gas (built, card 9-32, section 5.5; choice C1 given) | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
 | S4 | (split in three, all built: S4a headless core, card 9-166; S4b window, render, camera, HUD, card 9-167; S4c keyboard controls, reset, card 9-168) Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |

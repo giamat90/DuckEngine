@@ -19,6 +19,7 @@ pub mod font;
 pub mod hold;
 pub mod hud;
 pub mod map;
+pub mod planner;
 pub mod replay;
 pub mod session;
 pub mod thrusters;
