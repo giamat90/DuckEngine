@@ -9,6 +9,7 @@ use crate::eva::{DOCK_CENTRE, Eva, GOAL, Outcome};
 use crate::game::{Game, Stage};
 use crate::game_text;
 use crate::hud::{Glyphs, Hud, Line};
+use crate::imagery;
 use crate::map::Map;
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
@@ -125,12 +126,17 @@ fn beacon_side(n: u8) -> f32 {
     }
 }
 
+/// The colour that leaves a map as it is.
+const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
 /// Metres in a million kilometres.
 const MILLION_KM: f64 = 1.0e9;
 
 /// The scene and the overlay of the flight.
 pub struct View {
     texture: TextureId,
+    /// The map of each body that has one, set once at start.
+    maps: Vec<(Body, TextureId)>,
     scene: MeshScene,
     hud: Hud,
 }
@@ -150,9 +156,17 @@ impl View {
         .map_err(|e| Error::Render(format!("{e:?}")))?;
         Ok(Self {
             texture,
+            maps: Vec::new(),
             scene,
             hud: Hud::new(size)?,
         })
+    }
+
+    /// Tells the view which texture is the map of which body; a body not named is drawn in its
+    /// plain colour.
+    pub fn set_maps(&mut self, maps: &[(Body, TextureId)]) {
+        self.maps.clear();
+        self.maps.extend_from_slice(maps);
     }
 
     /// Tells the overlay where its glyphs are.
@@ -194,6 +208,22 @@ impl View {
             texture: self.texture,
         };
         // The capacity is the most the scene ever holds; a full scene would only drop a beacon.
+        let _ = self.scene.push(instance);
+    }
+
+    /// A body's stand-in with its map.
+    fn put_mapped(&mut self, body: Body, drawn: StandIn, texture: TextureId, seconds: f64) {
+        let transform = Transform3D {
+            position: drawn.position,
+            rotation: imagery::orientation(body, seconds),
+            scale: Vec3::splat(drawn.radius),
+        };
+        let instance = MeshInstance {
+            mesh: MeshRef(SPHERE),
+            model: transform.to_mat4(),
+            material: Material { colour: WHITE },
+            texture,
+        };
         let _ = self.scene.push(instance);
     }
 
@@ -254,7 +284,7 @@ impl View {
             .bodies()
             .filter_map(|body| stand_in(eye, body, t).map(|s| (body, s)));
         for (body, stand) in drawn {
-            self.add_body(body, stand);
+            self.add_body(body, stand, t);
         }
         // The light travels from the Sun to the ship.
         let mut light = sun();
@@ -267,15 +297,22 @@ impl View {
         self.scene.set_camera(map.camera(aspect));
     }
 
-    /// A body as its stand-in, and a marker of fixed angular size on the line to it.
-    fn add_body(&mut self, body: Body, drawn: StandIn) {
+    /// A body as its stand-in, and a marker of fixed angular size on the line to it. A body that
+    /// has a map is drawn with it, turned the way the body is at `seconds`, in white so the map
+    /// keeps its own colours.
+    fn add_body(&mut self, body: Body, drawn: StandIn, seconds: f64) {
+        // Only the Sun glows, and the Sun has no map.
         let glow = if body == Body::Sun { GLOW } else { 1.0 };
-        self.put(
-            SPHERE,
-            drawn.position,
-            Vec3::splat(drawn.radius),
-            brighter(body.colour(), glow),
-        );
+        let map = self.maps.iter().find(|(b, _)| *b == body).map(|m| m.1);
+        match map {
+            Some(texture) => self.put_mapped(body, drawn, texture, seconds),
+            None => self.put(
+                SPHERE,
+                drawn.position,
+                Vec3::splat(drawn.radius),
+                brighter(body.colour(), glow),
+            ),
+        }
         let marker = drawn.position.length() * MARKER_SINE;
         if drawn.radius < marker {
             self.put(

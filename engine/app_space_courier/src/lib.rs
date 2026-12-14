@@ -21,6 +21,7 @@ pub mod game;
 pub mod game_text;
 pub mod hold;
 pub mod hud;
+pub mod imagery;
 pub mod map;
 pub mod planner;
 pub mod recording;
