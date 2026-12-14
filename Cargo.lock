@@ -163,6 +163,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "app_space_courier"
+version = "0.1.0"
+dependencies = [
+ "base",
+ "physics",
+]
+
+[[package]]
 name = "app_sprite_sample"
 version = "0.1.0"
 dependencies = [
