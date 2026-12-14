@@ -251,6 +251,12 @@ impl Eva {
         self.target = None;
     }
 
+    /// Whether the automatic attitude hold is on.
+    #[must_use]
+    pub fn hold(&self) -> bool {
+        self.hold
+    }
+
     /// The command of the last step, in body axes (what the thrusters really gave).
     #[must_use]
     pub fn last_command(&self) -> Command {

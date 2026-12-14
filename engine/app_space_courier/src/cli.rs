@@ -1,4 +1,4 @@
-//! The command line: `app_space_courier [--frames N] [--null] [--vulkan]`.
+//! The command line: `app_space_courier [--frames N] [--null] [--vulkan] [--demo]`.
 
 use crate::eva::Outcome as Flight;
 use core::fmt;
@@ -8,7 +8,7 @@ pub use app_sandbox3d::cli::{
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan]  (--null: no window, needs --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; the astronaut flies a scripted demo until the keyboard controls come)";
+pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo]  (--null: no window, needs --frames, and always flies the scripted demo; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
 
 /// What the command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -19,6 +19,8 @@ pub struct Args {
     pub null: bool,
     /// Draw with Vulkan instead of OpenGL.
     pub vulkan: bool,
+    /// Fly the scripted demo, not the keyboard.
+    pub demo: bool,
 }
 
 /// Why the command line was refused.
@@ -75,6 +77,7 @@ impl Args {
                 "--frames" => parsed.frames = Some(frames_value(args.next())?),
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
+                "--demo" => parsed.demo = true,
                 _ => return Err(ArgsError::Unknown(flag)),
             }
         }
