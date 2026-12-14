@@ -329,7 +329,26 @@ flowchart LR
     C --> P[PPM, not kept]
     P --> A[tools_assetc: sRGB dtex]
     A --> O[assets-cache/maps/moon.dtex and CREDITS-moon.txt]
-    O -.next card 9-181.-> GAME[the game loads it, or keeps the grid]
+    O -.card 9-181, section 5.10.-> GAME[the game loads it, or keeps the grid]
+```
+
+### 5.10 The window loads the real maps (card 9-181, S8d)
+
+The window reads `<folder>/earth.dtex`, `moon.dtex` and `mars.dtex` (default folder `assets-cache/maps`, relative to where the game is run; `--maps DIR` names another) and uses each good file in place of that body's test picture (section 5.8). The Null-device runs and the tests never read the files, so the state hash cannot depend on them. A body with no file keeps its test picture without a word; a file that is there and cannot be used is named on standard error with the reason, and the test picture stays; `--maps` naming something that is not a folder is also said.
+
+A file is untrusted data. It is opened once and at most 64 MiB are read (a 4096 by 2048 dtex with its mip levels is 45 MB; a square 4096 by 4096 one is about 85 MB and is refused, on purpose); it must be a valid `dtex` (magic, version, format, mip count, lengths, no trailing data) and at most 4096 texels on a side. Only its first level is used, turned for the stock sphere as in 5.8 (the device makes its own mip levels); the sRGB flag of the file is ignored, as for the test picture, until the sRGB lighting card (9-25). The texture that is replaced is given back to the device. Peak memory at start is about four times the file (read, copy, turned copy, mip chain). The Moon hash was pinned in `tools/imagery/sources.json` after a person had looked at the downloaded file (4096 by 2048, 24-bit RGB, 13095388 bytes).
+
+```mermaid
+flowchart TD
+    W[window starts] --> S[session: test pictures on Earth, Moon, Mars]
+    S --> L{for each body: file in the maps folder?}
+    L -- no --> K[keep the test picture, silent]
+    L -- yes --> R[open once, read at most 64 MiB]
+    R --> V{valid dtex, at most 4096 a side?}
+    V -- no --> E[say why on stderr, keep the test picture]
+    V -- yes --> U[turn for the sphere, upload, mip levels]
+    U --> X[replace the map of the body, free the old texture]
+    N[Null device and tests] -. never read files .-> S
 ```
 
 ## 6. Proposed cards
@@ -345,7 +364,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window, section 5.7) | each delivery has a recorded win and loss that a test plays back | 1 |
-| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8; S8c, card 9-180, built: the imagery script for the Moon, section 5.9 | the Moon and Mars show their map the right way round on both backends | 2 |
+| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8; S8c, card 9-180, built: the imagery script for the Moon, section 5.9; S8d, card 9-181, built: the window loads the real maps, section 5.10 | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.
 

@@ -169,6 +169,21 @@ impl View {
         self.maps.extend_from_slice(maps);
     }
 
+    /// The texture that is the map of `body`, if it has one.
+    #[must_use]
+    pub fn map_texture(&self, body: Body) -> Option<TextureId> {
+        self.maps.iter().find(|m| m.0 == body).map(|m| m.1)
+    }
+
+    /// Makes `texture` the map of `body`; returns the one it replaces, for the caller to give back.
+    pub fn replace_map(&mut self, body: Body, texture: TextureId) -> Option<TextureId> {
+        if let Some(entry) = self.maps.iter_mut().find(|m| m.0 == body) {
+            return Some(std::mem::replace(&mut entry.1, texture));
+        }
+        self.maps.push((body, texture));
+        None
+    }
+
     /// Tells the overlay where its glyphs are.
     pub fn set_glyphs(&mut self, glyphs: Glyphs) {
         self.hud.set_glyphs(glyphs);
@@ -303,7 +318,7 @@ impl View {
     fn add_body(&mut self, body: Body, drawn: StandIn, seconds: f64) {
         // Only the Sun glows, and the Sun has no map.
         let glow = if body == Body::Sun { GLOW } else { 1.0 };
-        let map = self.maps.iter().find(|(b, _)| *b == body).map(|m| m.1);
+        let map = self.map_texture(body);
         match map {
             Some(texture) => self.put_mapped(body, drawn, texture, seconds),
             None => self.put(
