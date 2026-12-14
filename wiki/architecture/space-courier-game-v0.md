@@ -123,7 +123,7 @@ stateDiagram-v2
 - A new crate `engine/app_space_courier` (Layer L4, like `app_demolition`), with a library for the logic (the game, the planner, the ephemeris) and a thin binary. Naming and folders as in the demolition crate: `game.rs`, `session.rs`, `cli.rs`, `app.rs`, tests under `tests/`. S4a (card 9-166) built the headless core as the library `eva.rs` (flight, dock, outcome, hash), `thrusters.rs` (keys, pulse command, gas tank) and `hold.rs` (attitude hold law); S4b (card 9-167) added `view.rs` (the lit scene, the third-person camera, the text), `session.rs`, `app.rs`, `cli.rs`, `controls.rs` (only the request to leave so far), `demo.rs` (a scripted demo flight) and `font.rs` and `hud.rs` copied from `app_demolition` (choice C6a); S4c (card 9-168) made `controls.rs` the flight keys (section 5.1) and `session.rs` takes its keys from the player or from the demo (`--demo`).
 - The `f64` types (a date, a vector of three `f64`, a conversion to camera-relative `f32`) live in this crate in version 0 and move to `base` only when a second user needs them and the owner agrees (public API, Class 2).
 - The astronaut uses `physics::d3` directly, as the demolition game does. The thruster model is a function from key state to forces and torques, tested alone.
-- The record and replay follow the demolition pattern (a text file of key states per step, the final state hash checked, exit code 1 when it differs).
+- The record and replay follow the demolition pattern (a text file, the final state hash checked, exit code 1 when it differs); S5 (card 9-169) built them as `replay.rs` (section 5.2).
 - Text, HUD and sound: copy from `app_demolition` first, or extract the shared parts as card 9-18 proposes (a choice for the owner, C6).
 
 ### 5.1 Keys (card 9-168)
@@ -166,6 +166,32 @@ sequenceDiagram
     E->>T: delivered or failed (score)
 ```
 
+
+### 5.2 Record and replay (card 9-169)
+
+`--record FILE` writes the flight since its last reset when the run ends; `--replay FILE` plays it back one physics step per frame (no clock, no keyboard) and exits with code 1 when the steps or the final state hash differ. A replay holds no body states, only what the pilot did, because the engine is deterministic.
+
+```text
+duck-courier-replay 1
+steps 2400
+keys 0 1 0 0 0 0 0
+hold 10
+hash 019b8184608a206d
+```
+
+`keys` is followed by the step and then push x y z, turn x y z (the keys held from that step on); `hold` by the step before which the attitude hold was switched; `hash` is the state hash after the last step. (No comments are allowed in a file.)
+
+The text is read from disk, so the parser trusts nothing: at most 65 536 bytes, 1 000 000 steps and 2048 events, canonical numbers, keys only -1, 0 or 1, events in order and not after the last step, the error kinds are named in `ParseError`. A reset clears what was recorded, the keys held across it start the new flight at step 0. A flight with more events or steps than the limits makes no replay: `--record` says so only when the run ends (open point). `--record` overwrites an existing file. A replay that is quit half way ends as "replay differs" with exit code 1, because it did not reach the recorded step.
+
+```mermaid
+flowchart LR
+    S["Session::step_with / toggle_hold"] --> R["Recorder: key changes and hold switches by step"]
+    R -->|"--record FILE"| F["replay text + final state hash"]
+    F -->|"--replay FILE"| P["Player::advance: events due, keys of the step"]
+    P --> S2["Session::replay_frame: one step per frame"]
+    S2 --> V["Verdict: steps and hash agree, or exit code 1"]
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -176,7 +202,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (card 9-31) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
 | S3 | Planner: accelerate, flip, brake, with travel time and gas (card 9-32); needs the owner's choice C1 | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
 | S4 | (split in three, all built: S4a headless core, card 9-166; S4b window, render, camera, HUD, card 9-167; S4c keyboard controls, reset, card 9-168) Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
-| S5 | Record and replay of a flight | a replay ends with the same hash as the flight | 2 |
+| S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each | each delivery has a recorded win and loss that a test plays back | 1 |
 | S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |

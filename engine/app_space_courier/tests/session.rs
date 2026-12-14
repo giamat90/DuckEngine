@@ -268,8 +268,7 @@ fn the_command_line_is_read_and_refused() {
         Ok(Args {
             frames: Some(5),
             null: true,
-            vulkan: false,
-            demo: false
+            ..Args::default()
         })
     );
     assert_eq!(
@@ -311,6 +310,7 @@ fn execute_turns_a_report_into_a_message_and_a_bad_line_into_a_usage_error() {
             mean_cpu_ms: 1.5,
             flight: Outcome::Flying,
             gas: 11.0,
+            verdict: None,
         })
     });
     assert_eq!(done.code, EXIT_OK);

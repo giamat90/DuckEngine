@@ -15,6 +15,7 @@ pub mod eva;
 pub mod font;
 pub mod hold;
 pub mod hud;
+pub mod replay;
 pub mod session;
 pub mod thrusters;
 pub mod view;

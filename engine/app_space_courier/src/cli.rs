@@ -1,14 +1,16 @@
-//! The command line: `app_space_courier [--frames N] [--null] [--vulkan] [--demo]`.
+//! The command line: `app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--record FILE] [--replay FILE]`.
 
 use crate::eva::Outcome as Flight;
+use crate::replay::Verdict;
 use core::fmt;
+use std::path::PathBuf;
 
 pub use app_sandbox3d::cli::{
     EXIT_FAILED, EXIT_NO_DEVICE, EXIT_OK, EXIT_USAGE, MAX_FRAMES, RunError,
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo]  (--null: no window, needs --frames, and always flies the scripted demo; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
+pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--record FILE] [--replay FILE]  (--null: no window, needs --frames or --replay, and flies the scripted demo; --record: write the flight since the last reset (its key changes and its final state hash) to FILE when the run ends; --replay: play a recorded flight one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --demo, --record or --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
 
 /// What the command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -21,6 +23,10 @@ pub struct Args {
     pub vulkan: bool,
     /// Fly the scripted demo, not the keyboard.
     pub demo: bool,
+    /// Write the flight to this file when the run ends.
+    pub record: Option<PathBuf>,
+    /// Play the flight recorded in this file and check its final hash.
+    pub replay: Option<PathBuf>,
 }
 
 /// Why the command line was refused.
@@ -36,6 +42,10 @@ pub enum ArgsError {
     NullNeedsFrames,
     /// `--vulkan` together with `--null`.
     VulkanWithNull,
+    /// `--record` or `--replay` without a file name.
+    MissingPath(&'static str),
+    /// `--replay` with `--demo`, `--record` or `--frames`.
+    ReplayAlone,
 }
 
 impl fmt::Display for ArgsError {
@@ -47,13 +57,21 @@ impl fmt::Display for ArgsError {
                 f,
                 "`--frames {value}`: a whole number from 1 to {MAX_FRAMES}"
             ),
-            Self::NullNeedsFrames => f.write_str("`--null` needs `--frames N`"),
+            Self::NullNeedsFrames => f.write_str("`--null` needs `--frames N` or `--replay FILE`"),
             Self::VulkanWithNull => f.write_str("`--vulkan` cannot be combined with `--null`"),
+            Self::MissingPath(flag) => write!(f, "`{flag}` needs a file name"),
+            Self::ReplayAlone => {
+                f.write_str("`--replay` cannot be combined with `--demo`, `--record` or `--frames`")
+            }
         }
     }
 }
 
 impl std::error::Error for ArgsError {}
+
+fn path_value(value: Option<String>, flag: &'static str) -> Result<PathBuf, ArgsError> {
+    value.map(PathBuf::from).ok_or(ArgsError::MissingPath(flag))
+}
 
 fn frames_value(value: Option<String>) -> Result<u32, ArgsError> {
     let value = value.ok_or(ArgsError::MissingValue)?;
@@ -78,10 +96,17 @@ impl Args {
                 "--null" => parsed.null = true,
                 "--vulkan" => parsed.vulkan = true,
                 "--demo" => parsed.demo = true,
+                "--record" => parsed.record = Some(path_value(args.next(), "--record")?),
+                "--replay" => parsed.replay = Some(path_value(args.next(), "--replay")?),
                 _ => return Err(ArgsError::Unknown(flag)),
             }
         }
-        if parsed.null && parsed.frames.is_none() {
+        if parsed.replay.is_some()
+            && (parsed.demo || parsed.record.is_some() || parsed.frames.is_some())
+        {
+            return Err(ArgsError::ReplayAlone);
+        }
+        if parsed.null && parsed.frames.is_none() && parsed.replay.is_none() {
             return Err(ArgsError::NullNeedsFrames);
         }
         if parsed.null && parsed.vulkan {
@@ -104,6 +129,8 @@ pub struct Report {
     pub flight: Flight,
     /// Gas left (kg).
     pub gas: f32,
+    /// What a replay found at its end; `None` when the run was not a replay.
+    pub verdict: Option<Verdict>,
 }
 
 /// What the program says and the exit code.
@@ -132,13 +159,7 @@ where
         }
     };
     match run(&args) {
-        Ok(report) => Outcome {
-            code: EXIT_OK,
-            message: format!(
-                "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {:?}, gas left {:.2} kg",
-                report.frames, report.state_hash, report.mean_cpu_ms, report.flight, report.gas
-            ),
-        },
+        Ok(report) => finished(&report),
         Err(error) => Outcome {
             code: match error {
                 RunError::NoDevice(_) => EXIT_NO_DEVICE,
@@ -147,4 +168,20 @@ where
             message: error.to_string(),
         },
     }
+}
+
+/// The outcome of a run that ended: a replay that ended on another hash is a failure.
+fn finished(report: &Report) -> Outcome {
+    let mut message = format!(
+        "drew {} frames, state hash {:016x}, mean CPU frame {:.2} ms, {:?}, gas left {:.2} kg",
+        report.frames, report.state_hash, report.mean_cpu_ms, report.flight, report.gas
+    );
+    let mut code = EXIT_OK;
+    if let Some(verdict) = report.verdict {
+        message = format!("{verdict}\n{message}");
+        if !verdict.agrees() {
+            code = EXIT_FAILED;
+        }
+    }
+    Outcome { code, message }
 }
