@@ -38,7 +38,7 @@ fn a_hud_without_glyphs_shows_nothing_and_with_them_draws_two_instances_a_charac
 #[test]
 fn characters_past_the_limits_and_outside_the_font_are_left_out() -> Result<(), Error> {
     let mut hud = hud((800, 450))?;
-    hud.show(&["A", "B", "C", "D", "E"]);
+    hud.show(&["A", "B", "C", "D", "E", "F", "G", "H"]);
     assert_eq!(hud.scene().instances().len(), 2 * LINES);
     hud.show(&["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]);
     assert_eq!(hud.scene().instances().len(), 2 * LINE_CHARS);

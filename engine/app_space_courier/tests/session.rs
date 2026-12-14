@@ -12,7 +12,7 @@ use app_space_courier::controls::Controls;
 use app_space_courier::demo;
 use app_space_courier::eva::{Eva, GOAL, Outcome, Start};
 use app_space_courier::hud::Glyphs;
-use app_space_courier::session::{START_GAS, Session};
+use app_space_courier::session::{START_GAS, Session, Source};
 use app_space_courier::view::{SCENE_OBJECTS, View, follow};
 use assets::dshd::Program;
 use base::alloc::{CountingAllocator, count_allocations};
@@ -33,6 +33,8 @@ static ALLOCATOR: CountingAllocator<System> = CountingAllocator::new(System);
 const VIEW: (u32, u32) = (800, 450);
 /// The demo: 10 s of push, 18.5 s of coast, 10 s of brake, and a little more.
 const DEMO_FRAMES: u32 = 2400;
+/// The characters of the three lines of key hints (spaces left out).
+const KEY_HINTS: usize = 14 + 12 + 11;
 
 fn ok<T, E: Debug>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|e| format!("{e:?}"))
@@ -49,7 +51,12 @@ fn session(device: &mut NullDevice) -> Result<Session, String> {
         height: VIEW.1,
     }))?;
     let program = ok(Program::parse(LIT_GLSL))?;
-    ok(Session::new(device, &program, (surface, VIEW)))
+    ok(Session::new(
+        device,
+        &program,
+        (surface, VIEW),
+        Source::Demo,
+    ))
 }
 
 /// The demo run on the Null device, made once for the tests that read its report (2400 frames
@@ -120,8 +127,8 @@ fn a_frame_draws_the_astronaut_the_dock_the_marker_and_the_beacons_and_the_text(
     assert_eq!(scene.instances().len(), 3 + 1 + 4 + 12);
     assert!(scene.instances().len() <= SCENE_OBJECTS);
     let overlay = session.view().overlay().ok_or("no overlay")?;
-    // "GAS 12.0", "SPEED 0.00", "GOAL 19.0": each character and its shadow, spaces left out.
-    assert_eq!(overlay.instances().len(), 2 * (7 + 9 + 8));
+    // "GAS 12.0 HOLD", "SPEED 0.00", "GOAL 19.0": each character and its shadow, spaces left out.
+    assert_eq!(overlay.instances().len(), 2 * (11 + 9 + 8 + KEY_HINTS));
     Ok(())
 }
 
@@ -131,13 +138,13 @@ fn the_text_says_how_the_flight_ended() -> Result<(), String> {
     let mut flying = bare_flight(1)?;
     view.update(&flying);
     let first = view.overlay().ok_or("no overlay")?.instances().len();
-    assert_eq!(first, 2 * (7 + 9 + 8));
+    assert_eq!(first, 2 * (11 + 9 + 8 + KEY_HINTS));
     flying = bare_flight(DEMO_FRAMES)?;
     assert_eq!(flying.outcome(), Outcome::Delivered);
     view.update(&flying);
-    // "GAS 9.1", "SPEED 0.00", "DELIVERED".
+    // "GAS 9.1 HOLD", "SPEED 0.00", "DELIVERED".
     let last = view.overlay().ok_or("no overlay")?.instances().len();
-    assert_eq!(last, 2 * (6 + 9 + 9));
+    assert_eq!(last, 2 * (10 + 9 + 9 + KEY_HINTS));
     Ok(())
 }
 
@@ -261,7 +268,8 @@ fn the_command_line_is_read_and_refused() {
         Ok(Args {
             frames: Some(5),
             null: true,
-            vulkan: false
+            vulkan: false,
+            demo: false
         })
     );
     assert_eq!(
@@ -279,6 +287,13 @@ fn the_command_line_is_read_and_refused() {
     assert_eq!(
         Args::parse(words(&["--frames", "0"])),
         Err(ArgsError::BadValue("0".to_owned()))
+    );
+    assert_eq!(
+        Args::parse(words(&["--demo"])),
+        Ok(Args {
+            demo: true,
+            ..Args::default()
+        })
     );
     assert_eq!(
         Args::parse(words(&["--fly"])),

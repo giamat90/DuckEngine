@@ -17,7 +17,7 @@ use render::lit::{DirectionalLight, Material};
 use render::mesh_scene::{MeshInstance, MeshRef, MeshScene};
 
 /// Lines of text the HUD holds.
-pub const LINES: usize = 3;
+pub const LINES: usize = 6;
 /// Characters of a line at most.
 pub const LINE_CHARS: usize = 20;
 /// Instances the overlay holds: a character and its shadow.

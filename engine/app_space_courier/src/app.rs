@@ -3,7 +3,7 @@
 //! window, the clock and the device.
 
 use crate::cli::{Args, Report, RunError};
-use crate::session::Session;
+use crate::session::{Session, Source};
 use adapter_render_gl::GlDevice;
 use adapter_render_vk::VulkanDevice;
 use app_sandbox3d::app::{SizePlan, plan_size, ticks_between};
@@ -80,8 +80,13 @@ pub fn run_null(frames: u32) -> Result<Report, RunError> {
         })
         .map_err(failed)?;
     let program = Program::parse(LIT_GLSL).map_err(failed)?;
-    let mut session =
-        Session::new(&mut device, &program, (surface, (WIDTH, HEIGHT))).map_err(failed)?;
+    let mut session = Session::new(
+        &mut device,
+        &program,
+        (surface, (WIDTH, HEIGHT)),
+        Source::Demo,
+    )
+    .map_err(failed)?;
     let mut timing = Timing::default();
     let drawn = count_frames(Some(frames), |_| {
         let started = Instant::now();
@@ -118,6 +123,7 @@ fn draw_frame<D: Backend>(
 
 fn run_window<D: Backend>(
     frames: Option<u32>,
+    source: Source,
     title: &'static str,
     asset: &[u8],
 ) -> Result<Report, RunError> {
@@ -133,7 +139,7 @@ fn run_window<D: Backend>(
         .map_err(failed)?;
     let program = Program::parse(asset).map_err(failed)?;
     let mut session =
-        Session::new(&mut opened.device, &program, (surface, size)).map_err(failed)?;
+        Session::new(&mut opened.device, &program, (surface, size), source).map_err(failed)?;
     let mut queue = EventQueue::with_capacity(EVENT_CAPACITY);
     let mut last = Instant::now();
     let mut timing = Timing::default();
@@ -153,6 +159,15 @@ fn run_window<D: Backend>(
     Ok(report(drawn, &session, &timing))
 }
 
+/// Where the keys come from: the keyboard, or the demo when `--demo` says so.
+fn source_of(args: &Args) -> Source {
+    if args.demo {
+        Source::Demo
+    } else {
+        Source::Player
+    }
+}
+
 /// Runs what the command line asked for.
 ///
 /// # Errors
@@ -160,10 +175,15 @@ fn run_window<D: Backend>(
 /// [`RunError::Failed`] for anything else.
 pub fn run(args: &Args) -> Result<Report, RunError> {
     if args.vulkan {
-        return run_window::<VulkanDevice>(args.frames, TITLE_VULKAN, asset_for(true));
+        return run_window::<VulkanDevice>(
+            args.frames,
+            source_of(args),
+            TITLE_VULKAN,
+            asset_for(true),
+        );
     }
     if !args.null {
-        return run_window::<GlDevice>(args.frames, TITLE_GL, asset_for(false));
+        return run_window::<GlDevice>(args.frames, source_of(args), TITLE_GL, asset_for(false));
     }
     match args.frames {
         Some(frames) => run_null(frames),

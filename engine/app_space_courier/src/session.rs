@@ -1,10 +1,11 @@
 //! A session: the flight, its view and its renderer, driven one frame at a time.
 
-use crate::controls::Controls;
+use crate::controls::{Controls, Requests};
 use crate::demo;
 use crate::eva::{Eva, Start};
 use crate::font;
 use crate::hud::{Glyphs, INSTANCES};
+use crate::thrusters::Keys;
 use crate::view::{SCENE_OBJECTS, SPACE, View};
 use app_sandbox3d::Error;
 use app_sandbox3d::renderer::{Renderer, Target};
@@ -29,12 +30,22 @@ fn start() -> Start {
     }
 }
 
+/// Where the keys of the flight come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// From the keyboard.
+    Player,
+    /// From the scripted demo flight, by physics step.
+    Demo,
+}
+
 /// One running flight with its renderer.
 pub struct Session {
     eva: Eva,
     view: View,
     renderer: Renderer,
     controls: Controls,
+    source: Source,
     clock: FixedStep,
     steps: u32,
     frames: u32,
@@ -49,6 +60,7 @@ impl Session {
         device: &mut dyn IRenderDevice,
         program: &Program<'_>,
         (surface, size): (SurfaceId, (u32, u32)),
+        source: Source,
     ) -> Result<Self, Error> {
         let mut renderer =
             Renderer::with_capacity(device, program, (surface, size), None, SCENE_OBJECTS)?;
@@ -71,6 +83,7 @@ impl Session {
             view,
             renderer,
             controls: Controls::new().map_err(|e| Error::Render(format!("{e:?}")))?,
+            source,
             clock: FixedStep::new(STEP_TICKS, MAX_STEPS)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
             steps: 0,
@@ -137,8 +150,16 @@ impl Session {
         self.view.resize(size)
     }
 
+    /// The thruster keys of the next physics step.
+    fn keys_of(&self, requests: Requests) -> Keys {
+        match self.source {
+            Source::Player => requests.keys,
+            Source::Demo => demo::keys(self.steps),
+        }
+    }
+
     /// Runs one frame of `frame_ticks` nanoseconds (the physics steps they amount to, with the
-    /// keys of the demo) and draws it on `device`. Returns the steps run.
+    /// keys of the player or of the demo) and draws it on `device`. Returns the steps run.
     ///
     /// # Errors
     /// The error of the first thing that fails.
@@ -147,11 +168,20 @@ impl Session {
         device: &mut dyn IRenderDevice,
         frame_ticks: u64,
     ) -> Result<u32, Error> {
+        let requests = self.controls.requests();
         self.controls.begin_frame();
         self.frames += 1;
+        if requests.toggle_hold {
+            self.eva.set_hold(!self.eva.hold());
+        }
+        // A reset puts everything back, the hold on included, whatever else was pressed.
+        if requests.reset {
+            self.eva = Eva::new(&start())?;
+            self.steps = 0;
+        }
         let due = self.clock.advance(frame_ticks).count;
         for _ in 0..due {
-            self.eva.step(demo::keys(self.steps))?;
+            self.eva.step(self.keys_of(requests))?;
             self.steps += 1;
         }
         self.view.update(&self.eva);

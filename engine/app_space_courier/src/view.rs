@@ -86,6 +86,11 @@ pub fn follow(position: Vec3, rotation: Quat, aspect: f32) -> PerspectiveCamera 
     }
 }
 
+/// The key hints under the numbers (the font has capitals, digits and `:/-.` only).
+const KEYS_PUSH: &str = "WASD SPACE SHIFT";
+const KEYS_TURN: &str = "ARROWS EQ TURN";
+const KEYS_OTHER: &str = "H HOLD R AGAIN";
+
 /// The side of the path beacon `n` stands on: the beacons take turns.
 fn beacon_side(n: u8) -> f32 {
     if n.is_multiple_of(2) {
@@ -227,15 +232,23 @@ impl View {
         self.push(SPHERE, visor, VISOR);
     }
 
-    /// The three lines of text: the gas, the speed and the distance, or how it ended.
+    /// The lines of text: the gas and the hold, the speed, the distance or how it ended, and the
+    /// keys, which a player has nowhere else to read.
     fn show_text(&mut self, eva: &Eva) {
         let (mut top, mut middle) = (Line::new(), Line::new());
         // A line that does not fit is cut; these always fit.
-        let _ = write!(top, "GAS {:.1}", eva.gas());
+        let hold = if eva.hold() { "HOLD" } else { "FREE" };
+        let _ = write!(top, "GAS {:.1} {hold}", eva.gas());
         let _ = write!(middle, "SPEED {:.2}", eva.velocity().length());
         let bottom = bottom_line(eva);
-        self.hud
-            .show(&[top.as_str(), middle.as_str(), bottom.as_str()]);
+        self.hud.show(&[
+            top.as_str(),
+            middle.as_str(),
+            bottom.as_str(),
+            KEYS_PUSH,
+            KEYS_TURN,
+            KEYS_OTHER,
+        ]);
     }
 }
 
