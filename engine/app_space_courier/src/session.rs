@@ -5,6 +5,7 @@ use crate::demo;
 use crate::eva::{Eva, Start};
 use crate::font;
 use crate::hud::{Glyphs, INSTANCES};
+use crate::replay::{Player, Recorder, Replay, Verdict};
 use crate::thrusters::Keys;
 use crate::view::{SCENE_OBJECTS, SPACE, View};
 use app_sandbox3d::Error;
@@ -46,6 +47,8 @@ pub struct Session {
     renderer: Renderer,
     controls: Controls,
     source: Source,
+    recorder: Recorder,
+    player: Option<Player>,
     clock: FixedStep,
     steps: u32,
     frames: u32,
@@ -84,6 +87,8 @@ impl Session {
             renderer,
             controls: Controls::new().map_err(|e| Error::Render(format!("{e:?}")))?,
             source,
+            recorder: Recorder::new(),
+            player: None,
             clock: FixedStep::new(STEP_TICKS, MAX_STEPS)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
             steps: 0,
@@ -150,6 +155,96 @@ impl Session {
         self.view.resize(size)
     }
 
+    /// Starts playing `replay` on a flight at its start: from now on the replay decides every
+    /// step, one per frame, whatever the keyboard says.
+    ///
+    /// # Errors
+    /// The error of the flight that cannot be started again.
+    pub fn start_replay(&mut self, replay: Replay) -> Result<(), Error> {
+        self.restart()?;
+        self.player = Some(Player::new(replay));
+        Ok(())
+    }
+
+    /// Whether a replay is being played and has nothing left to do.
+    #[must_use]
+    pub fn replay_finished(&self) -> bool {
+        self.player
+            .as_ref()
+            .is_some_and(|player| player.finished(self.steps))
+    }
+
+    /// What the replay found, when one was played: its steps and hash against the flight's.
+    #[must_use]
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.player
+            .as_ref()
+            .map(|player| player.verdict(self.steps, self.eva.state_hash()))
+    }
+
+    /// The flight since its last reset, as a replay; `None` when it is too long to record.
+    #[must_use]
+    pub fn recorded(&self) -> Option<Replay> {
+        self.recorder.replay(self.steps, self.eva.state_hash())
+    }
+
+    /// Puts the flight back at its start: a full tank, the hold on, nothing recorded.
+    fn restart(&mut self) -> Result<(), Error> {
+        self.eva = Eva::new(&start())?;
+        self.steps = 0;
+        self.recorder.reset();
+        Ok(())
+    }
+
+    /// Switches the attitude hold, and notes it.
+    fn toggle_hold(&mut self) {
+        self.recorder.hold(self.steps);
+        self.eva.set_hold(!self.eva.hold());
+    }
+
+    /// Runs one physics step with `keys`, and notes them.
+    fn step_with(&mut self, keys: Keys) -> Result<(), Error> {
+        self.recorder.step(self.steps, keys);
+        self.eva.step(keys)?;
+        self.steps += 1;
+        Ok(())
+    }
+
+    /// The player's frame: the requests, then the physics steps the time since the last frame
+    /// amounts to. Returns the steps run.
+    fn play(&mut self, requests: Requests, frame_ticks: u64) -> Result<u32, Error> {
+        if requests.toggle_hold {
+            self.toggle_hold();
+        }
+        // A reset puts everything back, the hold on included, whatever else was pressed.
+        if requests.reset {
+            self.restart()?;
+        }
+        let due = self.clock.advance(frame_ticks).count;
+        for _ in 0..due {
+            self.step_with(self.keys_of(requests))?;
+        }
+        Ok(due)
+    }
+
+    /// The frame of a replay: the events due, then one step; the keyboard and the clock do not
+    /// count. Returns the steps run.
+    fn replay_frame(&mut self) -> Result<u32, Error> {
+        let Some(next) = self.player.as_mut().map(|p| p.advance(self.steps)) else {
+            return Ok(0);
+        };
+        for _ in 0..next.toggles {
+            self.toggle_hold();
+        }
+        match next.keys {
+            Some(keys) => {
+                self.step_with(keys)?;
+                Ok(1)
+            }
+            None => Ok(0),
+        }
+    }
+
     /// The thruster keys of the next physics step.
     fn keys_of(&self, requests: Requests) -> Keys {
         match self.source {
@@ -171,19 +266,11 @@ impl Session {
         let requests = self.controls.requests();
         self.controls.begin_frame();
         self.frames += 1;
-        if requests.toggle_hold {
-            self.eva.set_hold(!self.eva.hold());
-        }
-        // A reset puts everything back, the hold on included, whatever else was pressed.
-        if requests.reset {
-            self.eva = Eva::new(&start())?;
-            self.steps = 0;
-        }
-        let due = self.clock.advance(frame_ticks).count;
-        for _ in 0..due {
-            self.eva.step(self.keys_of(requests))?;
-            self.steps += 1;
-        }
+        let due = if self.player.is_some() {
+            self.replay_frame()?
+        } else {
+            self.play(requests, frame_ticks)?
+        };
         self.view.update(&self.eva);
         let mut target = Target {
             device,
