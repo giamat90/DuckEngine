@@ -166,8 +166,18 @@ dependencies = [
 name = "app_space_courier"
 version = "0.1.0"
 dependencies = [
+ "adapter_render_gl",
+ "adapter_render_vk",
+ "app_sandbox3d",
+ "app_sprite_sample",
+ "assets",
  "base",
+ "frame",
+ "input",
  "physics",
+ "platform",
+ "render",
+ "scene",
 ]
 
 [[package]]
