@@ -199,7 +199,7 @@ M shows the map or the flight again. On the map the flight waits (no physics ste
 
 The ship sits 50 000 km from the Earth and goes with it. Every body is drawn as a **scaled stand-in**: a sphere on the line from the ship to the body, at a distance of 50 to 100 scene units that grows with the true distance (so a nearer body is drawn nearer, and hides a farther one when the stand-ins are further apart than their radii, which holds for the ship near the Earth), with a radius of that distance times the body's radius over its true distance, which gives the real angular size exactly (tested to 1e-5). All of it is computed in `f64` and only the small result goes to `f32`, so the picture keeps its precision far from the origin. A body whose stand-in is smaller than the marker (the Sun, the Moon, Mars) also gets a small marker of a fixed angular size, drawn a little nearer, so it can be found; the marker is not to scale and is the same size for every body; the Earth, which fills the view, has none. One light direction serves every body (from the Sun to the ship): Mars shows the phase the Earth would see, and there are no eclipse shadows.
 
-**Scope decision of this card:** the ephemeris module (S2, card 9-31) is not built, so `bodies::position` gives mean circular orbits in the ecliptic plane at the mean longitudes of 2000. The error of a circle is at most about twice the semi-major axis times the eccentricity: about 0.035 AU for the Earth, about 0.3 AU for Mars (the Earth-Mars distance runs 0.52 to 2.52 AU here, 0.37 to 2.68 AU in reality), and the Moon is a few degrees and some percent of its distance off. S2 replaces that one function. The picture on OpenGL and Vulkan was compared by eye (same layout; the two runs were not frozen at the same game time, so no pixel comparison was made).
+**Scope decision of this card (replaced by card 9-31, section 5.4):** the map first used mean circular orbits; since card 9-31 `bodies::position` takes the real positions of section 5.4.
 
 ```mermaid
 flowchart LR
@@ -211,6 +211,27 @@ flowchart LR
     S -->|Flight| F["Eva step as before"]
 ```
 
+### 5.4 Ephemeris (card 9-31, S2)
+
+`ephemeris::position(body, seconds)` gives the position of the Sun, the eight planets and the Moon, from the centre of the Sun, in `f64` metres, ecliptic and equinox of J2000 (z north), for a time in seconds since J2000.0 between 1800-01-01 and 2050-01-01. A time outside that range gives `EphemerisError::OutOfRange`, a time that is not finite gives `EphemerisError::NotANumber`; the same time gives the same bits.
+
+- **Planets:** the approximate Keplerian elements of the JPL Solar System Dynamics group for 1800 to 2050 (Standish, Table 1: six elements and their rates per century), Kepler's equation solved by Newton's method. The Earth's elements are those of the Earth-Moon barycentre; the Earth is the barycentre minus the Moon's geocentric position divided by 82.30057. The Sun is the origin (its motion about the barycentre of the solar system, up to about 0.01 AU, is not modelled). The table was written from memory of the published values `[K]` and is checked by the tests below, not against the page.
+- **Moon:** the low-precision series of the Astronomical Almanac (about 0.3 degrees in direction), moved to the equinox of J2000 with the general precession.
+- **Tests:** 72 reference positions from JPL Horizons (DE441; 8 planets and the Moon at 8 dates between 1900 and 2049), copied as numbers into `tests/common/horizons.rs`, with a tolerance per body **stated in the test file before the first measurement**. Measured: Mercury, Venus, Earth and Mars within 0.0005 AU (most within 0.0001), Jupiter within 0.0077 AU, Saturn within 0.0294 AU, Uranus and Neptune within 0.0105 AU, the Moon within 0.1 degree and 0.16 per cent. The tolerance of Uranus and Neptune was raised from 0.01 to 0.015 AU **after** the measurement (one Uranus date missed by 0.0105 AU); the likely cause, the Sun's motion about the barycentre, was not verified.
+- **Effects on the map:** `bodies::position` takes the nearest date of the range for a time outside it, and the game clock stops at 2050-01-01. The Earth-Mars distance now runs about 0.37 to 2.68 AU as in reality.
+
+```mermaid
+flowchart LR
+    T["game time, s since J2000"] --> R{"finite and 1800-2050?"}
+    R -->|no| E["EphemerisError"]
+    R -->|yes| P["Standish elements + Kepler: planets, Earth-Moon barycentre"]
+    R -->|yes| L["lunar series: Moon from the Earth"]
+    P --> X["ecliptic J2000, f64 m, from the Sun"]
+    L --> X
+    X --> B["bodies::position: scene axes (x, z, -y)"]
+    B --> M["map, stand-ins"]
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -218,11 +239,11 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | Step | Card | Done when | Class |
 |---|---|---|---|
 | S1 | Feasibility of the EVA flight (section 4, card 9-164) | the table is filled (done, section 4.1) and the owner has said go or no-go | 1 |
-| S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (card 9-31) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
+| S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (built, card 9-31, section 5.4) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
 | S3 | Planner: accelerate, flip, brake, with travel time and gas (card 9-32); needs the owner's choice C1 | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
 | S4 | (split in three, all built: S4a headless core, card 9-166; S4b window, render, camera, HUD, card 9-167; S4c keyboard controls, reset, card 9-168) Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
-| S6 | Map view and time compression with scaled stand-ins (built, card 9-171, with circular placeholder orbits until S2; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
+| S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each | each delivery has a recorded win and loss that a test plays back | 1 |
 | S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |
 

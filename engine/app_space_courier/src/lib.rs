@@ -13,6 +13,7 @@ pub mod cli;
 pub mod clock;
 pub mod controls;
 pub mod demo;
+pub mod ephemeris;
 pub mod eva;
 pub mod font;
 pub mod hold;

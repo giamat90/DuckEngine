@@ -8,6 +8,10 @@ pub const LEVELS: [f64; 5] = [1.0, 60.0, 3600.0, 86_400.0, 604_800.0];
 /// Seconds in a day.
 pub const DAY: f64 = 86_400.0;
 
+/// The last game time, seconds: 2050-01-01, the end of the dates the ephemeris knows. The clock
+/// stops there.
+pub const END_SECONDS: f64 = crate::ephemeris::LAST_SECONDS;
+
 /// Game time since the start of the game and the rate it runs at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GameClock {
@@ -62,7 +66,7 @@ impl GameClock {
     /// Lets `real_seconds` pass; a negative or not finite time changes nothing.
     pub fn advance(&mut self, real_seconds: f64) {
         if real_seconds.is_finite() && real_seconds >= 0.0 {
-            self.seconds += real_seconds * self.rate();
+            self.seconds = (self.seconds + real_seconds * self.rate()).min(END_SECONDS);
         }
     }
 }
