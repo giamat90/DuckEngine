@@ -1,0 +1,139 @@
+# Space courier game, version 0: design note `[P]` (card 9-163)
+
+Status: proposal, not yet approved by the owner. The owner picked the space courier as the second showcase game on 2026-12-13 (after the demolition game, [demolition-game-v0](demolition-game-v0.md)). Section 7 lists the choices with a recommendation each; nothing below is built. Tags: `[P]` proposal, `[K]` known from memory, not checked, `[V]` checked in the code of `develop` at `b6c8270` on 2026-12-13 (read, not run).
+
+## 1. The game
+
+A postal service in space. The player takes a parcel, picks a destination in the solar system, plans the transfer, waits out the flight with time compressed, and then makes the delivery as a free-flying astronaut: a gas manoeuvring unit (a backpack with small thrusters, as the MMU and SAFER units of the shuttle and station years `[K]`) carries the astronaut from the ship to the receiving dock. Gas is limited, so the astronaut has to turn, push, coast and brake by hand, and hand over the parcel gently.
+
+The owner's idea of 2026-11-30 (kept in the project notes, not in the repository) adds: real imagery for the Moon, Mars and the other bodies where free assets exist; the first proof of concept stays inside the solar system, journeys beyond it come later.
+
+Two layers, which share nothing but the date and the ship's place:
+
+- **Travel layer** (planning): positions of the bodies for a date, a planner that gives the departure date, arrival date and fuel of a transfer. Plain arithmetic in `f64`, no physics crate.
+- **EVA layer** (play): the astronaut as one rigid body of `physics::d3` in zero gravity, in a local frame around the ship and the dock, in `f32`. Thrusters are forces and torques.
+
+Similar games `[K]` (from memory, not checked): Baryum (Steam), Kerbal Space Program (flight and transfers), Orbiter (realistic orbits). A game called Space Postal Service has almost the same name `[K]`, so the name is not used (choice C4).
+
+What it is meant to show: the 3D physics in a case that is not demolition (zero gravity, thrust, tumbling bodies with the gyroscopic term), replays that are exact because the engine is deterministic, large distances kept in `f64` and drawn camera-relative, real planet imagery on a lit sphere, and one build on OpenGL and Vulkan.
+
+```mermaid
+flowchart LR
+    subgraph Travel["Travel layer (f64, no physics crate)"]
+        EPH["ephemeris: bodies at a date"]
+        PLAN["planner: accelerate, flip, brake"]
+        MAP["map view: scaled stand-ins"]
+    end
+    subgraph EVA["EVA layer (f32, physics::d3, zero gravity)"]
+        AST["astronaut body + thrusters"]
+        DOCK["dock and parcel hand-over"]
+        HUD["HUD: gas, speed, distance"]
+    end
+    EPH --> PLAN --> MAP
+    PLAN -- "arrival: ship place and date" --> AST
+    AST --> DOCK --> HUD
+    REC["record and replay (shots become key presses per step)"] -.-> AST
+    REC -.-> PLAN
+```
+
+## 2. What the engine has
+
+Checked on `develop` (`b6c8270`) by reading code on 2026-12-13. The gap cards 9-25 to 9-33 were written on 2026-11-30 from code reading; every row below that they name was read again and still holds.
+
+| Need | Today | Gap |
+|---|---|---|
+| A body in zero gravity pushed by thrusters | `World::apply_force` and `apply_torque` (one step), `Config::gravity` is a vector so it can be zero `[V]`; a gyroscopic term (a tumbling body keeps its angular momentum) exists for 3D only and `SolverConfig::gyroscopic` is **off by default** `[V]` | the scene must set `gyroscopic: true`; how a 6-thruster body feels is not measured (section 4) |
+| Lit, textured sphere for a planet | `write_sphere` in `render/src/shapes.rs` `[V]`; the demolition game lights its scene with the light block of `app_sandbox3d`, which would stand for the Sun | texture direction may be mirrored (card 9-33); the light is not checked for this use |
+| Planet imagery | `tools_assetc` reads PPM and PAM only, no PNG, JPEG or TIFF `[V]` | card 9-21 (PNG) and card 9-29 (fetch and convert pipeline, a third-party library or tool, a governance step) |
+| Colour correctness of images | `TextureFormat` has `Rgba8`, `Bgra8`, `Depth32F` only, no sRGB handling in the adapters `[V]` | card 9-25 (public render port, Class 2) |
+| Texture size | the port's default `max_texture_size` is 4096 and the OpenGL and Vulkan adapters report that or the smaller device limit `[V]` | card 9-28, after the proof of concept |
+| Depth over huge distances | `DepthState` has `test` and `write` only, no reverse-Z or other compare `[V]` | card 9-26; avoided in version 0 by scaled stand-ins (section 3) |
+| Positions of 1 AU and more | `base` has `f64` maths (`dmath`) but no `f64` vector type `[V]` | card 9-27; version 0 keeps the types in the game crate |
+| Text, HUD, sound, replay pattern | built for the demolition game in `app_demolition` (font, overlay, impacts, text replay) | they live inside that crate; a second game copies or a shared starter is made first (card 9-18) |
+| Looping sound (thruster hiss) | the mixer has a `looping` flag `[V]` | not tried in a game |
+| Save games | the platform file port is read-only `[V]` | card 9-30, after version 0 |
+| Gamepad | none found `[V]` | card 9-23, after version 0 |
+
+## 3. The main risks
+
+1. **Does flying a gas unit feel playable with a keyboard?** Six directions of push and six of turn (both signs about three axes) is a lot of keys, and the astronaut tumbles. Real units have an attitude-hold mode that stops the turning `[K]`. Only a prototype in the physics shows whether a hand-flown dock at 0.1 m/s is fun or a chore, so the first card measures flight (section 4) and the owner then plays it.
+2. **Two scales.** The solar system spans metres to billions of kilometres. Rather than solve depth precision and large textures first, version 0 draws far bodies as scaled stand-ins (a sphere placed along the line to the body, scaled so that it shows the right angle) and keeps everything else near the camera. Real imagery comes in a later step.
+3. **The planner's honesty.** A real transfer between planets takes months and orbital mechanics. The proposal is a fictional efficient drive (accelerate, flip, brake, choice C1) so that a trip takes days to weeks of game time, not years. For scale `[P]`: Earth to Mars at their closest is about 55 million km, which accelerating half the way and braking the other half takes about 54 days at 0.01 m/s squared (about 1 milli-g) and about 17 days at 0.1 m/s squared (about 10 milli-g); the real value is picked in card S3; the planner then aims where the destination will be at arrival.
+4. **Assets and licences.** Imagery from NASA and USGS is free to use but some sources ask for a credit, and each licence has to be checked again at download (card 9-29) `[K]`; no image is committed to the public repository.
+
+## 4. First card: feasibility of the EVA flight (to be measured)
+
+Nothing is measured yet. Proposed scene and pass values (choice C5 lets the owner change them).
+
+**Scene.** A rigid body (a capsule of 1.0 m by 0.5 m, mass 150 kg with suit and pack, `[P]`) in zero gravity, angular damping 0, `SolverConfig::gyroscopic` on. The thruster model gives push along +-x, +-y, +-z (force 10 N, `[P]`) and torque about +-x, +-y, +-z (a pair of thrusters 0.4 m from the centre, so 8 N m, `[P]`). Two controllers: manual (a scripted key sequence), and attitude hold (a torque that cancels the angular velocity). A fixed target (a dock, a box of 2 m) 20 m away along x. Start: still, then with a tumble of 0.5 rad/s about an axis drawn from the engine's own seeded random generator. 1/60 s, default solver. 20 starts per case.
+
+| Measure | Pass value `[P]` |
+|---|---|
+| With attitude hold, the astronaut starts at rest, flies to the dock and stops: final distance to the dock face and speed | at most 0.5 m and 0.1 m/s for every start |
+| Gas used (thruster time times force over an exhaust speed fixed in the scene) against the minimum for the move: push to the half way, then the same push the other way, with no turning | within 5% of that minimum plus the turning done |
+| A tumble of 0.5 rad/s is stopped by attitude hold | within 10 s |
+| A tumble with no hold keeps its angular momentum (a non-spherical body, gyroscopic term on) | the angular momentum in the world frame changes at most 1e-3 relative over 60 s |
+| Same hash twice, and with 1 and 4 workers | yes |
+| Physics step with the body and the dock | report only, no pass value (one body and a box, no basis for a budget yet) |
+
+Tool: a test in `physics` plus an example in `tools_physics3d_bench`, as the demolition card 9-143 did. The result goes to a table in this note, and the owner says go or no-go after trying it.
+
+## 5. Shape of the code (proposal)
+
+- A new crate `engine/app_space_courier` (Layer L4, like `app_demolition`), with a library for the logic (the game, the planner, the ephemeris) and a thin binary. Naming and folders as in the demolition crate: `game.rs`, `session.rs`, `cli.rs`, `app.rs`, tests under `tests/`.
+- The `f64` types (a date, a vector of three `f64`, a conversion to camera-relative `f32`) live in this crate in version 0 and move to `base` only when a second user needs them and the owner agrees (public API, Class 2).
+- The astronaut uses `physics::d3` directly, as the demolition game does. The thruster model is a function from key state to forces and torques, tested alone.
+- The record and replay follow the demolition pattern (a text file of key states per step, the final state hash checked, exit code 1 when it differs).
+- Text, HUD and sound: copy from `app_demolition` first, or extract the shared parts as card 9-18 proposes (a choice for the owner, C6).
+
+```mermaid
+sequenceDiagram
+    participant P as Player
+    participant T as Travel layer
+    participant E as EVA layer
+    P->>T: pick parcel and destination, depart date
+    T->>T: ephemeris + planner (arrival date, gas)
+    T-->>P: map view, time compression
+    T->>E: arrival: ship place, dock place
+    P->>E: keys: push and turn
+    E->>E: physics step (thrusters = forces and torques)
+    E-->>P: HUD: gas, speed, distance
+    E->>T: delivered or failed (score)
+```
+
+## 6. Proposed cards
+
+Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
+
+| Step | Card | Done when | Class |
+|---|---|---|---|
+| S1 | Feasibility of the EVA flight (section 4) | the table is filled and the owner has said go or no-go | 1 |
+| S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (card 9-31) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
+| S3 | Planner: accelerate, flip, brake, with travel time and gas (card 9-32); needs the owner's choice C1 | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
+| S4 | Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
+| S5 | Record and replay of a flight | a replay ends with the same hash as the flight | 2 |
+| S6 | Map view and time compression with scaled stand-ins | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
+| S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each | each delivery has a recorded win and loss that a test plays back | 1 |
+| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |
+
+Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.
+
+## 7. Choices for the owner
+
+| # | Choice | Options | Recommendation |
+|---|---|---|---|
+| C1 | Flight model of the transfer | (a) a fictional efficient drive: accelerate, flip, brake; trips of days to weeks · (b) real orbital transfers (Hohmann-like, months) | (a): readable for a player, simple to test; (b) is a later level |
+| C2 | Where the play is | (a) the transfer is planning and time compression, the astronaut flight is the play · (b) both are flown by hand | (a) |
+| C3 | Bodies of version 0 | (a) Sun, Earth, Moon, Mars · (b) all eight planets and the Moon | (a); the ephemeris module covers all of them anyway |
+| C4 | Name | (a) neutral "courier" until a title is picked · (b) pick a title now (not "Space Postal Service") | (a) |
+| C5 | Pass values of section 4 | (a) as proposed · (b) other values | (a), and the owner tries the flight before deciding |
+| C6 | Shared game code | (a) copy the font, HUD, sound and replay code from `app_demolition` · (b) first extract a shared starter (card 9-18) | (a) for speed; (b) is cleaner and costs a card before S4 |
+| C7 | Camera and controls | (a) third-person camera behind the astronaut, keyboard with attitude hold on by default · (b) first person through the helmet | (a); a gamepad later (card 9-23) |
+| C8 | Imagery in version 0 | (a) procedural colours first, real maps in S8 · (b) real maps from the start | (a): it avoids four render and tool cards before anything can be played |
+| C9 | Where it lives | (a) a crate in this repository (public, Apache-2.0) · (b) its own repository | (a), as for the demolition game |
+
+Order: S1 first (it decides whether the EVA play is worth building); S2 and S3 do not depend on S1 and can run beside it; S4 needs S1's go; S5 and S6 follow S4; S7 needs S3, S4 and S5; S8 can start any time after the owner's pick but is not needed for S7.
+
+## 8. Out of scope of this card
+
+No code, no change to the engine, no download of any image. The Backlog cards 9-25 to 9-33 stay as they are; S2 and S3 are cards 9-31 and 9-32 with the owner's choices recorded. The card numbers 9-21, 9-23 and 9-25 to 9-33 are the Trello board's; they were re-read on 2026-11-30 and not checked again for this note.
