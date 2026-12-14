@@ -35,6 +35,20 @@ impl GameClock {
         }
     }
 
+    /// A clock at `seconds` since J2000.0 (a time that is not a number, or past the end, is the
+    /// end of the game) running in real time.
+    #[must_use]
+    pub fn at(seconds: f64) -> Self {
+        Self {
+            seconds: if seconds.is_nan() {
+                END_SECONDS
+            } else {
+                seconds.min(END_SECONDS)
+            },
+            level: 0,
+        }
+    }
+
     /// Game seconds since the start.
     #[must_use]
     pub fn seconds(&self) -> f64 {

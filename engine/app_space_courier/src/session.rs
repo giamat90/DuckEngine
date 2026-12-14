@@ -4,8 +4,10 @@ use crate::controls::{Controls, Requests};
 use crate::demo;
 use crate::eva::{Eva, Start};
 use crate::font;
+use crate::game::{Game, GameError};
 use crate::hud::{Glyphs, INSTANCES};
 use crate::map::Map;
+use crate::recording::{DeliveryReplay, Recording};
 use crate::replay::{Player, Recorder, Replay, Verdict};
 use crate::thrusters::Keys;
 use crate::view::{SCENE_OBJECTS, SPACE, View};
@@ -39,6 +41,14 @@ pub enum Source {
     Player,
     /// From the scripted demo flight, by physics step.
     Demo,
+    /// From the keyboard, in the delivery game: the choice of a mission, the transit, the docking
+    /// and the verdict (card 9-177).
+    Delivery,
+}
+
+/// A failed frame of the game as the error of the session.
+fn game_error(error: &GameError) -> Error {
+    Error::Render(error.to_string())
 }
 
 /// What the session shows and runs.
@@ -61,6 +71,9 @@ pub struct Session {
     player: Option<Player>,
     mode: Mode,
     map: Map,
+    /// The delivery game, when the source is [`Source::Delivery`]; the flight above is then not
+    /// used.
+    game: Option<Game>,
     clock: FixedStep,
     steps: u32,
     frames: u32,
@@ -103,6 +116,10 @@ impl Session {
             player: None,
             mode: Mode::Flight,
             map: Map::new(),
+            game: (source == Source::Delivery)
+                .then(Game::new)
+                .transpose()
+                .map_err(|e| game_error(&e))?,
             clock: FixedStep::new(STEP_TICKS, MAX_STEPS)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
             steps: 0,
@@ -193,9 +210,28 @@ impl Session {
         Ok(())
     }
 
+    /// The delivery game, when the session plays one.
+    #[must_use]
+    pub fn game(&self) -> Option<&Game> {
+        self.game.as_ref()
+    }
+
+    /// Starts playing the delivery `recording`: the game goes to the start of its docking and the
+    /// recording decides every step, one per frame.
+    ///
+    /// # Errors
+    /// The error of the delivery that cannot be made.
+    pub fn start_delivery_replay(&mut self, recording: &DeliveryReplay) -> Result<(), Error> {
+        self.game = Some(Game::replaying(recording).map_err(|e| game_error(&e))?);
+        Ok(())
+    }
+
     /// Whether a replay is being played and has nothing left to do.
     #[must_use]
     pub fn replay_finished(&self) -> bool {
+        if let Some(game) = &self.game {
+            return game.replay_finished();
+        }
         self.player
             .as_ref()
             .is_some_and(|player| player.finished(self.steps))
@@ -204,6 +240,9 @@ impl Session {
     /// What the replay found, when one was played: its steps and hash against the flight's.
     #[must_use]
     pub fn verdict(&self) -> Option<Verdict> {
+        if let Some(game) = &self.game {
+            return game.replay_verdict();
+        }
         self.player
             .as_ref()
             .map(|player| player.verdict(self.steps, self.eva.state_hash()))
@@ -213,6 +252,16 @@ impl Session {
     #[must_use]
     pub fn recorded(&self) -> Option<Replay> {
         self.recorder.replay(self.steps, self.eva.state_hash())
+    }
+
+    /// What a run writes to its record file: the delivery since the arrival, or the flight since
+    /// its last reset; `None` when there is nothing to record yet or it is too long.
+    #[must_use]
+    pub fn recording(&self) -> Option<Recording> {
+        match &self.game {
+            Some(game) => game.recording().map(Recording::Delivery),
+            None => self.recorded().map(Recording::Flight),
+        }
     }
 
     /// Puts the flight back at its start: a full tank, the hold on, nothing recorded.
@@ -294,7 +343,7 @@ impl Session {
     /// The thruster keys of the next physics step.
     fn keys_of(&self, requests: Requests) -> Keys {
         match self.source {
-            Source::Player => requests.keys,
+            Source::Player | Source::Delivery => requests.keys,
             Source::Demo => demo::keys(self.steps),
         }
     }
@@ -312,14 +361,21 @@ impl Session {
         let requests = self.controls.requests();
         self.controls.begin_frame();
         self.frames += 1;
-        let due = if self.player.is_some() {
+        let due = if let Some(game) = self.game.as_mut() {
+            game.frame(requests, frame_ticks)
+                .map_err(|e| game_error(&e))?
+        } else if self.player.is_some() {
             self.replay_frame()?
         } else {
             self.act(requests, frame_ticks)?
         };
-        match self.mode {
-            Mode::Flight => self.view.update(&self.eva),
-            Mode::Map => self.view.update_map(&self.map),
+        if let Some(game) = &self.game {
+            self.view.update_game(game);
+        } else {
+            match self.mode {
+                Mode::Flight => self.view.update(&self.eva),
+                Mode::Map => self.view.update_map(&self.map),
+            }
         }
         let mut target = Target {
             device,

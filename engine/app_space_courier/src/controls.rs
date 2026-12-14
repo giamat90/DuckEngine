@@ -4,7 +4,8 @@
 //! back, Space and Left Shift up and down, D and A right and left. Turn: the Left and Right arrows
 //! yaw, Up and Down pitch, E and Q roll. H switches the attitude hold on or off, R starts the
 //! flight again, Escape or closing the window ends the game. M shows the map or the flight; on the
-//! map, the keys 1 to 5 set the time compression and Tab looks at the next body.
+//! map, the keys 1 to 5 set the time compression and Tab looks at the next body. Enter confirms
+//! (the delivery game starts the chosen trip with it).
 
 use crate::thrusters::Keys;
 use input::{ActionId, ActionKind, Binding, Input, InputError, InputMap, KeyCode, KeyMap};
@@ -19,6 +20,8 @@ pub struct Requests {
     pub reset: bool,
     /// Switch the attitude hold on or off.
     pub toggle_hold: bool,
+    /// Confirm the choice (Enter).
+    pub confirm: bool,
     /// What was asked of the map.
     pub map: MapRequests,
 }
@@ -43,6 +46,7 @@ struct Actions {
     turn: [Pair; 3],
     hold: ActionId,
     reset: ActionId,
+    confirm: ActionId,
     quit: ActionId,
     map: ActionId,
     focus: ActionId,
@@ -103,6 +107,7 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
         turn,
         hold: button("hold", KeyCode::H)?,
         reset: button("reset", KeyCode::R)?,
+        confirm: button("confirm", KeyCode::Enter)?,
         quit: button("quit", KeyCode::Escape)?,
         map: button("map", KeyCode::M)?,
         focus: button("focus", KeyCode::Tab)?,
@@ -174,6 +179,7 @@ impl Controls {
             },
             reset: self.input.pressed(actions.reset),
             toggle_hold: self.input.pressed(actions.hold),
+            confirm: self.input.pressed(actions.confirm),
             map: MapRequests {
                 toggle: self.input.pressed(actions.map),
                 next_focus: self.input.pressed(actions.focus),

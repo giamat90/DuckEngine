@@ -4,7 +4,10 @@
 //! Sun, a marker on each body too small to see, and the text.
 
 use crate::bodies::{Body, StandIn, stand_in};
+use crate::delivery::Delivery;
 use crate::eva::{DOCK_CENTRE, Eva, GOAL, Outcome};
+use crate::game::{Game, Stage};
+use crate::game_text;
 use crate::hud::{Glyphs, Hud, Line};
 use crate::map::Map;
 use app_sandbox3d::Error;
@@ -208,6 +211,24 @@ impl View {
 
     /// Sets the scene and the text for the flight as it stands.
     pub fn update(&mut self, eva: &Eva) {
+        self.place_flight(eva);
+        self.show_text(eva);
+    }
+
+    /// Sets the scene and the text for the delivery game as it stands: the map for the choice and
+    /// the transit (and for a late trip, which has no docking), the flight for the docking and a
+    /// verdict that came from it.
+    pub fn update_game(&mut self, game: &Game) {
+        let eva = game.delivery().and_then(Delivery::eva);
+        match (game.stage(), eva) {
+            (Stage::Docking | Stage::Over, Some(eva)) => self.place_flight(eva),
+            _ => self.place_map(game.map()),
+        }
+        let lines = game_text::lines(game);
+        self.hud.show(&lines.each_ref().map(Line::as_str));
+    }
+
+    fn place_flight(&mut self, eva: &Eva) {
         self.scene.clear();
         self.scene.set_light(sun());
         self.add_astronaut(eva);
@@ -217,16 +238,20 @@ impl View {
         let aspect = self.scene.camera().aspect;
         self.scene
             .set_camera(follow(eva.position(), eva.rotation(), aspect));
-        self.show_text(eva);
     }
 
     /// Sets the scene and the text for the map: the stand-ins of the bodies, a marker on each, the
     /// Sun as the light.
     pub fn update_map(&mut self, map: &Map) {
+        self.place_map(map);
+        self.show_map_text(map);
+    }
+
+    fn place_map(&mut self, map: &Map) {
         self.scene.clear();
         let (eye, t) = (map.ship(), map.clock().seconds());
-        let drawn = Body::ALL
-            .into_iter()
+        let drawn = map
+            .bodies()
             .filter_map(|body| stand_in(eye, body, t).map(|s| (body, s)));
         for (body, stand) in drawn {
             self.add_body(body, stand);
@@ -240,7 +265,6 @@ impl View {
         self.scene.set_light(light);
         let aspect = self.scene.camera().aspect;
         self.scene.set_camera(map.camera(aspect));
-        self.show_map_text(map);
     }
 
     /// A body as its stand-in, and a marker of fixed angular size on the line to it.

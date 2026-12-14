@@ -80,6 +80,8 @@ pub enum ParseError {
     Missing,
     /// A line, or a word, that does not belong.
     Extra,
+    /// A mission or a thrust that does not exist.
+    Choice,
 }
 
 impl fmt::Display for ParseError {
@@ -94,13 +96,14 @@ impl fmt::Display for ParseError {
             Self::TooManyEvents => "more events than a replay can hold",
             Self::Missing => "a line is missing",
             Self::Extra => "a line or a word that does not belong",
+            Self::Choice => "a mission or a thrust that does not exist",
         })
     }
 }
 
 impl std::error::Error for ParseError {}
 
-fn parse_u32(word: Option<&str>) -> Result<u32, ParseError> {
+pub(crate) fn parse_u32(word: Option<&str>) -> Result<u32, ParseError> {
     let word = word.ok_or(ParseError::Number)?;
     let canonical = !word.is_empty()
         && word.bytes().all(|b| b.is_ascii_digit())
@@ -142,7 +145,7 @@ fn fields<'a>(
 }
 
 /// The one word after `key` on a line; a line with more or fewer words is refused.
-fn single(line: Option<&str>, key: &str) -> Result<String, ParseError> {
+pub(crate) fn single(line: Option<&str>, key: &str) -> Result<String, ParseError> {
     let mut words = fields(line, key)?;
     let word = words.next().ok_or(ParseError::Number)?;
     if words.next().is_some() {
