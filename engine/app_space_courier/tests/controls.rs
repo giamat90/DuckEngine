@@ -262,7 +262,7 @@ fn the_window_shows_the_keys_and_how_to_start_again() -> Result<(), String> {
         .ok_or("no overlay")?
         .instances()
         .len();
-    let keys = "WASDSPACESHIFT".len() + "ARROWSEQTURN".len() + "HHOLDRAGAIN".len();
+    let keys = "WASDSPACESHIFT".len() + "ARROWSEQTURN".len() + "HHOLDRAGAINMMAP".len();
     assert_eq!(shown, 2 * (11 + 9 + 8 + keys));
     Ok(())
 }

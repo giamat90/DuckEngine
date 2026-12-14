@@ -1,9 +1,12 @@
-//! What the astronaut flight looks like: the lit scene (the astronaut, the dock, the goal marker
-//! and beacons that show how fast one moves), the third-person camera behind the astronaut, and
-//! the text over the picture.
+//! What the game looks like: for the astronaut flight, the lit scene (the astronaut, the dock, the
+//! goal marker and beacons that show how fast one moves), the third-person camera behind the
+//! astronaut and the text over the picture; for the map, the stand-ins of the bodies lit by the
+//! Sun, a marker on each body too small to see, and the text.
 
+use crate::bodies::{Body, StandIn, stand_in};
 use crate::eva::{DOCK_CENTRE, Eva, GOAL, Outcome};
 use crate::hud::{Glyphs, Hud, Line};
+use crate::map::Map;
 use app_sandbox3d::Error;
 use app_sandbox3d::mesh::{BOX, SPHERE};
 use base::math::{Quat, Vec3};
@@ -86,10 +89,29 @@ pub fn follow(position: Vec3, rotation: Quat, aspect: f32) -> PerspectiveCamera 
     }
 }
 
+/// `colour` made `gain` times brighter (not its opacity).
+fn brighter([r, g, b, a]: [f32; 4], gain: f32) -> [f32; 4] {
+    [r * gain, g * gain, b * gain, a]
+}
+
 /// The key hints under the numbers (the font has capitals, digits and `:/-.` only).
 const KEYS_PUSH: &str = "WASD SPACE SHIFT";
 const KEYS_TURN: &str = "ARROWS EQ TURN";
-const KEYS_OTHER: &str = "H HOLD R AGAIN";
+const KEYS_OTHER: &str = "H HOLD R AGAIN M MAP";
+const MAP_KEYS_FOCUS: &str = "M FLIGHT TAB FOCUS";
+const MAP_KEYS_RATE: &str = "KEYS 1-5 TIME RATE";
+/// Light on the map from the Sun is a little brighter than the starlight; a body the Sun lights
+/// from behind (the Sun itself) is drawn bright by its colour.
+const MAP_AMBIENT: [f32; 3] = [0.3, 0.3, 0.34];
+/// The Sun and the markers are drawn this much brighter than the colour of the body, to stand out
+/// against the ambient light only.
+const GLOW: f32 = 3.3;
+/// The marker of a body is a sphere of about this angular radius (sine, a little more because it
+/// is drawn nearer), so that a body too small to see can still be found; a body whose stand-in is
+/// already bigger has no marker. The light is the same direction for every body (from the Sun to
+/// the ship), so Mars shows the phase the Earth would see, not its own.
+const MARKER_SINE: f32 = 0.006;
+const MARKER_NEARER: f32 = 0.95;
 
 /// The side of the path beacon `n` stands on: the beacons take turns.
 fn beacon_side(n: u8) -> f32 {
@@ -99,6 +121,9 @@ fn beacon_side(n: u8) -> f32 {
         -BEACON_SIDE
     }
 }
+
+/// Metres in a million kilometres.
+const MILLION_KM: f64 = 1.0e9;
 
 /// The scene and the overlay of the flight.
 pub struct View {
@@ -184,6 +209,7 @@ impl View {
     /// Sets the scene and the text for the flight as it stands.
     pub fn update(&mut self, eva: &Eva) {
         self.scene.clear();
+        self.scene.set_light(sun());
         self.add_astronaut(eva);
         self.put(BOX, DOCK_CENTRE, Vec3::ONE, DOCK);
         self.add_goal_marker();
@@ -192,6 +218,70 @@ impl View {
         self.scene
             .set_camera(follow(eva.position(), eva.rotation(), aspect));
         self.show_text(eva);
+    }
+
+    /// Sets the scene and the text for the map: the stand-ins of the bodies, a marker on each, the
+    /// Sun as the light.
+    pub fn update_map(&mut self, map: &Map) {
+        self.scene.clear();
+        let (eye, t) = (map.ship(), map.clock().seconds());
+        let drawn = Body::ALL
+            .into_iter()
+            .filter_map(|body| stand_in(eye, body, t).map(|s| (body, s)));
+        for (body, stand) in drawn {
+            self.add_body(body, stand);
+        }
+        // The light travels from the Sun to the ship.
+        let mut light = sun();
+        light.ambient = MAP_AMBIENT;
+        if let Some(from_sun) = stand_in(eye, Body::Sun, t) {
+            light.direction = from_sun.position * (-1.0 / from_sun.position.length());
+        }
+        self.scene.set_light(light);
+        let aspect = self.scene.camera().aspect;
+        self.scene.set_camera(map.camera(aspect));
+        self.show_map_text(map);
+    }
+
+    /// A body as its stand-in, and a marker of fixed angular size on the line to it.
+    fn add_body(&mut self, body: Body, drawn: StandIn) {
+        let glow = if body == Body::Sun { GLOW } else { 1.0 };
+        self.put(
+            SPHERE,
+            drawn.position,
+            Vec3::splat(drawn.radius),
+            brighter(body.colour(), glow),
+        );
+        let marker = drawn.position.length() * MARKER_SINE;
+        if drawn.radius < marker {
+            self.put(
+                SPHERE,
+                drawn.position * MARKER_NEARER,
+                Vec3::splat(marker),
+                brighter(body.colour(), GLOW),
+            );
+        }
+    }
+
+    /// The date, the rate, where the focus is, and the keys.
+    fn show_map_text(&mut self, map: &Map) {
+        let (mut date, mut rate, mut focus) = (Line::new(), Line::new(), Line::new());
+        // A line that does not fit is cut; these always fit.
+        let _ = write!(date, "{}", map.clock());
+        let _ = write!(rate, "RATE X{:.0}", map.clock().rate());
+        let _ = write!(
+            focus,
+            "{} {:.2} MKM",
+            map.focus().name(),
+            map.distance_to_focus() / MILLION_KM
+        );
+        self.hud.show(&[
+            date.as_str(),
+            rate.as_str(),
+            focus.as_str(),
+            MAP_KEYS_FOCUS,
+            MAP_KEYS_RATE,
+        ]);
     }
 
     /// Four small spheres around the goal.

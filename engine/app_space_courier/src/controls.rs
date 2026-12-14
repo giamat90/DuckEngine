@@ -3,7 +3,8 @@
 //! Push (along the body axes of the astronaut: x forward, y up, z right): W and S forward and
 //! back, Space and Left Shift up and down, D and A right and left. Turn: the Left and Right arrows
 //! yaw, Up and Down pitch, E and Q roll. H switches the attitude hold on or off, R starts the
-//! flight again, Escape or closing the window ends the game.
+//! flight again, Escape or closing the window ends the game. M shows the map or the flight; on the
+//! map, the keys 1 to 5 set the time compression and Tab looks at the next body.
 
 use crate::thrusters::Keys;
 use input::{ActionId, ActionKind, Binding, Input, InputError, InputMap, KeyCode, KeyMap};
@@ -18,6 +19,19 @@ pub struct Requests {
     pub reset: bool,
     /// Switch the attitude hold on or off.
     pub toggle_hold: bool,
+    /// What was asked of the map.
+    pub map: MapRequests,
+}
+
+/// What the pilot asked of the map in one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapRequests {
+    /// Show the map, or the flight again.
+    pub toggle: bool,
+    /// Look at the next body.
+    pub next_focus: bool,
+    /// The time compression asked for (a level from zero).
+    pub compression: Option<usize>,
 }
 
 /// A pair of keys: the first is positive, the second negative.
@@ -30,6 +44,9 @@ struct Actions {
     hold: ActionId,
     reset: ActionId,
     quit: ActionId,
+    map: ActionId,
+    focus: ActionId,
+    levels: [ActionId; LEVEL_KEYS.len()],
 }
 
 /// The input of the game.
@@ -45,6 +62,14 @@ const PUSH_KEYS: [(KeyCode, KeyCode); 3] = [
     (KeyCode::W, KeyCode::S),
     (KeyCode::Space, KeyCode::LeftShift),
     (KeyCode::D, KeyCode::A),
+];
+/// The keys of the five time compression levels.
+const LEVEL_KEYS: [KeyCode; 5] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
 ];
 const TURN_KEYS: [(KeyCode, KeyCode); 3] = [
     (KeyCode::E, KeyCode::Q),
@@ -79,6 +104,15 @@ fn build_map() -> Result<(InputMap, Actions), InputError> {
         hold: button("hold", KeyCode::H)?,
         reset: button("reset", KeyCode::R)?,
         quit: button("quit", KeyCode::Escape)?,
+        map: button("map", KeyCode::M)?,
+        focus: button("focus", KeyCode::Tab)?,
+        levels: [
+            button("rate 1", LEVEL_KEYS[0])?,
+            button("rate 2", LEVEL_KEYS[1])?,
+            button("rate 3", LEVEL_KEYS[2])?,
+            button("rate 4", LEVEL_KEYS[3])?,
+            button("rate 5", LEVEL_KEYS[4])?,
+        ],
     };
     Ok((map, actions))
 }
@@ -140,6 +174,14 @@ impl Controls {
             },
             reset: self.input.pressed(actions.reset),
             toggle_hold: self.input.pressed(actions.hold),
+            map: MapRequests {
+                toggle: self.input.pressed(actions.map),
+                next_focus: self.input.pressed(actions.focus),
+                compression: actions
+                    .levels
+                    .iter()
+                    .position(|level| self.input.pressed(*level)),
+            },
         }
     }
 }

@@ -5,6 +5,7 @@ use crate::demo;
 use crate::eva::{Eva, Start};
 use crate::font;
 use crate::hud::{Glyphs, INSTANCES};
+use crate::map::Map;
 use crate::replay::{Player, Recorder, Replay, Verdict};
 use crate::thrusters::Keys;
 use crate::view::{SCENE_OBJECTS, SPACE, View};
@@ -40,6 +41,15 @@ pub enum Source {
     Demo,
 }
 
+/// What the session shows and runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The astronaut flight: the physics runs.
+    Flight,
+    /// The map of the solar system: the game clock runs, the flight waits.
+    Map,
+}
+
 /// One running flight with its renderer.
 pub struct Session {
     eva: Eva,
@@ -49,6 +59,8 @@ pub struct Session {
     source: Source,
     recorder: Recorder,
     player: Option<Player>,
+    mode: Mode,
+    map: Map,
     clock: FixedStep,
     steps: u32,
     frames: u32,
@@ -89,6 +101,8 @@ impl Session {
             source,
             recorder: Recorder::new(),
             player: None,
+            mode: Mode::Flight,
+            map: Map::new(),
             clock: FixedStep::new(STEP_TICKS, MAX_STEPS)
                 .map_err(|e| Error::Render(format!("{e:?}")))?,
             steps: 0,
@@ -155,6 +169,18 @@ impl Session {
         self.view.resize(size)
     }
 
+    /// What is shown now.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The map and its game clock.
+    #[must_use]
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
     /// Starts playing `replay` on a flight at its start: from now on the replay decides every
     /// step, one per frame, whatever the keyboard says.
     ///
@@ -162,6 +188,7 @@ impl Session {
     /// The error of the flight that cannot be started again.
     pub fn start_replay(&mut self, replay: Replay) -> Result<(), Error> {
         self.restart()?;
+        self.mode = Mode::Flight;
         self.player = Some(Player::new(replay));
         Ok(())
     }
@@ -210,7 +237,26 @@ impl Session {
         Ok(())
     }
 
-    /// The player's frame: the requests, then the physics steps the time since the last frame
+    /// The player's frame. M switches between the flight and the map first; on the map the game
+    /// clock runs and the flight waits. Returns the steps run.
+    fn act(&mut self, requests: Requests, frame_ticks: u64) -> Result<u32, Error> {
+        if requests.map.toggle {
+            self.mode = match self.mode {
+                Mode::Flight => Mode::Map,
+                Mode::Map => Mode::Flight,
+            };
+        }
+        match self.mode {
+            Mode::Flight => self.play(requests, frame_ticks),
+            Mode::Map => {
+                self.map.apply(&requests);
+                self.map.advance(frame_ticks);
+                Ok(0)
+            }
+        }
+    }
+
+    /// The flight's frame: the requests, then the physics steps the time since the last frame
     /// amounts to. Returns the steps run.
     fn play(&mut self, requests: Requests, frame_ticks: u64) -> Result<u32, Error> {
         if requests.toggle_hold {
@@ -269,9 +315,12 @@ impl Session {
         let due = if self.player.is_some() {
             self.replay_frame()?
         } else {
-            self.play(requests, frame_ticks)?
+            self.act(requests, frame_ticks)?
         };
-        self.view.update(&self.eva);
+        match self.mode {
+            Mode::Flight => self.view.update(&self.eva),
+            Mode::Map => self.view.update_map(&self.map),
+        }
         let mut target = Target {
             device,
             renderer: &mut self.renderer,
