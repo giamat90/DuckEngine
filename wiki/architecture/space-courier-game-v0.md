@@ -1,6 +1,6 @@
 # Space courier game, version 0: design note `[P]` (card 9-163)
 
-Status: proposal, not yet approved by the owner. The owner picked the space courier as the second showcase game on 2026-12-13 (after the demolition game, [demolition-game-v0](demolition-game-v0.md)). Section 7 lists the choices with a recommendation each; nothing below is built. Tags: `[P]` proposal, `[K]` known from memory, not checked, `[V]` checked in the code of `develop` at `b6c8270` on 2026-12-13 (read, not run).
+Status: the note was approved by the owner on 2026-12-14 (card 9-163, PR #320); the owner then gave the go for S1 with the recommendations for C1-C9, so those are the choices. The owner picked the space courier as the second showcase game on 2026-12-13 (after the demolition game, [demolition-game-v0](demolition-game-v0.md)). Section 4 has the measured result of S1 (card 9-164); nothing else is built. Tags: `[P]` proposal, `[K]` known from memory, not checked, `[V]` checked in the code of `develop` at `b6c8270` on 2026-12-13 (read, not run).
 
 ## 1. The game
 
@@ -61,9 +61,9 @@ Checked on `develop` (`b6c8270`) by reading code on 2026-12-13. The gap cards 9-
 3. **The planner's honesty.** A real transfer between planets takes months and orbital mechanics. The proposal is a fictional efficient drive (accelerate, flip, brake, choice C1) so that a trip takes days to weeks of game time, not years. For scale `[P]`: Earth to Mars at their closest is about 55 million km, which accelerating half the way and braking the other half takes about 54 days at 0.01 m/s squared (about 1 milli-g) and about 17 days at 0.1 m/s squared (about 10 milli-g); the real value is picked in card S3; the planner then aims where the destination will be at arrival.
 4. **Assets and licences.** Imagery from NASA and USGS is free to use but some sources ask for a credit, and each licence has to be checked again at download (card 9-29) `[K]`; no image is committed to the public repository.
 
-## 4. First card: feasibility of the EVA flight (to be measured)
+## 4. First card: feasibility of the EVA flight (S1, card 9-164)
 
-Nothing is measured yet. Proposed scene and pass values (choice C5 lets the owner change them).
+Proposed scene and pass values (choice C5 lets the owner change them); the measured result is in section 4.1.
 
 **Scene.** A rigid body (a capsule of 1.0 m by 0.5 m, mass 150 kg with suit and pack, `[P]`) in zero gravity, angular damping 0, `SolverConfig::gyroscopic` on. The thruster model gives push along +-x, +-y, +-z (force 10 N, `[P]`) and torque about +-x, +-y, +-z (a pair of thrusters 0.4 m from the centre, so 8 N m, `[P]`). Two controllers: manual (a scripted key sequence), and attitude hold (a torque that cancels the angular velocity). A fixed target (a dock, a box of 2 m) 20 m away along x. Start: still, then with a tumble of 0.5 rad/s about an axis drawn from the engine's own seeded random generator. 1/60 s, default solver. 20 starts per case.
 
@@ -76,7 +76,47 @@ Nothing is measured yet. Proposed scene and pass values (choice C5 lets the owne
 | Same hash twice, and with 1 and 4 workers | yes |
 | Physics step with the body and the dock | report only, no pass value (one body and a box, no basis for a budget yet) |
 
-Tool: a test in `physics` plus an example in `tools_physics3d_bench`, as the demolition card 9-143 did. The result goes to a table in this note, and the owner says go or no-go after trying it.
+Tool (as built): the test `engine/physics/tests/d3_eva_flight.rs` (a scripted pilot in test code, the astronaut and a dock box as `physics::d3` bodies) and the example `tools_physics_bench/examples/eva_flight_step.rs` for the step time, as the demolition card 9-143 did with `demolition_w1`. The result is in section 4.1.
+
+### 4.1 Measured result (card 9-164, 2026-12-14) `[V]`
+
+Measured with the test above on `develop` plus this card, debug build for the flights, release build for the step time, 1/60 s steps, 20 starts per case from the engine's own seeded generator (`Pcg32`). The pilot is a scripted controller (a metered-pulse law on the stop error predicted for full braking, with a damping term, for the attitude and for each axis); nobody has flown the astronaut by hand yet.
+
+| Measure | Pass value `[P]` | Measured | Verdict |
+|---|---|---|---|
+| Fly 19 m to the goal point (the centre 1 m before the dock face, the capsule 0.75 m from it) from a random orientation and a lateral offset of up to 1 m, and stop | at most 0.5 m and 0.1 m/s | all 20: miss under 0.001 m, speed under 0.0001 m/s; settled (within 0.1 m and under 0.02 m/s) after 38.2 to 41.6 s; the time-optimal move takes 34 s | met |
+| Push gas against the reference of push to the half way and the same push back, per axis | at most 1.05 times | 0.885 to 0.939 times (5.3 to 6.3 kg); holding for the other two minutes costs 0.04 kg | met, but see the reading below |
+| Turning gas of a whole flight (levelling from up to 180 degrees, and holding) | report only (the pass value says "plus the turning done") | 0.04 to 2.04 kg per flight | reported |
+| A tumble of 0.5 rad/s stopped by attitude hold | within 10 s | worst 1.88 s (spin under 0.02 rad/s) | met |
+| Attitude hold from any orientation | not proposed, added | after 60 s the tilt is under 0.001 rad (printed as 0.0000) and the spin under 0.02 rad/s, all 20 | measured |
+| A tumble with no hold keeps its angular momentum over 60 s (gyroscopic on) | at most 1e-3 relative | worst **3.2e-3** at 60 Hz (1.8e-3 at 120 Hz, 1.9e-3 at 240 Hz, 3.2e-3 at 480 Hz: one-off runs, only 60 Hz is in the committed test) | **not met**; the test pins 4e-3 |
+| Same hash twice, and at 1 and 4 workers | yes | yes, every step of a three-minute flight, with four parcel crates colliding beside the path so that the scheduler has pairs to share (a test checks they touch); the astronaut alone never touches anything, so contacts of the astronaut with the dock are not covered | met |
+| Physics step with the astronaut and the dock (release build, 3600 steps, thrust on every step, no contact: the dock is 21 m away) | report only | median 0.5 to 1.1 microseconds over four runs, 99th percentile 0.6 to 3.7, worst 15 to 113; one body, so no basis for a budget | reported |
+
+**Readings and what they change.**
+
+1. **The gas criterion was ill-posed.** The gas of a move is twice the momentum divided by the exhaust speed, so a slower move costs less: the pilot, which takes 40 s instead of 34 s, uses 6 to 12% less than the reference. The reference (push, flip, push back) is the cheapest move for the shortest time, not the cheapest move. The game needs a gas budget as a design number (the scene assumes an exhaust speed of 70 m/s `[P]`, an assumption of the scene and not a value taken from a real unit): 19 m costs about 6 kg here. I read the pass value as "not above 1.05 times the reference" and it holds.
+2. **The distance criterion was reworded.** "Distance to the dock face" is replaced by the distance of the capsule's centre from a goal point 1 m before the face, so that the pass value cannot be met by touching the dock.
+3. **Thrusters that are only on or off do not hold a position.** A first version of the pilot switched them fully on or off (a dead zone and a switching curve): it spent 1.46 times the reference gas, burnt about 7 kg of turning gas in three minutes holding a position, and one start of the 20 never stopped its tumble in 10 s. Metering each thruster as a share of the step (a pulse) fixed all three. So the thruster model of the game is a pulse length from 0 to 1 per step, and the human keys give 0 or 1 while the attitude hold gives any share.
+4. **The angular momentum is kept to about 0.3% in a minute, not 0.1%.** Finer steps do not bring it under 1e-3 (`f32` rounding and the first-order turn of the orientation, as the module doc of the gyroscopic term says). For a hold-on flight it does not matter (the hold zeroes the spin); for a tumble with no hold it is only a visible drift of 0.3% of the spin in a minute. The owner decides (C5) whether to accept 0.4% as the pass value or to ask for work in `physics` (a card).
+5. **Sleeping must be off for the astronaut.** The scene sets `SleepConfig::DISABLED`; with the defaults (0.05 m/s for 0.5 s) a body that drifts slowly is put to sleep `[V]` in `sleep.rs`, which I did not try in a flight.
+6. **What is not measured.** Hand flight by keyboard (the real question of risk 1), a body in contact with the dock, the cost of the pilot, a debug-versus-release comparison of the flights, and any other machine than the development machine. The numbers say the physics supports a pilot-assisted docking; whether it is fun by hand needs S4.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Level: start, any orientation
+    Level --> Fly: tilt under 0.2 rad
+    Fly --> Hold: within 0.1 m and under 0.02 m/s
+    Fly --> Level: tilt grows over 0.2 rad
+    Hold --> [*]: parcel handed over
+    note right of Level
+        torque pulses per axis, pulse share 0 to 1
+    end note
+    note right of Fly
+        push pulses per axis along the body axes
+        attitude hold runs all the time
+    end note
+```
 
 ## 5. Shape of the code (proposal)
 
@@ -107,7 +147,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 
 | Step | Card | Done when | Class |
 |---|---|---|---|
-| S1 | Feasibility of the EVA flight (section 4) | the table is filled and the owner has said go or no-go | 1 |
+| S1 | Feasibility of the EVA flight (section 4, card 9-164) | the table is filled (done, section 4.1) and the owner has said go or no-go | 1 |
 | S2 | Ephemeris module: positions of Sun, planets and Moon for a date, in `f64` (card 9-31) | tests against reference positions from JPL Horizons with a tolerance stated before measuring; a date out of range is an error value | 1 |
 | S3 | Planner: accelerate, flip, brake, with travel time and gas (card 9-32); needs the owner's choice C1 | closed-form tests; the arrival point matches the moving target within a stated tolerance; unreachable requests are error values | 1 |
 | S4 | Playable core: the astronaut, thrusters, attitude hold, a dock, HUD, reset, camera, OpenGL and Vulkan | the same script gives the same hash on Null, OpenGL and Vulkan; no allocation per warm frame (counting allocator, as in the demolition game) | 2 |
