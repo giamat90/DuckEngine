@@ -23,8 +23,8 @@ pub const MASS: f32 = 150.0;
 
 const RADIUS: f32 = 0.25;
 const HALF_HEIGHT: f32 = 0.25;
-/// The dock: a box of 2 m with its face at x = 20.
-const DOCK_CENTRE: Vec3 = Vec3::new(21.0, 0.0, 0.0);
+/// The centre of the dock: a box of 2 m with its face at x = 20.
+pub const DOCK_CENTRE: Vec3 = Vec3::new(21.0, 0.0, 0.0);
 const DOCK_HALF: f32 = 1.0;
 
 /// How the flight stands.
