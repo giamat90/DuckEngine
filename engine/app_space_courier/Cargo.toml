@@ -1,0 +1,26 @@
+[package]
+name = "app_space_courier"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+license-file.workspace = true
+description = "Layer 4 game (cards 9-166 and 9-167, S4a and S4b of the space courier game): the astronaut flight (keys to thruster pulses, the gas tank, the automatic attitude hold, the dock and the delivery, over one physics::d3 body in zero gravity) drawn lit with a third-person camera and a text overlay on OpenGL, Vulkan or the Null device, with a scripted demo flight. No keyboard control yet. No unsafe code."
+
+[dependencies]
+base = { path = "../base", version = "0.1.0" }
+platform = { path = "../platform", version = "0.1.0" }
+scene = { path = "../scene", version = "0.1.0" }
+physics = { path = "../physics", version = "0.1.0" }
+render = { path = "../render", version = "0.1.0" }
+assets = { path = "../assets", version = "0.1.0" }
+input = { path = "../input", version = "0.1.0" }
+frame = { path = "../frame", version = "0.1.0" }
+app_sprite_sample = { path = "../app_sprite_sample", version = "0.1.0" }
+app_sandbox3d = { path = "../app_sandbox3d", version = "0.1.0" }
+adapter_render_gl = { path = "../adapter_render_gl", version = "0.1.0" }
+adapter_render_vk = { path = "../adapter_render_vk", version = "0.1.0" }
+
+[lints]
+workspace = true
