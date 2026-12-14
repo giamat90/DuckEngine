@@ -37,3 +37,6 @@ Thumbs.db
 .DS_Store
 __pycache__/
 *.pyc
+
+# Planet maps downloaded by tools/imagery (card 9-180): never committed
+/assets-cache/

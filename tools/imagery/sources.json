@@ -1,0 +1,11 @@
+[
+  {
+    "name": "moon",
+    "url": "https://svs.gsfc.nasa.gov/vis/a000000/a004700/a004720/lroc_color_poles_4k.tif",
+    "filename": "lroc_color_poles_4k.tif",
+    "sha256": null,
+    "max_bytes": 20000000,
+    "credit": "NASA's Scientific Visualization Studio",
+    "output": "moon"
+  }
+]
