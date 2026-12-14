@@ -5,8 +5,9 @@
 use app_sandbox3d::renderer::LIT_GLSL;
 use app_sandbox3d::sandbox::STEP_TICKS;
 use app_space_courier::bodies::{AU, Body, Vec3d, place_distance, position, ship, stand_in};
-use app_space_courier::clock::{GameClock, LEVELS};
+use app_space_courier::clock::{END_SECONDS, GameClock, LEVELS};
 use app_space_courier::controls::Controls;
+use app_space_courier::ephemeris;
 use app_space_courier::replay::Replay;
 use app_space_courier::session::{Mode, Session, Source};
 use assets::dshd::Program;
@@ -38,65 +39,47 @@ fn near(a: f64, b: f64, relative: f64) -> bool {
 // ---- the bodies ----
 
 #[test]
-fn the_sun_stays_at_the_origin_and_the_planets_keep_their_orbit_radius() {
-    for days in [0.0, 1.0, 100.0, 365.0, 1000.0] {
+fn the_scene_has_the_ecliptic_as_its_floor_and_its_north_up() -> Result<(), String> {
+    for days in [0.0, 300.0, 5000.0, -20_000.0] {
         let t = days * DAY;
-        assert!(position(Body::Sun, t).length() < f64::MIN_POSITIVE);
-        assert!(
-            near(position(Body::Earth, t).length(), AU, 1.0e-9),
-            "{days}"
-        );
-        assert!(
-            near(position(Body::Mars, t).length(), 1.524 * AU, 1.0e-9),
-            "{days}"
-        );
-        // The ecliptic is the x-z plane of the scene (y is up).
-        assert!(position(Body::Earth, t).y.abs() < 1.0e-6);
-        assert!(position(Body::Mars, t).y.abs() < 1.0e-6);
-        assert!(position(Body::Moon, t).y.abs() < 1.0e-6);
+        for body in Body::EVERY {
+            let real = ephemeris::position(body, t).map_err(|e| format!("{e:?}"))?;
+            let drawn = position(body, t);
+            // The scene is x to the right, y up (ecliptic north), z towards the viewer: a turn of
+            // the ecliptic axes that keeps the hand.
+            assert!((drawn.x - real.x).abs() < 1.0e-3, "{body:?} x");
+            assert!((drawn.y - real.z).abs() < 1.0e-3, "{body:?} y");
+            assert!((drawn.z + real.y).abs() < 1.0e-3, "{body:?} z");
+        }
+        assert!(position(Body::Earth, t).y.abs() < 1.0e-3 * AU);
     }
+    Ok(())
 }
 
 #[test]
-fn the_moon_circles_the_earth_at_its_distance_in_its_period() {
-    for days in [0.0, 3.3, 10.0, 200.0] {
-        let t = days * DAY;
-        let from_earth = position(Body::Moon, t).minus(position(Body::Earth, t));
-        assert!(near(from_earth.length(), 3.844e8, 1.0e-9), "{days}");
-    }
-    let period = Body::Moon.period();
-    assert!(near(period / DAY, 27.321_661, 1.0e-6));
-    let from_earth = |t: f64| position(Body::Moon, t).minus(position(Body::Earth, t));
-    let (a, b) = (from_earth(5.0e5), from_earth(5.0e5 + period));
-    assert!(a.minus(b).length() < 1.0e3, "{}", a.minus(b).length());
+fn a_time_outside_the_ephemeris_gets_the_nearest_date_and_nan_gets_nothing() {
+    let (first, last) = (ephemeris::FIRST_SECONDS, ephemeris::LAST_SECONDS);
+    let early = position(Body::Mars, first - 1.0e9);
+    assert!(early.minus(position(Body::Mars, first)).length() < 1.0);
+    let late = position(Body::Mars, last + 1.0e9);
+    assert!(late.minus(position(Body::Mars, last)).length() < 1.0);
+    assert!(!position(Body::Earth, f64::NAN).length().is_finite());
+    assert!(stand_in(ship(0.0), Body::Earth, f64::NAN).is_none());
 }
 
 #[test]
-fn a_planet_is_back_after_its_period_and_not_before() {
-    for body in [Body::Earth, Body::Mars] {
-        let (start, later) = (position(body, 0.0), position(body, body.period()));
-        assert!(start.minus(later).length() < 1.0e3, "{body:?}");
-        let half = position(body, body.period() / 2.0);
-        assert!(start.minus(half).length() > AU, "{body:?}");
+fn the_periods_are_those_of_the_bodies() {
+    assert!(Body::Sun.period().abs() < f64::MIN_POSITIVE);
+    for (body, days) in [
+        (Body::Mercury, 87.969),
+        (Body::Earth, 365.256),
+        (Body::Moon, 27.3217),
+        (Body::Mars, 686.98),
+        (Body::Jupiter, 4332.59),
+        (Body::Neptune, 60_190.0),
+    ] {
+        assert!(near(body.period() / DAY, days, 1.0e-3), "{body:?}");
     }
-    assert!(near(Body::Earth.period() / DAY, 365.256, 1.0e-6));
-    assert!(near(Body::Mars.period() / DAY, 686.98, 1.0e-6));
-}
-
-#[test]
-fn earth_and_mars_come_as_close_as_half_an_au_and_as_far_as_two_and_a_half() {
-    let (mut least, mut most) = (f64::MAX, 0.0_f64);
-    for day in 0..3000 {
-        let t = f64::from(day) * DAY;
-        let d = position(Body::Earth, t)
-            .minus(position(Body::Mars, t))
-            .length()
-            / AU;
-        least = least.min(d);
-        most = most.max(d);
-    }
-    assert!((0.524..0.56).contains(&least), "{least}");
-    assert!((2.49..=2.524 + 1.0e-9).contains(&most), "{most}");
 }
 
 #[test]
@@ -210,6 +193,10 @@ fn the_clock_runs_at_the_chosen_rate_and_refuses_what_makes_no_sense() {
         near(clock.rate(), 86_400.0, 1e-12),
         "a level that is not there changes nothing"
     );
+    // The clock stops at the end of the dates the ephemeris knows.
+    clock.set_level(4);
+    clock.advance(1.0e12);
+    assert!(near(clock.seconds(), END_SECONDS, 1.0e-12));
     let before = clock.seconds();
     for bad in [-1.0, f64::NAN, f64::INFINITY] {
         clock.advance(bad);
