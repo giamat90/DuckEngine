@@ -233,7 +233,7 @@ pub fn upload(device: &mut dyn IRenderDevice, map: &Texels) -> Result<TextureId,
             width: map.width(),
             height: map.height(),
             mip_count: level_count(map.width(), map.height()),
-            format: TextureFormat::Rgba8,
+            format: TextureFormat::Rgba8Srgb,
         })
         .map_err(render)?;
     for (level, texels) in (0..).zip(&chain) {

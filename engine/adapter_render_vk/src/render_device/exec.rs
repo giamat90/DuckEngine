@@ -176,6 +176,9 @@ impl Exec<'_> {
 
     fn texture_attachment(&self, id: TextureId) -> Result<Attachment, RenderError> {
         let record = self.textures.get(id).ok_or(RenderError::InvalidHandle)?;
+        if record.sampled_only {
+            return Err(RenderError::InvalidDescription);
+        }
         let handles = self
             .resources
             .texture_handles(record.id)

@@ -1,6 +1,7 @@
 use super::*;
 use crate::font::{CHARACTERS, glyph_mesh, rows};
 use core::fmt::Write;
+use render::srgb::colour_to_linear;
 
 fn glyphs() -> Glyphs {
     Glyphs {
@@ -224,7 +225,7 @@ fn the_text_on_the_screen_is_the_text_of_the_font_not_mirrored_not_upside_down()
     let mut hud = hud(view)?;
     let lines = ["SHOTS 5/8", "DOWN 123/300"];
     hud.show(&lines);
-    let bitmap = raster(&hud, view, TEXT);
+    let bitmap = raster(&hud, view, colour_to_linear(TEXT));
     for (line, text) in lines.iter().enumerate() {
         for (slot, c) in text.chars().enumerate() {
             shows(&bitmap, (line, slot), c).map_err(Error::Render)?;
@@ -238,7 +239,7 @@ fn the_text_is_in_the_top_left_corner_and_is_big_enough_to_read() -> Result<(), 
     let view = (1280, 720);
     let mut hud = hud(view)?;
     hud.show(&["SHOTS 5/8", "DOWN 123/300"]);
-    let bitmap = raster(&hud, view, TEXT);
+    let bitmap = raster(&hud, view, colour_to_linear(TEXT));
     let set: Vec<(usize, usize)> = (0..720)
         .flat_map(|y| (0..1280).map(move |x| (x, y)))
         .filter(|(x, y)| bitmap.at(*x, *y))
@@ -267,11 +268,11 @@ fn the_shadow_is_drawn_before_the_character_and_a_little_lower_and_to_the_right(
     };
     assert_eq!(
         shadow.material.colour.map(f32::to_bits),
-        SHADOW.map(f32::to_bits)
+        colour_to_linear(SHADOW).map(f32::to_bits)
     );
     assert_eq!(
         text.material.colour.map(f32::to_bits),
-        TEXT.map(f32::to_bits)
+        colour_to_linear(TEXT).map(f32::to_bits)
     );
     let (s, t) = (shadow.model.to_cols_array(), text.model.to_cols_array());
     assert!(s[12] > t[12] && s[13] < t[13], "to the right and lower");

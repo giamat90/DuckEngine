@@ -333,3 +333,24 @@ flowchart LR
 - **Tool.** `IShaderCompiler::compile_spirv` returns the SPIR-V glslang made, with the reflection of the same source (the same SPIR-V feeds both outputs, so the two reflections are equal; a contract rule checks it). `shaderc --backend spirv` writes a SPIR-V file; `--backend glsl` (the default) is the old behaviour. glslang runs with the same arguments as before, so the SPIR-V is the Vulkan 1.0 flavour that every Vulkan 1.3 driver accepts (O3).
 - **Checked-in asset.** `engine/tools_shaderc/golden/sprite.spv.dshd`, compared with the tool output by a test (skipped, and said so, when the tools are not set up; `DUCK_REQUIRE_SHADER_TOOLS=1` makes the missing tools a failure).
 - **Not in this card.** No `VkShaderModule` (card 6-9), no validation with `spirv-val` (the driver and the validation layers do that in 6-9), no second compiler. Whether "SPIR-V direct next to SPIR-V converted to GLSL" satisfies the rule of two for the compiler path stays the owner's decision recorded as O4 (accepted for phase 6 as option a).
+
+## 16. Revision 2: sRGB textures and the sRGB lit shader (card 9-25)
+
+Colour images (planet maps) are sRGB codes; lighting adds and multiplies light, which is linear. Until now the engine lit in code values: a texel of code 128 under half the light came out as code 64, where half the linear light is code 92. This revision lets a picture be sampled as linear light and written back as a code, without changing any picture that exists.
+
+```mermaid
+flowchart LR
+  F["map file: sRGB codes"] --> T["texture, format Rgba8Srgb"]
+  T -->|"the device decodes when a shader samples it"| S["lit_srgb.frag: lit = ambient + light * diffuse, in linear light"]
+  C["colours and lights, authored as sRGB"] -->|"render::srgb, once, on the CPU"| S
+  S -->|"to_srgb in the shader"| O["8-bit target (back buffer or texture): sRGB codes"]
+  L["lit.frag, Rgba8, as before"] -.->|"not changed"| O
+```
+
+- **Port.** `TextureFormat::Rgba8Srgb`: four bytes a texel, the colour channels are sRGB codes, alpha is linear. A shader that samples it reads linear light. `write_texture`, `write_texture_level` and `read_back` keep the bytes exactly as written (no conversion on upload or read-back, at every level). It is a sampled format only: a pass whose target is an sRGB texture is `InvalidDescription` on every device, because writing to an sRGB image encodes on Vulkan and does not on OpenGL (with `FRAMEBUFFER_SRGB` off), and one rule is simpler than two behaviours. Drawing to the back buffer is as before (`Bgra8` UNORM, no sRGB swapchain: the shader encodes).
+- **Adapters.** OpenGL: internal format `SRGB8_ALPHA8`, client format `RGBA` bytes. Vulkan: `VK_FORMAT_R8G8B8A8_SRGB` (43), usage sampled plus both transfers, no colour attachment. Null: stores the bytes, refuses the target.
+- **Shader.** `engine/app_sandbox3d/shaders/lit_srgb.frag` with the unchanged `lit.vert` makes `assets/lit_srgb.dshd` and `assets/lit_srgb.spv.dshd`, constants `LIT_SRGB_GLSL` and `LIT_SRGB_SPIRV`. The existing `lit` assets are not touched, so every existing picture and every golden stream is byte for byte as before (checked: the golden test, the image tests and the contract run unchanged). The golden test also checks the new assets against the tool output.
+- **CPU side.** `render::srgb`: `to_linear`, `to_srgb`, `linear_from_byte`, `byte_from_linear`, `colour_to_linear`, `rgb_to_linear` (IEC 61966-2-1). The decoder passes values above one (a glow stays a glow) and maps below zero and NaN to zero; the encoder clamps to 0 to 1.
+- **Tests.** The contract suite (every device: Null, OpenGL, Vulkan) has an sRGB case: codes come back as written at level 0 after a level 1 write, and an sRGB texture is not a render target; two flawed devices (one converts the codes, one draws into the texture) must fail it. The image test of `app_sandbox3d` (OpenGL and Vulkan, devices required) lights a box of known texels with ambient light only and reads the middle pixel: full light gives the code back (128), half the linear light gives 92 (not 64), and the same bytes in a plain `Rgba8` texture give 188, so the format is what decides. Making either adapter store the texture as plain RGBA fails it (tried).
+- **Not in this card.** The mip chain of `render::mips` still averages codes (a mean of codes is a little dark; the `dtex` chain of `tools_assetc` the same); an sRGB swapchain or `FRAMEBUFFER_SRGB`; HDR; sRGB render targets; compressed formats. A card for the gamma-correct chain is in the Backlog.
+

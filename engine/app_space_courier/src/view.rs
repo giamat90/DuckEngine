@@ -19,6 +19,7 @@ use render::camera::PerspectiveCamera;
 use render::ids::TextureId;
 use render::lit::{DirectionalLight, Material};
 use render::mesh_scene::{MeshInstance, MeshRef, MeshScene};
+use render::srgb::{colour_to_linear, rgb_to_linear};
 use scene::Transform3D;
 
 /// The colour of space, which the frame is cleared to.
@@ -55,13 +56,23 @@ const MARKER_OFFSETS: [Vec3; 4] = [
     Vec3::new(0.0, 0.0, -0.8),
 ];
 
+/// A light written as colours (sRGB, like every colour typed in this module), given to the scene in
+/// linear light, the light the lit sRGB shader adds up (card 9-25).
+fn linear_light(direction: Vec3, colour: [f32; 3], ambient: [f32; 3]) -> DirectionalLight {
+    DirectionalLight {
+        direction,
+        colour: rgb_to_linear(colour),
+        ambient: rgb_to_linear(ambient),
+    }
+}
+
 /// The light: the Sun, from one side, with a little light that bounces.
 fn sun() -> DirectionalLight {
-    DirectionalLight {
-        direction: Vec3::new(-0.5, -0.3, -0.8),
-        colour: [1.0, 0.97, 0.9],
-        ambient: [0.12, 0.12, 0.16],
-    }
+    linear_light(
+        Vec3::new(-0.5, -0.3, -0.8),
+        [1.0, 0.97, 0.9],
+        [0.12, 0.12, 0.16],
+    )
 }
 
 /// The aspect of a view.
@@ -219,7 +230,9 @@ impl View {
         let instance = MeshInstance {
             mesh: MeshRef(mesh),
             model: transform.to_mat4(),
-            material: Material { colour },
+            material: Material {
+                colour: colour_to_linear(colour),
+            },
             texture: self.texture,
         };
         // The capacity is the most the scene ever holds; a full scene would only drop a beacon.
@@ -303,7 +316,7 @@ impl View {
         }
         // The light travels from the Sun to the ship.
         let mut light = sun();
-        light.ambient = MAP_AMBIENT;
+        light.ambient = rgb_to_linear(MAP_AMBIENT);
         if let Some(from_sun) = stand_in(eye, Body::Sun, t) {
             light.direction = from_sun.position * (-1.0 / from_sun.position.length());
         }

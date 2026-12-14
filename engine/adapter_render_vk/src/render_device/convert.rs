@@ -95,6 +95,7 @@ pub fn texture_format(format: port::TextureFormat) -> TextureFormat {
     match format {
         port::TextureFormat::Rgba8 => TextureFormat::Rgba8,
         port::TextureFormat::Bgra8 => TextureFormat::Bgra8,
+        port::TextureFormat::Rgba8Srgb => TextureFormat::Rgba8Srgb,
         port::TextureFormat::Depth32F => TextureFormat::Depth32F,
     }
 }

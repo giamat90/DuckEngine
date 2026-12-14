@@ -45,7 +45,7 @@ Checked on `develop` (`b6c8270`) by reading code on 2026-12-13. The gap cards 9-
 | A body in zero gravity pushed by thrusters | `World::apply_force` and `apply_torque` (one step), `Config::gravity` is a vector so it can be zero `[V]`; a gyroscopic term (a tumbling body keeps its angular momentum) exists for 3D only and `SolverConfig::gyroscopic` is **off by default** `[V]` | the scene must set `gyroscopic: true`; how a 6-thruster body feels is not measured (section 4) |
 | Lit, textured sphere for a planet | `write_sphere` in `render/src/shapes.rs` `[V]`; the demolition game lights its scene with the light block of `app_sandbox3d`, which would stand for the Sun | texture direction may be mirrored (card 9-33); the light is not checked for this use |
 | Planet imagery | `tools_assetc` reads PPM and PAM only, no PNG, JPEG or TIFF `[V]` | card 9-21 (PNG) and card 9-29 (fetch and convert pipeline, a third-party library or tool, a governance step) |
-| Colour correctness of images | `TextureFormat` has `Rgba8`, `Bgra8`, `Depth32F` only, no sRGB handling in the adapters `[V]` | card 9-25 (public render port, Class 2) |
+| Colour correctness of images | `TextureFormat` had `Rgba8`, `Bgra8`, `Depth32F` only, no sRGB handling in the adapters `[V]` | card 9-25 (public render port, Class 2), built: render-port-v0 section 16, used by the courier in section 5.11 |
 | Texture size | the port's default `max_texture_size` is 4096 and the OpenGL and Vulkan adapters report that or the smaller device limit `[V]` | card 9-28, after the proof of concept |
 | Depth over huge distances | `DepthState` has `test` and `write` only, no reverse-Z or other compare `[V]` | card 9-26; avoided in version 0 by scaled stand-ins (section 3) |
 | Positions of 1 AU and more | `base` has `f64` maths (`dmath`) but no `f64` vector type `[V]` | card 9-27; version 0 keeps the types in the game crate |
@@ -336,7 +336,7 @@ flowchart LR
 
 The window reads `<folder>/earth.dtex`, `moon.dtex` and `mars.dtex` (default folder `assets-cache/maps`, relative to where the game is run; `--maps DIR` names another) and uses each good file in place of that body's test picture (section 5.8). The Null-device runs and the tests never read the files, so the state hash cannot depend on them. A body with no file keeps its test picture without a word; a file that is there and cannot be used is named on standard error with the reason, and the test picture stays; `--maps` naming something that is not a folder is also said.
 
-A file is untrusted data. It is opened once and at most 64 MiB are read (a 4096 by 2048 dtex with its mip levels is 45 MB; a square 4096 by 4096 one is about 85 MB and is refused, on purpose); it must be a valid `dtex` (magic, version, format, mip count, lengths, no trailing data) and at most 4096 texels on a side. Only its first level is used, turned for the stock sphere as in 5.8 (the device makes its own mip levels); the sRGB flag of the file is ignored, as for the test picture, until the sRGB lighting card (9-25). The texture that is replaced is given back to the device. Peak memory at start is about four times the file (read, copy, turned copy, mip chain). The Moon hash was pinned in `tools/imagery/sources.json` after a person had looked at the downloaded file (4096 by 2048, 24-bit RGB, 13095388 bytes).
+A file is untrusted data. It is opened once and at most 64 MiB are read (a 4096 by 2048 dtex with its mip levels is 45 MB; a square 4096 by 4096 one is about 85 MB and is refused, on purpose); it must be a valid `dtex` (magic, version, format, mip count, lengths, no trailing data) and at most 4096 texels on a side. Only its first level is used, turned for the stock sphere as in 5.8 (the device makes its own mip levels); the sRGB flag of the file is ignored (every map is sRGB: the texture is made as `Rgba8Srgb` since card 9-25, section 5.11). The texture that is replaced is given back to the device. Peak memory at start is about four times the file (read, copy, turned copy, mip chain). The Moon hash was pinned in `tools/imagery/sources.json` after a person had looked at the downloaded file (4096 by 2048, 24-bit RGB, 13095388 bytes).
 
 ```mermaid
 flowchart TD
@@ -349,6 +349,18 @@ flowchart TD
     V -- yes --> U[turn for the sphere, upload, mip levels]
     U --> X[replace the map of the body, free the old texture]
     N[Null device and tests] -. never read files .-> S
+```
+
+### 5.11 Linear light (card 9-25, S8e)
+
+The courier draws with the sRGB lit shader (`LIT_SRGB_GLSL`, `LIT_SRGB_SPIRV`, render-port-v0 section 16). The map textures are made as `Rgba8Srgb`, so the device hands the shader linear light; every colour the courier types (body colours, the suit, the beacons, the text and its shadow) and the light (the Sun and the ambient light of the flight and of the map) is an sRGB value and is converted to linear light once, where it enters the scene (`View::push`, `linear_light`, the HUD). What this changes to the eye: the lit side of a body is brighter and its terminator softer than when the lighting was done on codes, a body in ambient light only looks as it did (the ambient values are decoded, not retuned), and the text is as before. The Null-device runs and the state hashes do not depend on it. Not done: the mip chain still averages codes (a little dark for a far body), and the sphere's edge is still the stock tessellation.
+
+```mermaid
+flowchart LR
+    A["authored colours and lights (sRGB)"] -->|"render::srgb, once"| B[scene in linear light]
+    M["map.dtex: sRGB codes"] --> U["upload as Rgba8Srgb"] --> B
+    B --> S[lit_srgb shader: light in linear, write sRGB code]
+    S --> W[window, OpenGL and Vulkan]
 ```
 
 ## 6. Proposed cards
@@ -364,7 +376,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window, section 5.7) | each delivery has a recorded win and loss that a test plays back | 1 |
-| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8; S8c, card 9-180, built: the imagery script for the Moon, section 5.9; S8d, card 9-181, built: the window loads the real maps, section 5.10 | the Moon and Mars show their map the right way round on both backends | 2 |
+| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8; S8c, card 9-180, built: the imagery script for the Moon, section 5.9; S8d, card 9-181, built: the window loads the real maps, section 5.10; S8e, card 9-25, built: sRGB lighting, section 5.11 | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.
 

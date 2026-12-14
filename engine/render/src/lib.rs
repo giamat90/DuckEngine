@@ -22,4 +22,5 @@ pub mod null;
 pub mod scene;
 pub mod shapes;
 pub mod sprite;
+pub mod srgb;
 pub mod stream;

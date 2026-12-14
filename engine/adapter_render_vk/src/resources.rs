@@ -33,11 +33,12 @@ use crate::vk_resource::{
     ACCESS_TRANSFER_READ, ACCESS_TRANSFER_WRITE, ADDRESS_CLAMP_TO_EDGE, ADDRESS_REPEAT,
     ASPECT_DEPTH, BUFFER_USAGE_INDEX, BUFFER_USAGE_TRANSFER_DST, BUFFER_USAGE_UNIFORM,
     BUFFER_USAGE_VERTEX, BufferCopy, FEATURE_TRANSFER_SRC, FILTER_LINEAR, FILTER_NEAREST,
-    FORMAT_D32_SFLOAT, FORMAT_R8G8B8A8_UNORM, IMAGE_TYPE_2D, IMAGE_USAGE_DEPTH_ATTACHMENT,
-    IMAGE_USAGE_SAMPLED, IMAGE_USAGE_TRANSFER_DST, IMAGE_USAGE_TRANSFER_SRC, ImageCreateInfo,
-    LAYOUT_DEPTH_ATTACHMENT, LAYOUT_SHADER_READ, LAYOUT_TRANSFER_DST, LOD_CLAMP_NONE,
-    MIPMAP_LINEAR, MIPMAP_NEAREST, SAMPLES_1, STAGE_ALL_TRANSFER, STYPE_IMAGE_CREATE_INFO,
-    STYPE_SAMPLER_CREATE_INFO, SamplerCreateInfo, SamplerHandle, TILING_OPTIMAL,
+    FORMAT_D32_SFLOAT, FORMAT_R8G8B8A8_SRGB, FORMAT_R8G8B8A8_UNORM, IMAGE_TYPE_2D,
+    IMAGE_USAGE_DEPTH_ATTACHMENT, IMAGE_USAGE_SAMPLED, IMAGE_USAGE_TRANSFER_DST,
+    IMAGE_USAGE_TRANSFER_SRC, ImageCreateInfo, LAYOUT_DEPTH_ATTACHMENT, LAYOUT_SHADER_READ,
+    LAYOUT_TRANSFER_DST, LOD_CLAMP_NONE, MIPMAP_LINEAR, MIPMAP_NEAREST, SAMPLES_1,
+    STAGE_ALL_TRANSFER, STYPE_IMAGE_CREATE_INFO, STYPE_SAMPLER_CREATE_INFO, SamplerCreateInfo,
+    SamplerHandle, TILING_OPTIMAL,
 };
 use std::rc::Rc;
 
@@ -68,6 +69,8 @@ pub enum TextureFormat {
     Rgba8,
     /// 8-bit BGRA, unsigned normalised.
     Bgra8,
+    /// 8-bit RGBA, sRGB codes decoded to linear when sampled (sampled only, never a target).
+    Rgba8Srgb,
     /// 32-bit float depth.
     Depth32F,
 }
@@ -77,13 +80,14 @@ impl TextureFormat {
         match self {
             Self::Rgba8 => FORMAT_R8G8B8A8_UNORM,
             Self::Bgra8 => FORMAT_B8G8R8A8_UNORM,
+            Self::Rgba8Srgb => FORMAT_R8G8B8A8_SRGB,
             Self::Depth32F => FORMAT_D32_SFLOAT,
         }
     }
 
     fn aspect(self) -> u32 {
         match self {
-            Self::Rgba8 | Self::Bgra8 => ASPECT_COLOR,
+            Self::Rgba8 | Self::Bgra8 | Self::Rgba8Srgb => ASPECT_COLOR,
             Self::Depth32F => ASPECT_DEPTH,
         }
     }
@@ -94,7 +98,7 @@ impl TextureFormat {
     /// The layout a never-written or just-read texture settles in.
     fn resting_layout(self) -> u32 {
         match self {
-            Self::Rgba8 | Self::Bgra8 => LAYOUT_SHADER_READ,
+            Self::Rgba8 | Self::Bgra8 | Self::Rgba8Srgb => LAYOUT_SHADER_READ,
             Self::Depth32F => LAYOUT_DEPTH_ATTACHMENT,
         }
     }
@@ -498,6 +502,9 @@ impl Resources {
                     | IMAGE_USAGE_TRANSFER_DST
                     | IMAGE_USAGE_TRANSFER_SRC
                     | IMAGE_USAGE_COLOR_ATTACHMENT
+            }
+            TextureFormat::Rgba8Srgb => {
+                IMAGE_USAGE_SAMPLED | IMAGE_USAGE_TRANSFER_DST | IMAGE_USAGE_TRANSFER_SRC
             }
             TextureFormat::Depth32F if texture.readable => {
                 IMAGE_USAGE_DEPTH_ATTACHMENT | IMAGE_USAGE_TRANSFER_SRC
