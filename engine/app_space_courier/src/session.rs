@@ -1,11 +1,13 @@
 //! A session: the flight, its view and its renderer, driven one frame at a time.
 
+use crate::bodies::Body;
 use crate::controls::{Controls, Requests};
 use crate::demo;
 use crate::eva::{Eva, Start};
 use crate::font;
 use crate::game::{Game, GameError};
 use crate::hud::{Glyphs, INSTANCES};
+use crate::imagery;
 use crate::map::Map;
 use crate::recording::{DeliveryReplay, Recording};
 use crate::replay::{Player, Recorder, Replay, Verdict};
@@ -19,7 +21,7 @@ use base::math::{Quat, Vec3};
 use frame::FixedStep;
 use platform::window::Event;
 use render::device::IRenderDevice;
-use render::ids::SurfaceId;
+use render::ids::{SurfaceId, TextureId};
 
 /// Gas in the tank at the start (kg): the 19 m of the demo cost about 6, the rest is for turning.
 pub const START_GAS: f32 = 12.0;
@@ -58,6 +60,29 @@ pub enum Mode {
     Flight,
     /// The map of the solar system: the game clock runs, the flight waits.
     Map,
+}
+
+/// Gives back the textures of `maps` and passes `error` on.
+fn give_back(device: &mut dyn IRenderDevice, maps: Vec<(Body, TextureId)>, error: Error) -> Error {
+    for (_, texture) in maps {
+        device.destroy_texture(texture);
+    }
+    error
+}
+
+/// The test map of each body that has one, on `device`; when one fails the ones made before it
+/// are given back.
+fn body_maps(device: &mut dyn IRenderDevice) -> Result<Vec<(Body, TextureId)>, Error> {
+    let mut maps = Vec::new();
+    for body in Body::ALL.into_iter().filter(|b| imagery::has_map(*b)) {
+        let map = imagery::graticule(body.colour()).for_sphere();
+        let texture = match imagery::upload(device, &map) {
+            Ok(texture) => texture,
+            Err(e) => return Err(give_back(device, maps, e)),
+        };
+        maps.push((body, texture));
+    }
+    Ok(maps)
 }
 
 /// One running flight with its renderer.
@@ -100,6 +125,7 @@ impl Session {
             .overlay_texture()
             .unwrap_or_else(|| renderer.texture());
         let mut view = View::new(plain, size)?;
+        view.set_maps(&body_maps(device)?);
         if let Some(texture) = renderer.overlay_texture() {
             view.set_glyphs(Glyphs {
                 first_mesh,

@@ -297,6 +297,23 @@ stateDiagram-v2
     Over --> Choose: R
 ```
 
+### 5.8 Maps on the bodies (card 9-178, S8a)
+
+The map draws the Earth, the Moon and Mars with a picture instead of a flat colour: `engine/app_space_courier/src/imagery.rs`. A picture is a map as an atlas draws it (north up, east to the right, longitude 0 in the middle, equirectangular). The renderer's stock sphere runs its U towards the west and starts at longitude 0, so `Texels::for_sphere` mirrors the picture and shifts it half a turn before it is uploaded; the tests walk the vertices of the stock sphere and check that the marks of the picture land at the right longitude and latitude, without a device.
+
+Version 0 shows a test picture (`graticule`): the body's colour, a darker line every 30 degrees, longitude 0 in white, a red cap in the north, a blue cap in the south and a violet square at 90 degrees east and 45 degrees north, the one mark a mirror image would move. No real image is in the repository: real maps, the download and the conversion come in the next cards of S8 (NASA Moon Kit and USGS Mars, converted by a dev-time Python script with Pillow; both are owner choices of 2026-12-14 and need a `THIRD_PARTY.md` row, a governance step), and sRGB-correct lighting is card 9-25.
+
+Orientation is kept simple: the axis of every body is ecliptic north (no tilt), the Moon shows the Earth its longitude 0 (it is tidally locked), the other bodies do not spin. A body with a map is drawn in white so the map keeps its colours; the marker that stands in for a body too small to see stays plain.
+
+```mermaid
+flowchart LR
+    G[graticule: map, north up, east right] --> T[for_sphere: mirror and half turn]
+    T --> U[upload with mip levels]
+    U --> V[View.set_maps: body to texture]
+    V --> D[add_body: sphere with the map, turned by orientation]
+    O[orientation: Moon faces Earth] --> D
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -310,7 +327,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window, section 5.7) | each delivery has a recorded win and loss that a test plays back | 1 |
-| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28) | the Moon and Mars show their map the right way round on both backends | 2 |
+| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8 | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.
 
