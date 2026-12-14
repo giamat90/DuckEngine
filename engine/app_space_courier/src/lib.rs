@@ -12,6 +12,7 @@ pub mod bodies;
 pub mod cli;
 pub mod clock;
 pub mod controls;
+pub mod delivery;
 pub mod demo;
 pub mod ephemeris;
 pub mod eva;
