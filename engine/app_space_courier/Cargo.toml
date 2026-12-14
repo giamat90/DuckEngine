@@ -1,0 +1,16 @@
+[package]
+name = "app_space_courier"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+license-file.workspace = true
+description = "Layer 4 game (card 9-166, S4a of the space courier game): the headless core of the astronaut flight: keys to thruster pulses, the gas tank, the automatic attitude hold, the dock and the delivery, over one physics::d3 body in zero gravity. No window and no render yet. No unsafe code."
+
+[dependencies]
+base = { path = "../base", version = "0.1.0" }
+physics = { path = "../physics", version = "0.1.0" }
+
+[lints]
+workspace = true
