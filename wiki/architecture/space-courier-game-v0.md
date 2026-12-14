@@ -314,6 +314,24 @@ flowchart LR
     O[orientation: Moon faces Earth] --> D
 ```
 
+### 5.9 The imagery script (card 9-180, S8c)
+
+`tools/imagery/imagery.py` brings a real map to the machine of the person who asks for it; the game and the engine never run it. Three commands: `pin` downloads once, prints the SHA-256 and keeps nothing (a person looks at the file and records the hash in `tools/imagery/sources.json`); `fetch` downloads into the git-ignored folder `assets-cache/imagery`; `build` fetches, converts and writes `assets-cache/maps/<name>.dtex` and `CREDITS-<name>.txt`. A source whose hash is `null` is not fetched. The first source is the Moon: the NASA SVS CGI Moon Kit file `lroc_color_poles_4k.tif` (4096 by 2048, 24-bit RGB, 12.5 MB; the 2025 colour files are 16-bit, which Pillow cannot read, so the 2019 file is used; the page does not state its colour space, which is assumed to be sRGB and marked as such in the dtex).
+
+Rules the script keeps: only `https`, only the hosts in `ALLOWED_HOSTS` (checked again after a redirect), a download cut at the size the manifest states, a file whose hash differs is refused and leaves nothing, a second run downloads nothing, a picture larger than 4096 texels is shrunk and never enlarged, and an image that is not 8-bit RGB is refused. Pillow only reads and shrinks the image; the dtex is made by `tools_assetc`. No image is in the repository: `/assets-cache/` is ignored by git. The credits file says NASA is acknowledged as the source, that the use is not endorsed by NASA and that no NASA logo is used.
+
+```mermaid
+flowchart LR
+    M[sources.json: url, size cap, sha256 or null] --> F{sha256 recorded?}
+    F -- no --> PIN[pin: download once, print the hash, keep nothing]
+    F -- yes --> G[fetch: https, allowed host, size cap, hash check]
+    G --> C[Pillow: read 8-bit RGB, shrink to at most 4096]
+    C --> P[PPM, not kept]
+    P --> A[tools_assetc: sRGB dtex]
+    A --> O[assets-cache/maps/moon.dtex and CREDITS-moon.txt]
+    O -.next card 9-181.-> GAME[the game loads it, or keeps the grid]
+```
+
 ## 6. Proposed cards
 
 Ids are given when the cards are created, after approval. Classes are expected ones; the classifier decides. Existing Backlog cards are named where they fit.
@@ -327,7 +345,7 @@ Ids are given when the cards are created, after approval. Classes are expected o
 | S5 | Record and replay of a flight (built, card 9-169) | a replay ends with the same hash as the flight | 2 |
 | S6 | Map view and time compression with scaled stand-ins (built, card 9-171; the first picture used circular placeholder orbits, S2 replaced them; the picture was compared by eye on OpenGL and Vulkan, not pixel by pixel) | the same inputs draw the same picture on both backends; planets keep their angular size | 1 |
 | S7 | Three deliveries (Earth orbit to the Moon, Moon to Mars orbit, a longer one), scoring, win and lose, a replay of each (S7a, card 9-176, built headless, section 5.6; S7b, card 9-177, the window, section 5.7) | each delivery has a recorded win and loss that a test plays back | 1 |
-| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8 | the Moon and Mars show their map the right way round on both backends | 2 |
+| S8 | Real imagery (cards 9-21, 9-25, 9-29, 9-33, later 9-26, 9-28); S8a, card 9-178, built: the wiring with a test picture, section 5.8; S8c, card 9-180, built: the imagery script for the Moon, section 5.9 | the Moon and Mars show their map the right way round on both backends | 2 |
 
 Not in version 0: save games (card 9-30), a gamepad (card 9-23), beyond the solar system, depth precision work (card 9-26), textures over 4096 (card 9-28), shadows, a ship interior, menus.
 
