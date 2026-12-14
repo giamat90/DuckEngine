@@ -22,6 +22,7 @@ use frame::FixedStep;
 use platform::window::Event;
 use render::device::IRenderDevice;
 use render::ids::{SurfaceId, TextureId};
+use std::path::Path;
 
 /// Gas in the tank at the start (kg): the 19 m of the demo cost about 6, the rest is for turning.
 pub const START_GAS: f32 = 12.0;
@@ -83,6 +84,16 @@ fn body_maps(device: &mut dyn IRenderDevice) -> Result<Vec<(Body, TextureId)>, E
         maps.push((body, texture));
     }
     Ok(maps)
+}
+
+/// What loading the map files did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MapReport {
+    /// The bodies whose map is now the one from a file.
+    pub loaded: Vec<Body>,
+    /// The bodies whose file was there and could not be used, with the reason; their test picture
+    /// stays.
+    pub problems: Vec<(Body, String)>,
 }
 
 /// One running flight with its renderer.
@@ -151,6 +162,40 @@ impl Session {
             steps: 0,
             frames: 0,
         })
+    }
+
+    /// Reads the map file of each body that has one in `dir` (see [`imagery::read_map`]) and makes it
+    /// the map of that body; the test picture it replaces is given back to `device`. A body with no
+    /// file, or with a file that cannot be used, keeps its test picture.
+    pub fn load_maps(&mut self, device: &mut dyn IRenderDevice, dir: &Path) -> MapReport {
+        let mut report = MapReport::default();
+        for body in Body::ALL.into_iter().filter(|b| imagery::has_map(*b)) {
+            let one = self.load_map(device, dir, body);
+            match one {
+                Ok(true) => report.loaded.push(body),
+                Err(reason) => report.problems.push((body, reason)),
+                Ok(false) => (),
+            }
+        }
+        report
+    }
+
+    /// One body's map from its file: `Ok(false)` when there is no file.
+    fn load_map(
+        &mut self,
+        device: &mut dyn IRenderDevice,
+        dir: &Path,
+        body: Body,
+    ) -> Result<bool, String> {
+        let Some(read) = imagery::read_map(dir, body) else {
+            return Ok(false);
+        };
+        let texels = read.map_err(|e| e.to_string())?;
+        let texture = imagery::upload(device, &texels.for_sphere()).map_err(|e| e.to_string())?;
+        if let Some(old) = self.view.replace_map(body, texture) {
+            device.destroy_texture(old);
+        }
+        Ok(true)
     }
 
     /// Takes in one window event.

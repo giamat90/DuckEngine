@@ -5,6 +5,7 @@
 use crate::cli::{Args, Play, Report, RunError};
 use crate::eva::Outcome;
 use crate::game::Game;
+use crate::imagery;
 use crate::recording::Recording;
 use crate::replay::{MAX_FILE_BYTES, ParseError};
 use crate::session::{Session, Source};
@@ -73,6 +74,8 @@ pub struct Job {
     pub replay: Option<Recording>,
     /// Write the flight here when the run ends.
     pub record: Option<PathBuf>,
+    /// Where the window looks for the map files; the default folder when `None`.
+    pub maps: Option<PathBuf>,
 }
 
 impl Job {
@@ -134,6 +137,7 @@ fn job_of(args: &Args) -> Result<Job, RunError> {
         play: args.play,
         replay: args.replay.as_deref().map(read_replay).transpose()?,
         record: args.record.clone(),
+        maps: args.maps.clone(),
     })
 }
 
@@ -247,6 +251,24 @@ fn draw_frame<D: Backend>(
     Ok(Step::Drawn)
 }
 
+/// Reads the map files into the window's session and says on standard error what could not be
+/// used; a body without a good file keeps its test picture.
+fn load_maps(session: &mut Session, device: &mut dyn IRenderDevice, job: &Job) {
+    let dir = job
+        .maps
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(imagery::DEFAULT_MAPS));
+    if job.maps.is_some() && !dir.is_dir() {
+        eprintln!(
+            "maps: {} is not a folder; the test pictures stay",
+            dir.display()
+        );
+    }
+    for (body, reason) in session.load_maps(device, &dir).problems {
+        eprintln!("map of {}: {reason}; the test picture stays", body.name());
+    }
+}
+
 fn run_window<D: Backend>(
     frames: Option<u32>,
     title: &'static str,
@@ -267,6 +289,7 @@ fn run_window<D: Backend>(
     let session = Session::new(&mut opened.device, &program, (surface, size), job.source())
         .map_err(failed)?;
     let mut session = job.start(session)?;
+    load_maps(&mut session, &mut opened.device, job);
     let mut queue = EventQueue::with_capacity(EVENT_CAPACITY);
     let mut last = Instant::now();
     let mut timing = Timing::default();

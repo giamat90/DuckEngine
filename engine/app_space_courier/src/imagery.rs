@@ -17,12 +17,23 @@
 
 use crate::bodies::{Body, position};
 use app_sandbox3d::Error;
+use assets::dtex::Texture;
 use base::math::{Quat, Vec3};
 use render::desc::{Rect, TextureDesc, TextureFormat};
 use render::device::IRenderDevice;
 use render::ids::TextureId;
 use render::mips::{level_count, level_size, mip_chain};
+use std::io::Read;
+use std::path::Path;
 
+/// Where the maps are looked for when the command line does not say: the folder `tools/imagery`
+/// writes to, from the folder the game is run in.
+pub const DEFAULT_MAPS: &str = "assets-cache/maps";
+/// The largest map file read, bytes: a 4096 by 2048 `dtex` with its mip levels is 45 MB. (A square
+/// 4096 by 4096 one is about 85 MB and is refused; that is the limit, on purpose.)
+pub const MAX_MAP_BYTES: u64 = 64 * 1024 * 1024;
+/// The most texels a map may have on a side (the render port's limit).
+pub const MAX_MAP_SIDE: u32 = 4096;
 /// Texels across a graticule.
 pub const WIDTH: u32 = 256;
 /// Texels down a graticule.
@@ -240,4 +251,40 @@ pub fn upload(device: &mut dyn IRenderDevice, map: &Texels) -> Result<TextureId,
         }
     }
     Ok(texture)
+}
+
+/// The picture in the bytes of a `dtex` (its first level; the device makes its own mip levels).
+fn decode(bytes: &[u8]) -> Result<Texels, Error> {
+    let bad = |what: &str| Error::Render(format!("map file refused: {what}"));
+    let texture = Texture::parse(bytes).map_err(|e| bad(&e.to_string()))?;
+    let (width, height) = (texture.width(), texture.height());
+    if width > MAX_MAP_SIDE || height > MAX_MAP_SIDE {
+        return Err(bad("larger than 4096 texels"));
+    }
+    let level = texture.mip(0).ok_or_else(|| bad("no first level"))?;
+    Texels::from_rgba(width, height, level.bytes.to_vec()).ok_or_else(|| bad("empty picture"))
+}
+
+/// The map of `body` in `dir`, from the file `<body>.dtex` (the name in lower case). `None` when
+/// there is no such file; an error when there is one and it cannot be used (not a file, too large,
+/// not a `dtex`, truncated, too wide). The file is opened once and at most [`MAX_MAP_BYTES`] bytes
+/// are read, so a file that grows while it is read cannot make the read unbounded.
+#[must_use]
+pub fn read_map(dir: &Path, body: Body) -> Option<Result<Texels, Error>> {
+    let path = dir.join(format!("{}.dtex", body.name().to_ascii_lowercase()));
+    let refused = |what: String| Error::Render(format!("map file refused: {what}"));
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(refused(e.to_string()))),
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_MAP_BYTES + 1).read_to_end(&mut bytes);
+    Some(match read {
+        Err(e) => Err(refused(e.to_string())),
+        Ok(_) if bytes.len() as u64 > MAX_MAP_BYTES => {
+            Err(refused("larger than the limit".to_owned()))
+        }
+        Ok(_) => decode(&bytes),
+    })
 }

@@ -11,7 +11,7 @@ pub use app_sandbox3d::cli::{
 };
 
 /// The usage line.
-pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--practice] [--record FILE] [--replay FILE]  (the window plays the deliveries: choose a mission and a thrust, watch the transit, dock; --practice: fly the astronaut alone with the map, no deliveries (the window only: ignored with --null and --demo); --null: no window, needs --frames or --replay, and flies the scripted demo; --record: write the flight since the last reset, or the delivery since its arrival with its mission and thrust (the key changes and the final state hash), to FILE when the run ends; --replay: play a recorded flight one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --demo, --record or --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard)";
+pub const USAGE: &str = "usage: app_space_courier [--frames N] [--null] [--vulkan] [--demo] [--practice] [--record FILE] [--replay FILE] [--maps DIR]  (the window plays the deliveries: choose a mission and a thrust, watch the transit, dock; --practice: fly the astronaut alone with the map, no deliveries (the window only: ignored with --null and --demo); --null: no window, needs --frames or --replay, and flies the scripted demo; --record: write the flight since the last reset, or the delivery since its arrival with its mission and thrust (the key changes and the final state hash), to FILE when the run ends; --replay: play a recorded flight one physics step per frame, check it ends on the recorded hash and exit with code 1 if not; not with --demo, --record or --frames; --vulkan: draw with Vulkan 1.3 instead of OpenGL 4.5; --demo: the astronaut flies the scripted demo, not the keyboard; --maps: where the real maps of the Earth, the Moon and Mars are looked for as earth.dtex, moon.dtex and mars.dtex, default assets-cache/maps, made by tools/imagery; a body without a good file keeps its test picture)";
 
 /// What the window plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,6 +40,8 @@ pub struct Args {
     pub record: Option<PathBuf>,
     /// Play the flight recorded in this file and check its final hash.
     pub replay: Option<PathBuf>,
+    /// Look for the map files of the bodies in this folder (default `assets-cache/maps`).
+    pub maps: Option<PathBuf>,
 }
 
 /// Why the command line was refused.
@@ -55,7 +57,7 @@ pub enum ArgsError {
     NullNeedsFrames,
     /// `--vulkan` together with `--null`.
     VulkanWithNull,
-    /// `--record` or `--replay` without a file name.
+    /// `--record`, `--replay` or `--maps` without a file or folder name.
     MissingPath(&'static str),
     /// `--replay` with `--demo`, `--record` or `--frames`.
     ReplayAlone,
@@ -112,6 +114,7 @@ impl Args {
                 "--practice" => parsed.play = Play::Practice,
                 "--record" => parsed.record = Some(path_value(args.next(), "--record")?),
                 "--replay" => parsed.replay = Some(path_value(args.next(), "--replay")?),
+                "--maps" => parsed.maps = Some(path_value(args.next(), "--maps")?),
                 _ => return Err(ArgsError::Unknown(flag)),
             }
         }
