@@ -8,13 +8,16 @@
 //! is copied from `app_demolition` (choice C6a of the note).
 
 pub mod app;
+pub mod bodies;
 pub mod cli;
+pub mod clock;
 pub mod controls;
 pub mod demo;
 pub mod eva;
 pub mod font;
 pub mod hold;
 pub mod hud;
+pub mod map;
 pub mod replay;
 pub mod session;
 pub mod thrusters;

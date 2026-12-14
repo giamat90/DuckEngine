@@ -34,7 +34,7 @@ const VIEW: (u32, u32) = (800, 450);
 /// The demo: 10 s of push, 18.5 s of coast, 10 s of brake, and a little more.
 const DEMO_FRAMES: u32 = 2400;
 /// The characters of the three lines of key hints (spaces left out).
-const KEY_HINTS: usize = 14 + 12 + 11;
+const KEY_HINTS: usize = 14 + 12 + 15;
 
 fn ok<T, E: Debug>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|e| format!("{e:?}"))

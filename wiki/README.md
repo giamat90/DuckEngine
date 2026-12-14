@@ -3,6 +3,7 @@
 > **Status: PROPOSAL v1.64 (2026-11-17).** Decisions recorded so far are marked "decided by owner"; everything else is a proposal.
 >
 > **Changelog**
+> - **v1.222** - Card 9-171 (Class 1 expected, S6 of the space courier game): the map view and the time compression (M, 1-5, Tab) with scaled stand-ins of Sun, Earth, Moon and Mars; section 5.3 of `architecture/space-courier-game-v0.md` explains them with a Mermaid view and states that circular placeholder orbits stand in until the ephemeris card 9-31.
 > - **v1.221** - Card 9-169 (Class 1 expected, S5 of the space courier game): record and replay of a flight (`--record FILE`, `--replay FILE`, exit code 1 when the hash differs); section 5.2 of `architecture/space-courier-game-v0.md` gives the text format and a Mermaid view.
 > - **v1.220** - Card 9-168 (Class 1, S4c of the space courier game): the keyboard flies the astronaut (push, turn, hold toggle, reset), section 5.1 of `architecture/space-courier-game-v0.md` lists the keys with a Mermaid view; `--demo` keeps the scripted flight.
 > - **v1.219** - Card 9-167 (Class 1, S4b of the space courier game): the picture of the astronaut flight in `engine/app_space_courier` (lit scene, third-person camera, text overlay, scripted demo flight, command line, window loop on OpenGL, Vulkan and the Null device); the note lists the files and that the flight keys are S4c.
