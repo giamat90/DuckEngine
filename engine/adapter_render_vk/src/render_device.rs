@@ -87,6 +87,8 @@ pub struct TextureRec {
     pub depth: bool,
     /// `B8G8R8A8` (else `R8G8B8A8` or depth): picks the pipeline variant of a pass.
     pub bgra: bool,
+    /// An sRGB texture is sampled, never drawn into (the port refuses it as a pass target).
+    pub sampled_only: bool,
 }
 
 /// The frame between `begin_frame` and `end_frame`.
@@ -230,6 +232,7 @@ impl VulkanDevice {
             height: desc.height,
             depth: desc.format == TextureFormat::Depth32F,
             bgra: desc.format == TextureFormat::Bgra8,
+            sampled_only: desc.format == TextureFormat::Rgba8Srgb,
         };
         if let Err((error, record)) = self.textures.insert(id, record) {
             self.resources.destroy_texture(record.id);

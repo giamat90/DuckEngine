@@ -15,6 +15,7 @@ use render::camera::PerspectiveCamera;
 use render::ids::TextureId;
 use render::lit::{DirectionalLight, Material};
 use render::mesh_scene::{MeshInstance, MeshRef, MeshScene};
+use render::srgb::colour_to_linear;
 
 /// Lines of text the HUD holds.
 pub const LINES: usize = 8;
@@ -211,7 +212,9 @@ impl Hud {
             let instance = MeshInstance {
                 mesh: MeshRef(glyphs.first_mesh.saturating_add(index)),
                 model: Mat4::from_translation(place) * Mat4::from_scale(Vec3::splat(CELL)),
-                material: Material { colour },
+                material: Material {
+                    colour: colour_to_linear(colour),
+                },
                 texture: glyphs.texture,
             };
             // Both fit: the capacity is a shadow and a character for every place of every line.

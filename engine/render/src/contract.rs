@@ -34,6 +34,7 @@ pub fn render_device_contract(device: &mut dyn IRenderDevice, surface: SurfaceDe
     stream_rules_contract(device, surface);
     depth_contract(device, surface);
     lit_block_contract(device, surface);
+    srgb_texture_contract(device, surface);
 }
 
 fn rgba(width: u32, height: u32) -> TextureDesc {
@@ -615,6 +616,73 @@ fn stream_rules_contract(device: &mut dyn IRenderDevice, desc: SurfaceDesc) {
         "submit to an ended frame"
     );
     device.destroy_surface(surface);
+}
+
+/// An sRGB texture (card 9-25) is a sampled texture: its bytes are sRGB codes, kept and read back
+/// exactly as written (a texel is never converted on upload or read-back), at every mip level; it
+/// cannot be drawn into, because writing to it would encode on some devices and not on others.
+/// What a shader reads from it (the linear value) needs a rasteriser: the image tests of the GPU
+/// adapters check that.
+fn srgb_texture_contract(device: &mut dyn IRenderDevice, surface: SurfaceDesc) {
+    let desc = TextureDesc {
+        width: 2,
+        height: 2,
+        mip_count: 2,
+        format: TextureFormat::Rgba8Srgb,
+    };
+    let made = device.create_texture(desc);
+    assert!(made.is_ok(), "create an sRGB texture: {made:?}");
+    let texture = made.unwrap_or_else(|_| unreachable!());
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        width: 2,
+        height: 2,
+    };
+    let codes: Vec<u8> = vec![
+        0, 1, 127, 255, 128, 129, 200, 255, 10, 20, 30, 255, 250, 251, 252, 253,
+    ];
+    assert_eq!(
+        device.write_texture(texture, whole, &codes),
+        Ok(()),
+        "upload"
+    );
+    let mut out = vec![0; 16];
+    assert_eq!(device.read_back(texture, &mut out), Ok(()), "read back");
+    assert_eq!(out, codes, "sRGB codes must come back as written");
+    let one = Rect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    assert_eq!(
+        device.write_texture_level(texture, 1, one, &[90, 91, 92, 255]),
+        Ok(()),
+        "level 1 of an sRGB texture"
+    );
+    assert_eq!(
+        device.read_back(texture, &mut out),
+        Ok(()),
+        "read back again"
+    );
+    assert_eq!(out, codes, "a level 1 write leaves level 0 alone");
+    let into = make_surface(device, surface);
+    let mut draw = CommandStream::new();
+    draw.begin_pass(PassDesc {
+        target: RenderTarget::Texture(texture),
+        clear_color: Some([1.0, 0.0, 0.0, 1.0]),
+        clear_depth: None,
+        depth: None,
+    });
+    draw.end_pass();
+    assert_eq!(
+        submit_in_frame(device, into, &draw).map(|_| ()),
+        INVALID_DESC,
+        "an sRGB texture is not a render target"
+    );
+    device.destroy_surface(into);
+    device.destroy_texture(texture);
 }
 
 #[cfg(test)]

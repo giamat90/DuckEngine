@@ -37,12 +37,16 @@ enum Flaw {
     OnlyUniformSlotZero,
     SmallUniformBuffersOnly,
     WritesEveryLevelIntoLevelZero,
+    AcceptsSrgbTarget,
+    ConvertsSrgbCodes,
 }
 
 /// A Null device wrapped so one rule is broken; the contract must notice.
 struct Broken {
     inner: NullDevice,
     flaw: Flaw,
+    /// The sRGB textures made so far.
+    srgb: Vec<TextureId>,
 }
 
 impl IRenderDevice for Broken {
@@ -83,7 +87,11 @@ impl IRenderDevice for Broken {
         self.inner.create_buffer(desc)
     }
     fn create_texture(&mut self, desc: TextureDesc) -> Result<TextureId, RenderError> {
-        self.inner.create_texture(desc)
+        let made = self.inner.create_texture(desc)?;
+        if desc.format == TextureFormat::Rgba8Srgb {
+            self.srgb.push(made);
+        }
+        Ok(made)
     }
     fn create_sampler(&mut self, desc: SamplerDesc) -> Result<SamplerId, RenderError> {
         self.inner.create_sampler(desc)
@@ -114,7 +122,9 @@ impl IRenderDevice for Broken {
         bytes: &[u8],
     ) -> Result<(), RenderError> {
         let mut copy = bytes.to_vec();
-        if matches!(self.flaw, Flaw::CorruptsUpload) {
+        let srgb_codes_converted =
+            matches!(self.flaw, Flaw::ConvertsSrgbCodes) && self.srgb.contains(&texture);
+        if matches!(self.flaw, Flaw::CorruptsUpload) || srgb_codes_converted {
             copy = copy.into_iter().map(|b| b.wrapping_add(1)).collect();
         }
         let level = if matches!(self.flaw, Flaw::WritesEveryLevelIntoLevelZero) && level > 0 {
@@ -152,6 +162,9 @@ impl IRenderDevice for Broken {
         stream: &CommandStream,
     ) -> Result<SubmitStats, RenderError> {
         let result = self.inner.submit(frame, stream);
+        if matches!(self.flaw, Flaw::AcceptsSrgbTarget) && self.targets_srgb(stream) {
+            return Ok(SubmitStats::default());
+        }
         if matches!(self.flaw, Flaw::OnlyUniformSlotZero) && uses_uniform_slot_above_zero(stream) {
             return Err(RenderError::InvalidDescription);
         }
@@ -182,6 +195,15 @@ impl IRenderDevice for Broken {
     }
 }
 
+impl Broken {
+    fn targets_srgb(&self, stream: &CommandStream) -> bool {
+        stream.commands().flatten().any(|command| {
+            matches!(command, crate::stream::Command::BeginPass(p)
+                if matches!(p.target, RenderTarget::Texture(t) if self.srgb.contains(&t)))
+        })
+    }
+}
+
 fn uses_uniform_slot_above_zero(stream: &CommandStream) -> bool {
     stream.commands().flatten().any(
         |command| matches!(command, crate::stream::Command::BindUniforms { slot, .. } if slot > 0),
@@ -200,6 +222,7 @@ fn run_broken(flaw: Flaw) {
         &mut Broken {
             inner: NullDevice::new(),
             flaw,
+            srgb: Vec::new(),
         },
         SURFACE,
     );
@@ -275,4 +298,16 @@ fn a_device_with_one_uniform_slot_fails_the_contract() {
 #[should_panic(expected = "uniform buffer of the lit object block")]
 fn a_device_that_refuses_the_lit_block_sizes_fails_the_contract() {
     run_broken(Flaw::SmallUniformBuffersOnly);
+}
+
+#[test]
+#[should_panic(expected = "an sRGB texture is not a render target")]
+fn a_device_that_draws_into_an_srgb_texture_fails_the_contract() {
+    run_broken(Flaw::AcceptsSrgbTarget);
+}
+
+#[test]
+#[should_panic(expected = "sRGB codes must come back as written")]
+fn a_device_that_converts_srgb_codes_fails_the_contract() {
+    run_broken(Flaw::ConvertsSrgbCodes);
 }

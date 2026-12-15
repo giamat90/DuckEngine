@@ -87,7 +87,7 @@ flowchart TB
 | present | the `ColorTarget` to `Present` barrier is a layout transition to present-source in the stream, not an adapter shortcut | |
 | synchronisation of frames | the acquire semaphore is waited at the colour-attachment-output stage; one render-finished semaphore **per swapchain image** (not per frame in flight); one fence and one command pool per frame in flight, the pool reset at the start of the frame | the usual source of present-time validation errors |
 | scissor | the adapter sets a scissor equal to the viewport rectangle in framebuffer coordinates; the negative-height viewport does not change the scissor origin (top-left) | tested by the image test with a non-full viewport |
-| swapchain format | `Bgra8` UNORM (the format the port already names for the swapchain), chosen from the formats the surface offers; if absent, `Unsupported`. sRGB handling stays outside v0, as in the GL adapter | one fixed choice so the image tests compare |
+| swapchain format | `Bgra8` UNORM (the format the port already names for the swapchain), chosen from the formats the surface offers; if absent, `Unsupported`. sRGB handling of the swapchain stays outside v0, as in the GL adapter (sRGB textures and the sRGB lit shader: render-port-v0 section 16) | one fixed choice so the image tests compare |
 | errors | `VkResult` mapped to `RenderError`; device lost is `SurfaceLost` or a new value (see §5) | no panic crosses the port; validation layers are for development only |
 
 ```mermaid

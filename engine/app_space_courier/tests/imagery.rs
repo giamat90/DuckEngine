@@ -15,6 +15,7 @@ use render::device::IRenderDevice;
 use render::ids::TextureId;
 use render::mesh::MeshVertex;
 use render::null::NullDevice;
+use render::srgb::{colour_to_linear, to_linear};
 use std::fmt::Debug;
 
 const VIEW: (u32, u32) = (800, 450);
@@ -236,5 +237,62 @@ fn a_texture_the_device_refuses_is_an_error_and_leaves_nothing_behind() -> Resul
     let good = graticule([0.5, 0.5, 0.5, 1.0]);
     let texture = ok(upload(&mut device, &good))?;
     device.destroy_texture(texture);
+    Ok(())
+}
+
+// ---- linear light (card 9-25) ----
+
+/// A colour channel that is the same up to rounding.
+fn same(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1.0e-5
+}
+
+#[test]
+fn a_body_without_a_map_enters_the_scene_as_linear_light() -> Result<(), String> {
+    let mut view = ok(View::new(plain(), VIEW))?;
+    view.update_map(&Map::new());
+    let raw = Body::Moon.colour();
+    let linear = colour_to_linear(raw);
+    let colours: Vec<[f32; 4]> = view
+        .scene()
+        .instances()
+        .iter()
+        .map(|i| i.material.colour)
+        .collect();
+    let is = |want: [f32; 4]| {
+        colours
+            .iter()
+            .any(|c| c.iter().zip(want).all(|(a, b)| same(*a, b)))
+    };
+    assert!(
+        is(linear),
+        "the Moon's colour, decoded: {linear:?} in {colours:?}"
+    );
+    assert!(
+        !is(raw),
+        "the raw sRGB colour {raw:?} must not reach the shader"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_light_of_the_flight_and_of_the_map_is_given_in_linear_light() -> Result<(), String> {
+    let mut view = ok(View::new(plain(), VIEW))?;
+    let flight = view.scene().light().ambient;
+    assert!(
+        same(flight[0], to_linear(0.12)) && same(flight[2], to_linear(0.16)),
+        "{flight:?}"
+    );
+    let colour = view.scene().light().colour;
+    assert!(
+        same(colour[1], to_linear(0.97)) && same(colour[2], to_linear(0.9)),
+        "{colour:?}"
+    );
+    view.update_map(&Map::new());
+    let map = view.scene().light().ambient;
+    assert!(
+        same(map[0], to_linear(0.3)) && same(map[2], to_linear(0.34)),
+        "{map:?}"
+    );
     Ok(())
 }

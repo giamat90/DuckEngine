@@ -129,6 +129,9 @@ impl<'a> Executor<'a> {
         let RenderTarget::Texture(id) = pass.target else {
             return Ok((0, self.backbuffer.0, self.backbuffer.1));
         };
+        if self.res.textures.get(id).ok_or(INVALID)?.sampled_only {
+            return Err(INVALID);
+        }
         if let Some(depth) = pass.depth {
             return self.colour_and_depth(id, depth);
         }

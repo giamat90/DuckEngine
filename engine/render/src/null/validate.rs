@@ -114,6 +114,9 @@ fn check_target(
         RenderTarget::Backbuffer => backbuffer,
         RenderTarget::Texture(texture) => {
             let record = lookup(&res.textures, texture)?;
+            if record.desc.format == TextureFormat::Rgba8Srgb {
+                return Err(INVALID);
+            }
             let colour_into_depth =
                 pass.clear_color.is_some() && record.desc.format == TextureFormat::Depth32F;
             if colour_into_depth {

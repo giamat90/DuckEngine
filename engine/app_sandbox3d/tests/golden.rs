@@ -4,7 +4,7 @@
 //! It needs the shader tools (glslang, SPIRV-Cross); without them it prints `not run: tool not set
 //! up` and passes. `DUCK_REQUIRE_SHADER_TOOLS=1` makes that a failure.
 
-use app_sandbox3d::renderer::{LIT_GLSL, LIT_SPIRV};
+use app_sandbox3d::renderer::{LIT_GLSL, LIT_SPIRV, LIT_SRGB_GLSL, LIT_SRGB_SPIRV};
 use std::path::{Path, PathBuf};
 use tools_shaderc::cli;
 use tools_shaderc::tools::{ENV_REQUIRE, ENV_ROOT, ToolPaths, is_required};
@@ -33,10 +33,11 @@ fn tools_root() -> Option<PathBuf> {
     None
 }
 
-/// The asset the tool makes from the lit sources for `backend` (`glsl` or `spirv`).
-fn made(root: &Path, backend: &str) -> Vec<u8> {
+/// The asset the tool makes from `shaders/lit.vert` and the fragment shader `fragment` for
+/// `backend` (`glsl` or `spirv`).
+fn made(root: &Path, backend: &str, fragment: &str) -> Vec<u8> {
     let out = std::env::temp_dir().join(format!(
-        "duck-lit-golden-{}-{backend}.dshd",
+        "duck-lit-golden-{}-{backend}-{fragment}.dshd",
         std::process::id()
     ));
     let args: Vec<String> = [
@@ -45,7 +46,7 @@ fn made(root: &Path, backend: &str) -> Vec<u8> {
         "--backend",
         backend,
         &crate_file("shaders/lit.vert").to_string_lossy(),
-        &crate_file("shaders/lit.frag").to_string_lossy(),
+        &crate_file(&format!("shaders/{fragment}.frag")).to_string_lossy(),
         "-o",
         &out.to_string_lossy(),
     ]
@@ -62,12 +63,18 @@ fn made(root: &Path, backend: &str) -> Vec<u8> {
 #[test]
 fn the_lit_assets_are_what_the_tool_makes_today() {
     let Some(root) = tools_root() else { return };
-    for (backend, golden) in [("glsl", LIT_GLSL), ("spirv", LIT_SPIRV)] {
-        let bytes = made(&root, backend);
+    let goldens = [
+        ("glsl", "lit", LIT_GLSL),
+        ("spirv", "lit", LIT_SPIRV),
+        ("glsl", "lit_srgb", LIT_SRGB_GLSL),
+        ("spirv", "lit_srgb", LIT_SRGB_SPIRV),
+    ];
+    for (backend, fragment, golden) in goldens {
+        let bytes = made(&root, backend, fragment);
         assert!(!bytes.is_empty());
         assert!(
             bytes == golden,
-            "regenerate the {backend} lit asset (assets/) and review the diff"
+            "regenerate the {backend} {fragment} asset (assets/) and review the diff"
         );
     }
 }

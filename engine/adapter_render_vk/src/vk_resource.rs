@@ -18,6 +18,8 @@ pub const STYPE_MEMORY_BARRIER_2: u32 = 1_000_314_000;
 
 /// `VK_FORMAT_R8G8B8A8_UNORM`.
 pub const FORMAT_R8G8B8A8_UNORM: u32 = 37;
+/// `VK_FORMAT_R8G8B8A8_SRGB`.
+pub const FORMAT_R8G8B8A8_SRGB: u32 = 43;
 /// `VK_FORMAT_D32_SFLOAT`.
 pub const FORMAT_D32_SFLOAT: u32 = 126;
 
@@ -199,6 +201,7 @@ mod tests {
         assert_eq!(STYPE_SAMPLER_CREATE_INFO, 31);
         assert_eq!(STYPE_MEMORY_BARRIER_2, 1_000_314_000);
         assert_eq!(FORMAT_R8G8B8A8_UNORM, 37);
+        assert_eq!(FORMAT_R8G8B8A8_SRGB, 43);
         assert_eq!(FORMAT_D32_SFLOAT, 126);
         assert_eq!(IMAGE_TYPE_2D, 1);
         assert_eq!(TILING_OPTIMAL, 0);

@@ -346,3 +346,32 @@ fn a_run_on_the_null_device_never_reads_the_files() -> Result<(), String> {
     assert_eq!(a.state_hash, b.state_hash);
     Ok(())
 }
+
+#[test]
+fn a_map_is_an_srgb_texture_so_it_cannot_be_drawn_into() -> Result<(), String> {
+    let mut device = NullDevice::with_capacity(1024);
+    let texture = ok(app_space_courier::imagery::upload(
+        &mut device,
+        &graticule([0.4, 0.4, 0.4, 1.0]),
+    ))?;
+    let surface = ok(device.create_surface(SurfaceDesc {
+        native_token: 2,
+        width: 16,
+        height: 16,
+    }))?;
+    let mut stream = render::stream::CommandStream::new();
+    stream.begin_pass(render::desc::PassDesc {
+        target: render::desc::RenderTarget::Texture(texture),
+        clear_color: Some([0.0; 4]),
+        clear_depth: None,
+        depth: None,
+    });
+    stream.end_pass();
+    let frame = ok(device.begin_frame(surface))?;
+    // Only an sRGB texture is refused as a target, and the refusal is the proof of the format.
+    assert_eq!(
+        device.submit(frame, &stream).map(|_| ()),
+        Err(render::error::RenderError::InvalidDescription)
+    );
+    Ok(())
+}

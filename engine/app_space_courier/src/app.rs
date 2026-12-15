@@ -12,7 +12,7 @@ use crate::session::{Session, Source};
 use adapter_render_gl::GlDevice;
 use adapter_render_vk::VulkanDevice;
 use app_sandbox3d::app::{SizePlan, plan_size, ticks_between};
-use app_sandbox3d::renderer::{LIT_GLSL, LIT_SPIRV};
+use app_sandbox3d::renderer::{LIT_SRGB_GLSL, LIT_SRGB_SPIRV};
 use app_sandbox3d::sandbox::STEP_TICKS;
 use app_sprite_sample::app::{EVENT_CAPACITY, FRAME, HEIGHT, Opened, WIDTH, failed, first_size};
 use app_sprite_sample::backend::Backend;
@@ -37,7 +37,11 @@ const MS_PER_SECOND: f64 = 1000.0;
 
 /// The shader asset for a graphics API.
 fn asset_for(vulkan: bool) -> &'static [u8] {
-    if vulkan { LIT_SPIRV } else { LIT_GLSL }
+    if vulkan {
+        LIT_SRGB_SPIRV
+    } else {
+        LIT_SRGB_GLSL
+    }
 }
 
 /// The wall time the frames' own work took.
@@ -204,7 +208,7 @@ pub fn run_null_job(frames: Option<u32>, job: &Job) -> Result<Report, RunError> 
             height: HEIGHT,
         })
         .map_err(failed)?;
-    let program = Program::parse(LIT_GLSL).map_err(failed)?;
+    let program = Program::parse(LIT_SRGB_GLSL).map_err(failed)?;
     let session = Session::new(
         &mut device,
         &program,

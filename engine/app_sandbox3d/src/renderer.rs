@@ -32,6 +32,12 @@ use render::stream::CommandStream;
 pub const LIT_GLSL: &[u8] = include_bytes!("../assets/lit.dshd");
 /// The lit shader asset as SPIR-V, for the Vulkan device.
 pub const LIT_SPIRV: &[u8] = include_bytes!("../assets/lit.spv.dshd");
+/// The sRGB twin of [`LIT_GLSL`] (card 9-25): it lights in linear light and writes sRGB codes, for
+/// textures of format `Rgba8Srgb` and colours given in linear light. The other lit assets are not
+/// changed.
+pub const LIT_SRGB_GLSL: &[u8] = include_bytes!("../assets/lit_srgb.dshd");
+/// The sRGB twin of [`LIT_SPIRV`], for the Vulkan device.
+pub const LIT_SRGB_SPIRV: &[u8] = include_bytes!("../assets/lit_srgb.spv.dshd");
 
 /// Objects one frame can draw.
 pub const MAX_OBJECTS: usize = 160;

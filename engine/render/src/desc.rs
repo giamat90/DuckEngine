@@ -29,6 +29,10 @@ pub enum TextureFormat {
     Rgba8,
     /// 8-bit BGRA, unsigned normalised (typical swap-chain format).
     Bgra8,
+    /// 8-bit RGBA whose colour channels are sRGB codes (alpha is linear): a shader that samples it
+    /// reads the linear value. Upload, write and read-back keep the codes as they are. It is a
+    /// sampled format only: a pass cannot draw into it (card 9-25).
+    Rgba8Srgb,
     /// 32-bit float depth.
     Depth32F,
 }

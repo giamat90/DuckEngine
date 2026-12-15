@@ -179,6 +179,7 @@ impl GlDevice {
             height: desc.height,
             layout,
             depth: desc.format == TextureFormat::Depth32F,
+            sampled_only: desc.format == TextureFormat::Rgba8Srgb,
             framebuffer: None,
         };
         self.finish(name, record)

@@ -23,6 +23,8 @@ pub struct TextureRec {
     pub layout: TextureLayout,
     /// A depth texture is drawn into as the depth attachment, a colour one as colour.
     pub depth: bool,
+    /// An sRGB texture is sampled, never drawn into (the port refuses it as a pass target).
+    pub sampled_only: bool,
     /// Made when a pass first draws into the texture.
     pub framebuffer: Option<u32>,
 }

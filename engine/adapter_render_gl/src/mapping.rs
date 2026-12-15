@@ -7,6 +7,7 @@ use render::error::RenderError;
 
 // Texture formats.
 const RGBA8: u32 = 0x8058;
+const SRGB8_ALPHA8: u32 = 0x8C43;
 const DEPTH_COMPONENT32F: u32 = 0x8CAC;
 const RGBA: u32 = 0x1908;
 const BGRA: u32 = 0x80E1;
@@ -54,6 +55,11 @@ pub(crate) fn texture_layout(format: TextureFormat) -> TextureLayout {
         TextureFormat::Bgra8 => TextureLayout {
             internal: RGBA8,
             format: BGRA,
+            data_type: UNSIGNED_BYTE,
+        },
+        TextureFormat::Rgba8Srgb => TextureLayout {
+            internal: SRGB8_ALPHA8,
+            format: RGBA,
             data_type: UNSIGNED_BYTE,
         },
         TextureFormat::Depth32F => TextureLayout {
