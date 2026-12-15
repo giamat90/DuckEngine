@@ -56,11 +56,51 @@ pub fn linear_from_byte(code: u8) -> f32 {
 /// The 8-bit sRGB code nearest to linear light `linear`.
 #[must_use]
 pub fn byte_from_linear(linear: f32) -> u8 {
-    let scaled = (to_srgb(linear) * BYTE_MAX).round();
     // `to_srgb` is in 0 to 1, so `scaled` is in 0 to 255.
-    (0..=u8::MAX)
-        .find(|code| f32::from(*code) >= scaled)
-        .unwrap_or(u8::MAX)
+    let scaled = (to_srgb(linear) * BYTE_MAX).round();
+    // The first code that is not below `scaled`, by halving the range of codes.
+    let (mut low, mut high) = (0_u8, u8::MAX);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if f32::from(middle) >= scaled {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    low
+}
+
+/// Linear light of every 8-bit sRGB code, by code: a table for code that decodes many texels (a
+/// whole picture), where [`linear_from_byte`] one by one would evaluate the curve for each.
+#[must_use]
+pub fn linear_table() -> [f32; 256] {
+    let mut table = [0.0; 256];
+    for (code, slot) in (0..=u8::MAX).zip(table.iter_mut()) {
+        *slot = linear_from_byte(code);
+    }
+    table
+}
+
+/// The mean of 8-bit sRGB codes taken in linear light, as a code: the code of the light of
+/// several texels together (a block of a picture that is shown smaller), not the mean of the codes
+/// (card 9-183: black and white codes average to 188, not 127). No codes give 0. It makes the
+/// table of [`linear_table`] on each call; for many blocks use [`mean_code_in`].
+#[must_use]
+pub fn mean_code(codes: &[u8]) -> u8 {
+    mean_code_in(&linear_table(), codes)
+}
+
+/// [`mean_code`] with the table of [`linear_table`] made by the caller once. It is meant for a few
+/// codes (a block of a picture); beyond 65,535 codes the count saturates and the mean is wrong.
+#[must_use]
+pub fn mean_code_in(table: &[f32; 256], codes: &[u8]) -> u8 {
+    let count = f32::from(u16::try_from(codes.len()).unwrap_or(u16::MAX));
+    if count == 0.0 {
+        return 0;
+    }
+    let total: f32 = codes.iter().map(|code| table[usize::from(*code)]).sum();
+    byte_from_linear(total / count)
 }
 
 /// A colour of four channels with its colour channels decoded to linear light; alpha is opacity

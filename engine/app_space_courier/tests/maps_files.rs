@@ -375,3 +375,27 @@ fn a_map_is_an_srgb_texture_so_it_cannot_be_drawn_into() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn the_chain_of_a_map_is_averaged_in_linear_light_so_a_far_body_is_not_too_dark()
+-> Result<(), String> {
+    // A checker of black and white codes: the one texel at the end is half the light of white,
+    // code 188; the mean of the codes (127 or 128) is what 9-25 left and is too dark.
+    let texels = Texels::from_rgba(
+        2,
+        2,
+        [
+            0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        ]
+        .to_vec(),
+    )
+    .ok_or("texels")?;
+    let chain = app_space_courier::imagery::map_chain(&texels).ok_or("no chain")?;
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain.first().map(Vec::as_slice), Some(texels.rgba()));
+    assert_eq!(
+        chain.last().map(Vec::as_slice),
+        Some(&[188, 188, 188, 255][..])
+    );
+    Ok(())
+}

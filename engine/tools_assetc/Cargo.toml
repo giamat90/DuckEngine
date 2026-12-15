@@ -10,6 +10,7 @@ description = "Dev-time asset converter (tier T2): source images to the dtex run
 
 [dependencies]
 assets = { path = "../assets", version = "0.1.0" }
+render = { path = "../render", version = "0.1.0" }
 
 [lints]
 workspace = true

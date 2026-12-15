@@ -22,7 +22,7 @@ use base::math::{Quat, Vec3};
 use render::desc::{Rect, TextureDesc, TextureFormat};
 use render::device::IRenderDevice;
 use render::ids::TextureId;
-use render::mips::{level_count, level_size, mip_chain};
+use render::mips::{level_count, level_size, mip_chain_srgb};
 use std::io::Read;
 use std::path::Path;
 
@@ -220,12 +220,20 @@ pub fn orientation(body: Body, seconds: f64) -> Quat {
     Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), angle).unwrap_or(Quat::IDENTITY)
 }
 
+/// The mip levels of `map`, level 0 first: the map is an sRGB texture, so the levels are averaged
+/// in linear light and a far body is not too dark (card 9-183). `None` when the pixels do not fit
+/// the size.
+#[must_use]
+pub fn map_chain(map: &Texels) -> Option<Vec<Vec<u8>>> {
+    mip_chain_srgb(map.rgba(), map.width(), map.height())
+}
+
 /// Puts `map` on `device` as a texture with its whole chain of mip levels.
 ///
 /// # Errors
 /// [`Error::Render`] when the picture does not fit its size or the device refuses it.
 pub fn upload(device: &mut dyn IRenderDevice, map: &Texels) -> Result<TextureId, Error> {
-    let chain = mip_chain(map.rgba(), map.width(), map.height())
+    let chain = map_chain(map)
         .ok_or_else(|| Error::Render("the map pixels do not fit its size".to_owned()))?;
     let render = |e: render::error::RenderError| Error::Render(format!("{e:?}"));
     let texture = device

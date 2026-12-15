@@ -4,8 +4,13 @@
 //! and D3D12); this is the helper a sample or a loader uses when its texture has only level 0. The
 //! size rule is the one of the `.dtex` texture format.
 //!
-//! The box filter averages the 8-bit values as they are (no gamma curve), so a mean of sRGB values
-//! is too dark; fine for a checker, not for a photograph (card 8-43).
+//! The box filter of [`downsample`] and [`mip_chain`] averages the 8-bit values as they are (no gamma
+//! curve), the right thing for data and for plain `Rgba8` texels; a mean of sRGB codes is too dark
+//! (card 8-43). [`downsample_srgb`] and [`mip_chain_srgb`] are for the texels of an `Rgba8Srgb`
+//! texture: the colour channels are averaged in linear light and written back as codes, alpha is
+//! opacity and is averaged as it is (card 9-183).
+
+use crate::srgb::{linear_table, mean_code_in};
 
 /// Bytes per texel of the 8-bit formats.
 const TEXEL: usize = 4;
@@ -31,6 +36,29 @@ pub fn level_count(width: u32, height: u32) -> u32 {
 /// `width * height * 4`.
 #[must_use]
 pub fn downsample(texels: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    downsample_with(texels, width, height, &average_found)
+}
+
+/// [`downsample`] for the texels of an sRGB texture: the red, green and blue codes of a block are
+/// averaged in linear light (see [`crate::srgb::mean_code`]) and alpha as it is, rounded down. The same sizes and
+/// the same refusals as [`downsample`].
+#[must_use]
+pub fn downsample_srgb(texels: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let table = linear_table();
+    downsample_with(texels, width, height, &|found, count| {
+        average_found_srgb(&table, found, count)
+    })
+}
+
+/// How a block of texels becomes one texel.
+type Average<'a> = &'a dyn Fn(&[[u8; TEXEL]; 4], usize) -> [u8; TEXEL];
+
+fn downsample_with(
+    texels: &[u8],
+    width: u32,
+    height: u32,
+    average: Average<'_>,
+) -> Option<Vec<u8>> {
     let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
     if w == 0
         || h == 0
@@ -44,30 +72,45 @@ pub fn downsample(texels: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let mut next = Vec::with_capacity(next_w * next_h * TEXEL);
     for y in 0..next_h {
         for x in 0..next_w {
-            next.extend_from_slice(&average_block(texels, w, h, x, y));
+            let (found, count) = block(texels, w, h, x, y);
+            next.extend_from_slice(&average(&found, count));
         }
     }
     Some(next)
 }
 
-/// Adds the channels of one texel to `sum`.
-fn add_texel(sum: &mut [u32; TEXEL], texel: &[u8]) {
-    for (total, channel) in sum.iter_mut().zip(texel) {
-        *total += u32::from(*channel);
-    }
-}
-
-/// The average of the (up to) 2x2 texels of the level above that make texel `(x, y)`.
-fn average_block(texels: &[u8], w: usize, h: usize, x: usize, y: usize) -> [u8; TEXEL] {
-    let mut sum = [0_u32; TEXEL];
-    let mut count = 0_u32;
+/// The (up to) 2x2 texels of the level above that make texel `(x, y)`, and how many there are.
+fn block(texels: &[u8], w: usize, h: usize, x: usize, y: usize) -> ([[u8; TEXEL]; 4], usize) {
+    let mut found = [[0_u8; TEXEL]; 4];
+    let mut count = 0;
     for sy in (2 * y)..(2 * y + 2).min(h) {
         for sx in (2 * x)..(2 * x + 2).min(w) {
-            add_texel(&mut sum, &texels[(sy * w + sx) * TEXEL..][..TEXEL]);
+            found[count].copy_from_slice(&texels[(sy * w + sx) * TEXEL..][..TEXEL]);
             count += 1;
         }
     }
-    sum.map(|total| u8::try_from(total / count).unwrap_or(u8::MAX))
+    (found, count)
+}
+
+/// The mean of channel `channel` of the first `count` texels, rounded down.
+fn plain_mean(found: &[[u8; TEXEL]; 4], count: usize, channel: usize) -> u8 {
+    let total: u32 = found[..count].iter().map(|t| u32::from(t[channel])).sum();
+    let count = u32::try_from(count).unwrap_or(1).max(1);
+    u8::try_from(total / count).unwrap_or(u8::MAX)
+}
+
+/// The average of the first `count` texels of a block.
+fn average_found(found: &[[u8; TEXEL]; 4], count: usize) -> [u8; TEXEL] {
+    [0, 1, 2, 3].map(|channel| plain_mean(found, count, channel))
+}
+
+/// [`average_found`] with the colour channels averaged in linear light.
+fn average_found_srgb(table: &[f32; 256], found: &[[u8; TEXEL]; 4], count: usize) -> [u8; TEXEL] {
+    let colour = |channel: usize| {
+        let codes = found.map(|texel| texel[channel]);
+        mean_code_in(table, &codes[..count])
+    };
+    [colour(0), colour(1), colour(2), plain_mean(found, count, 3)]
 }
 
 /// Every level of the full chain from `texels` (level 0, `width` by `height`, 8-bit RGBA): the
@@ -75,6 +118,21 @@ fn average_block(texels: &[u8], w: usize, h: usize, x: usize, y: usize) -> [u8; 
 /// a size is zero.
 #[must_use]
 pub fn mip_chain(texels: &[u8], width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
+    chain_with(texels, width, height, downsample)
+}
+
+/// [`mip_chain`] for the texels of an sRGB texture, made with [`downsample_srgb`].
+#[must_use]
+pub fn mip_chain_srgb(texels: &[u8], width: u32, height: u32) -> Option<Vec<Vec<u8>>> {
+    chain_with(texels, width, height, downsample_srgb)
+}
+
+fn chain_with(
+    texels: &[u8],
+    width: u32,
+    height: u32,
+    step: fn(&[u8], u32, u32) -> Option<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
     let expected = usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?
@@ -85,7 +143,7 @@ pub fn mip_chain(texels: &[u8], width: u32, height: u32) -> Option<Vec<Vec<u8>>>
     let mut chain = vec![texels.to_vec()];
     let (mut w, mut h) = (width, height);
     while (w, h) != (1, 1) {
-        let next = downsample(chain.last()?, w, h)?;
+        let next = step(chain.last()?, w, h)?;
         (w, h) = level_size(w, h, 1);
         chain.push(next);
     }

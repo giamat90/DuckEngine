@@ -361,6 +361,7 @@ name = "tools_assetc"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "render",
 ]
 
 [[package]]

@@ -96,3 +96,52 @@ fn each_level_is_built_from_the_one_before() {
     assert_eq!(reds, vec![25, 45, 105, 125]);
     assert_eq!(chain[2][0], 75);
 }
+
+// Card 9-183: the chain of an sRGB texture averages in linear light.
+
+#[test]
+fn an_srgb_block_of_black_and_white_codes_averages_to_188_and_the_plain_one_to_128() {
+    let src = [
+        0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+    ];
+    assert_eq!(
+        box_down_srgb(&src, (2, 2), (1, 1)),
+        vec![188, 188, 188, 255]
+    );
+    assert_eq!(box_down(&src, (2, 2), (1, 1)), vec![128, 128, 128, 255]);
+}
+
+#[test]
+fn the_alpha_of_an_srgb_block_is_averaged_as_it_is_and_rounded_to_nearest() {
+    let src = [10, 10, 10, 0, 10, 10, 10, 0, 10, 10, 10, 0, 10, 10, 10, 255];
+    // (255 + 2) / 4 = 64, the same rounding as the plain filter.
+    assert_eq!(box_down_srgb(&src, (2, 2), (1, 1)), vec![10, 10, 10, 64]);
+    assert_eq!(box_down(&src, (2, 2), (1, 1)), vec![10, 10, 10, 64]);
+}
+
+#[test]
+fn an_srgb_chain_has_every_level_and_a_flat_colour_stays_flat() {
+    for code in [0_u8, 3, 100, 255] {
+        let base: Vec<u8> = [code, code, code, 255].repeat(16);
+        let chain = build_chain_srgb(base, (4, 4), 3);
+        let lens: Vec<usize> = chain.iter().map(Vec::len).collect();
+        assert_eq!(lens, vec![64, 16, 4]);
+        assert!(chain[2].chunks(4).all(|p| p == [code, code, code, 255]));
+    }
+}
+
+#[test]
+fn an_srgb_edge_of_an_odd_size_clamps_like_the_plain_filter() {
+    let src = [0, 0, 0, 0, 255, 255, 255, 255, 200, 200, 200, 200];
+    // 3 wide to 1 wide: columns 0 and 1 twice (clamped rows), so 0 and 255 -> 188.
+    assert_eq!(box_down_srgb(&src, (3, 1), (1, 1))[..3], [188, 188, 188]);
+}
+
+#[test]
+fn an_srgb_short_or_empty_source_reads_as_zero_not_a_panic() {
+    assert_eq!(box_down_srgb(&[], (0, 0), (1, 1)), vec![0, 0, 0, 0]);
+    assert_eq!(
+        box_down_srgb(&[255, 255, 255, 255], (2, 2), (1, 1)).len(),
+        4
+    );
+}

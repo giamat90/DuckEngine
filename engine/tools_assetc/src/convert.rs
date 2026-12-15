@@ -36,7 +36,12 @@ pub fn convert(source: &[u8], options: Options) -> Result<Vec<u8>, ConvertError>
     } else {
         1
     };
-    let chain = mips::build_chain(image.rgba, (image.width, image.height), count);
+    let size = (image.width, image.height);
+    let chain = if options.srgb {
+        mips::build_chain_srgb(image.rgba, size, count)
+    } else {
+        mips::build_chain(image.rgba, size, count)
+    };
     let levels: Vec<&[u8]> = chain.iter().map(Vec::as_slice).collect();
     let mut out = vec![0u8; encoded_len(spec, count)?];
     encode_into(&mut out, spec, &levels)?;
