@@ -7,5 +7,14 @@
     "max_bytes": 20000000,
     "credit": "NASA's Scientific Visualization Studio",
     "output": "moon"
+  },
+  {
+    "name": "earth",
+    "url": "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography-bathymetry/august/world.topo.bathy.200408.3x5400x2700.jpg",
+    "filename": "world.topo.bathy.200408.3x5400x2700.jpg",
+    "sha256": "f76d7b94445e8975a755c849ddaa93ed07b7e01118fb0b7e6bc5546a68c18d5c",
+    "max_bytes": 4000000,
+    "credit": "NASA Earth Observatory",
+    "output": "earth"
   }
 ]
