@@ -90,6 +90,12 @@ class ManifestTests(unittest.TestCase):
     def test_a_missing_hash_is_allowed_before_it_is_pinned(self):
         self.assertIsNone(source(sha256=None).sha256)
 
+    def test_the_nasa_science_assets_host_is_allowed_and_a_lookalike_is_not(self):
+        url = "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/x.jpg"
+        self.assertEqual(source(url=url, filename="x.jpg").url, url)
+        with self.assertRaises(imagery.ImageryError):
+            source(url="https://assets.science.nasa.gov.evil.example/x.jpg", filename="x.jpg")
+
     def test_refusals(self):
         bad = [
             {"url": URL.replace("https", "http")},

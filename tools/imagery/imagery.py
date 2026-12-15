@@ -34,7 +34,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 MANIFEST = Path(__file__).with_name("sources.json")
 #: The hosts a map may come from. A manifest edit cannot add one: this list is code under review.
-ALLOWED_HOSTS = {"svs.gsfc.nasa.gov"}
+ALLOWED_HOSTS = {"svs.gsfc.nasa.gov", "assets.science.nasa.gov"}
 #: The largest side of a map, texels (the render port's limit, card 9-28).
 MAX_SIDE = 4096
 CACHE = REPO / "assets-cache" / "imagery"
