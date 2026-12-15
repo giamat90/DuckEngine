@@ -64,3 +64,21 @@ fn conversion_is_deterministic() {
         must(convert(&ppm(5, 3), options))
     );
 }
+
+/// A 2x2 PPM of black and white texels in a checker.
+fn checker_ppm() -> Vec<u8> {
+    let mut bytes = b"P6\n2 2\n255\n".to_vec();
+    bytes.extend([0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0]);
+    bytes
+}
+
+#[test]
+fn an_srgb_file_gets_a_chain_averaged_in_linear_light_and_a_plain_one_does_not() {
+    let level_one = |srgb: bool| {
+        let out = must(convert(&checker_ppm(), Options { srgb, mips: true }));
+        let tex = must(Texture::parse(&out));
+        tex.mip(1).map(|m| m.bytes.to_vec())
+    };
+    assert_eq!(level_one(true), Some(vec![188, 188, 188, 255]));
+    assert_eq!(level_one(false), Some(vec![128, 128, 128, 255]));
+}

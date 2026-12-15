@@ -85,3 +85,68 @@ fn a_known_texel_at_half_light_is_92_not_64() {
     // Half of the code (64) is what lighting in code values gives, and is too dark.
     assert_eq!(byte_from_linear(linear_from_byte(128) * 0.5), 92);
 }
+
+#[test]
+fn the_mean_of_black_and_white_codes_is_188_not_127() {
+    // Half of the light of white is 0.5 linear, which is code 188 (0.735 of 255); the mean of the
+    // codes themselves would be 127 or 128 and too dark.
+    assert_eq!(mean_code(&[0, 255]), 188);
+    assert_eq!(mean_code(&[0, 255, 0, 255]), 188);
+    assert_eq!(mean_code(&[255, 0, 0, 0]), byte_from_linear(0.25));
+}
+
+#[test]
+fn the_mean_of_equal_codes_is_that_code_for_every_code() {
+    for code in 0..=u8::MAX {
+        assert_eq!(mean_code(&[code]), code, "one texel of {code}");
+        assert_eq!(mean_code(&[code; 4]), code, "four texels of {code}");
+        assert_eq!(mean_code(&[code; 3]), code, "three texels of {code}");
+    }
+}
+
+#[test]
+fn the_mean_of_nothing_is_black() {
+    assert_eq!(mean_code(&[]), 0);
+}
+
+#[test]
+fn the_mean_of_two_codes_lies_between_them_and_does_not_depend_on_their_order() {
+    for (a, b) in [(0_u8, 10_u8), (10, 200), (37, 38), (254, 255), (0, 255)] {
+        let mean = mean_code(&[a, b]);
+        assert!(a <= mean && mean <= b, "{a} {b} -> {mean}");
+        assert_eq!(mean, mean_code(&[b, a]));
+    }
+}
+
+#[test]
+fn the_nearest_code_search_agrees_with_the_curve_at_every_code_and_between() {
+    // Each code, and linear values a little off it, must come back as the nearest code.
+    for code in 0..=u8::MAX {
+        let linear = linear_from_byte(code);
+        assert_eq!(byte_from_linear(linear), code);
+        assert_eq!(byte_from_linear(linear * 1.000_1), code);
+    }
+    assert_eq!(byte_from_linear(-1.0), 0);
+    assert_eq!(byte_from_linear(2.0), 255);
+    assert_eq!(byte_from_linear(f32::NAN), 0);
+}
+
+#[test]
+fn the_table_holds_the_linear_light_of_every_code_and_the_mean_with_it_is_the_plain_mean() {
+    let table = linear_table();
+    for code in 0..=u8::MAX {
+        assert!(close(table[usize::from(code)], linear_from_byte(code)));
+    }
+    assert!(close(table[0], 0.0));
+    assert!(close(table[255], 1.0));
+    assert_eq!(mean_code_in(&table, &[0, 255]), mean_code(&[0, 255]));
+    assert_eq!(mean_code_in(&table, &[]), 0);
+}
+
+#[test]
+fn the_mean_of_mixed_codes_is_the_code_of_the_mean_light_worked_out_by_hand() {
+    // Linear light of 10, 100, 200 is 0.00304, 0.12744, 0.57758; the mean over three is 0.23602,
+    // and the code of that light is 133. Over two (10 and 100) it is 0.06524, which is code 72.
+    assert_eq!(mean_code(&[10, 100, 200]), 133);
+    assert_eq!(mean_code(&[10, 100]), 72);
+}

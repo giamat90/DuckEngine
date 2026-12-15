@@ -352,5 +352,24 @@ flowchart LR
 - **Shader.** `engine/app_sandbox3d/shaders/lit_srgb.frag` with the unchanged `lit.vert` makes `assets/lit_srgb.dshd` and `assets/lit_srgb.spv.dshd`, constants `LIT_SRGB_GLSL` and `LIT_SRGB_SPIRV`. The existing `lit` assets are not touched, so every existing picture and every golden stream is byte for byte as before (checked: the golden test, the image tests and the contract run unchanged). The golden test also checks the new assets against the tool output.
 - **CPU side.** `render::srgb`: `to_linear`, `to_srgb`, `linear_from_byte`, `byte_from_linear`, `colour_to_linear`, `rgb_to_linear` (IEC 61966-2-1). The decoder passes values above one (a glow stays a glow) and maps below zero and NaN to zero; the encoder clamps to 0 to 1.
 - **Tests.** The contract suite (every device: Null, OpenGL, Vulkan) has an sRGB case: codes come back as written at level 0 after a level 1 write, and an sRGB texture is not a render target; two flawed devices (one converts the codes, one draws into the texture) must fail it. The image test of `app_sandbox3d` (OpenGL and Vulkan, devices required) lights a box of known texels with ambient light only and reads the middle pixel: full light gives the code back (128), half the linear light gives 92 (not 64), and the same bytes in a plain `Rgba8` texture give 188, so the format is what decides. Making either adapter store the texture as plain RGBA fails it (tried).
-- **Not in this card.** The mip chain of `render::mips` still averages codes (a mean of codes is a little dark; the `dtex` chain of `tools_assetc` the same); an sRGB swapchain or `FRAMEBUFFER_SRGB`; HDR; sRGB render targets; compressed formats. A card for the gamma-correct chain is in the Backlog.
+- **Not in this card.** The mip chain of `render::mips` still averages codes (a mean of codes is a little dark; the `dtex` chain of `tools_assetc` the same); an sRGB swapchain or `FRAMEBUFFER_SRGB`; HDR; sRGB render targets; compressed formats. The gamma-correct chain is section 17 (card 9-183).
 
+## 17. The mip chain of an sRGB texture (card 9-183)
+
+A mip level is the picture seen from far away: each texel stands for a block of texels of the level above. Averaging the codes of a block is too dark, because a code is not light: black and white codes (0 and 255) average to 127, but half the light of white is code 188. For an `Rgba8Srgb` texture the chain is made in linear light. The plain `Rgba8` chain, which is also the chain of data textures, is not changed.
+
+```mermaid
+flowchart LR
+  L0["level 0: sRGB codes"] -->|"decode (table of 256), mean of the block, encode"| L1["level 1: sRGB codes"]
+  L0 -->|"alpha: plain mean"| L1
+  L1 --> LN["... one texel"]
+  P["plain Rgba8 chain: mean of the values, as before"] -.->|"not changed"| L1
+  A["assetc --srgb"] --> D["dtex chain: same rule"]
+  C["courier: imagery::map_chain"] --> U["upload, level by level"]
+```
+
+- **Functions.** `render::srgb::mean_code` (the code of the mean light of several codes; none gives 0), `mean_code_in` and `linear_table` (the same with the table of 256 decoded values made once), `render::mips::downsample_srgb` and `mip_chain_srgb` (same sizes and the same refusals as `downsample` and `mip_chain`; red, green and blue in linear light, alpha as it is, rounded down). `byte_from_linear` now searches the code by halving the range (same result as before, eight steps instead of up to 256).
+- **Alpha.** Alpha is opacity, linear, and stays a plain mean; the colour is not weighted by alpha (straight alpha, as before).
+- **Users.** `tools_assetc` makes the `dtex` chain with `build_chain_srgb` when `--srgb` is given (the tool now depends on `render`, which layer 4 may do); the space courier builds the chain of a map with `imagery::map_chain` before it uploads each level. Plain textures (the sandbox floor, the sprite and mesh samples, the adapter tests) keep `mip_chain`.
+- **Cost.** A 4096 by 2048 map takes about 0.4 s to chain in a release build and about 2 s in a debug build, measured on the development machine (it was 0.8 s and 3 s with the curve evaluated for every texel).
+- **Not in this card.** A premultiplied-alpha chain; a better filter than the 2x2 box; the device making its own levels (`generate_mipmaps`); an odd side still drops its last row or column, as before.

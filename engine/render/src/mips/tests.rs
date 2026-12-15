@@ -121,3 +121,118 @@ fn a_chain_of_a_wrong_sized_image_is_none() {
     assert_eq!(mip_chain(&[], 0, 4), None);
     assert_eq!(mip_chain(&[0; 4], 1, 1), Some(vec![vec![0; 4]]));
 }
+
+// Card 9-183: the chain of an sRGB texture averages in linear light.
+
+fn checker_2x2() -> Vec<u8> {
+    texels(&[
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        [255, 255, 255, 255],
+        [0, 0, 0, 255],
+    ])
+}
+
+#[test]
+fn an_srgb_block_of_black_and_white_codes_averages_to_188_and_the_plain_one_to_127() {
+    assert_eq!(
+        downsample_srgb(&checker_2x2(), 2, 2),
+        Some(vec![188, 188, 188, 255])
+    );
+    // The plain chain is not changed by this card.
+    assert_eq!(
+        downsample(&checker_2x2(), 2, 2),
+        Some(vec![127, 127, 127, 255])
+    );
+}
+
+#[test]
+fn an_srgb_flat_colour_keeps_its_codes_in_every_level() {
+    for code in [0_u8, 1, 12, 100, 128, 200, 254, 255] {
+        let level = texels(&[[code, 255 - code, code / 2, 77]; 16]);
+        let chain = mip_chain_srgb(&level, 4, 4);
+        let flat = vec![code, 255 - code, code / 2, 77];
+        assert_eq!(
+            chain.as_ref().and_then(|c| c.last()),
+            Some(&flat),
+            "code {code}"
+        );
+        assert_eq!(chain.as_ref().map(Vec::len), Some(3));
+    }
+}
+
+#[test]
+fn the_alpha_of_an_srgb_chain_is_averaged_as_it_is_not_as_a_colour() {
+    // Alpha is opacity and linear: 0, 0, 0, 255 is 63 (rounded down), not the 137 of a code mean.
+    let level = texels(&[
+        [10, 10, 10, 0],
+        [10, 10, 10, 0],
+        [10, 10, 10, 0],
+        [10, 10, 10, 255],
+    ]);
+    assert_eq!(downsample_srgb(&level, 2, 2), Some(vec![10, 10, 10, 63]));
+}
+
+#[test]
+fn an_srgb_chain_has_the_sizes_of_the_plain_chain_and_a_copy_of_level_zero_first() {
+    let level0 = texels(&[[8, 16, 24, 255]; 15]); // 5x3
+    let (srgb, plain) = (mip_chain_srgb(&level0, 5, 3), mip_chain(&level0, 5, 3));
+    let sizes = |c: &Option<Vec<Vec<u8>>>| c.as_ref().map(|c| c.iter().map(Vec::len).collect());
+    let srgb_sizes: Option<Vec<usize>> = sizes(&srgb);
+    assert_eq!(srgb_sizes, sizes(&plain));
+    assert_eq!(srgb.as_ref().and_then(|c| c.first()), Some(&level0));
+}
+
+#[test]
+fn an_srgb_odd_size_drops_the_last_row_and_column_like_the_plain_chain() {
+    // 3x3 -> 1x1 averages the top-left 2x2 only: codes 0, 255, 255, 0 -> 188.
+    let mut level = vec![9_u8; 3 * 3 * 4];
+    for (i, texel) in level.chunks_exact_mut(4).enumerate() {
+        let value = if matches!(i, 0 | 4) { 0 } else { 255 };
+        texel.copy_from_slice(&[value, value, value, 255]);
+    }
+    assert_eq!(
+        downsample_srgb(&level, 3, 3),
+        Some(vec![188, 188, 188, 255])
+    );
+}
+
+#[test]
+fn the_end_of_an_srgb_chain_of_a_checker_is_one_texel_of_188() {
+    let side = 8_u32;
+    let level: Vec<u8> = (0..side * side)
+        .flat_map(|i| {
+            let value = if (i % side + i / side).is_multiple_of(2) {
+                0
+            } else {
+                255
+            };
+            [value, value, value, 255]
+        })
+        .collect();
+    let chain = mip_chain_srgb(&level, side, side);
+    assert_eq!(
+        chain.as_ref().and_then(|c| c.last()),
+        Some(&vec![188, 188, 188, 255])
+    );
+}
+
+#[test]
+fn an_srgb_chain_or_step_of_a_wrong_sized_image_is_none() {
+    assert_eq!(downsample_srgb(&[0; 15], 2, 2), None);
+    assert_eq!(downsample_srgb(&[], 0, 4), None);
+    assert_eq!(downsample_srgb(&[0; 4], 1, 1), None);
+    assert_eq!(mip_chain_srgb(&[0; 7], 2, 1), None);
+    assert_eq!(mip_chain_srgb(&[], 0, 0), None);
+}
+
+#[test]
+fn an_srgb_edge_block_of_fewer_texels_divides_by_its_own_count() {
+    // 3x1 -> 1x1 reads two texels (10 and 100): the light of both, code 72, not a mean over four.
+    let level = texels(&[
+        [10, 10, 10, 255],
+        [100, 100, 100, 255],
+        [200, 200, 200, 255],
+    ]);
+    assert_eq!(downsample_srgb(&level, 3, 1), Some(vec![72, 72, 72, 255]));
+}
